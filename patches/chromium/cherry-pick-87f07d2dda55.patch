@@ -1,0 +1,208 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Nate Chapin <japhet@chromium.org>
+Date: Tue, 8 Dec 2026 12:50:38 -0800
+Subject: [M156] Keep FrameNavigationDisabler active across
+ FrameLoader::CommitDocumentLoader()
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Original change's description:
+> Keep FrameNavigationDisabler active across FrameLoader::CommitDocumentLoader()
+>
+> FrameLoader::CommitNavigation() previously held a FrameNavigationDisabler
+> only across CancelProvisionalLoaderForNewNavigation() and
+> DetachDocument(), and DocumentLoader::CommitNavigation() re-acquired one
+> only around DispatchDidCommitLoad(). That left a window during
+> CommitDocumentLoader()—covering SetDOMWindow(), InstallNewDocument(),
+> and UpdateFocusOnNavigationCommit()—where frame navigations were not
+> disabled while document_loader_ and the active Document were in
+> transition and before the browser had been notified of the commit.
+>
+> Hold a single std::optional<FrameNavigationDisabler> in
+> FrameLoader::CommitNavigation() from before
+> CancelProvisionalLoaderForNewNavigation() through
+> CommitDocumentLoader(), then reset it before calling
+> DocumentLoader::StartLoadingResponse() (moved out of
+> DocumentLoader::CommitNavigation() so inline scripts and HTTP Refresh
+> headers can still navigate once the new document has committed). Assert
+> that navigations remain disabled in DocumentLoader::CommitNavigation()
+> for non-initialization commits, and add a WPT exercising re-entrant
+> same-document navigation during commit-time focus restoration blur.
+>
+> Fixed: 589891964
+> Change-Id: If4a542a5db337db53b4eda339dffa39c9dd01646
+> Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8896896
+> Commit-Queue: Nate Chapin <japhet@chromium.org>
+> Reviewed-by: Andrey Kosyakov <caseq@chromium.org>
+> Cr-Commit-Position: refs/heads/main@{#1762900}
+
+(cherry picked from commit 96e248a482497dc1f4e166e61082b10e2c23830f)
+
+Bug: 593678159,589891964
+Change-Id: If4a542a5db337db53b4eda339dffa39c9dd01646
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8936085
+Commit-Queue: rubber-stamper@appspot.gserviceaccount.com <rubber-stamper@appspot.gserviceaccount.com>
+Auto-Submit: chrome-cherry-picker@chops-service-accounts.iam.gserviceaccount.com <chrome-cherry-picker@chops-service-accounts.iam.gserviceaccount.com>
+Pure-Cherry-Pick: rubber-stamper@appspot.gserviceaccount.com <rubber-stamper@appspot.gserviceaccount.com>
+Cr-Commit-Position: refs/branch-heads/8078@{#2657}
+Cr-Branched-From: c50edc4214d81e4f944c3415d55104a49e46d214-refs/heads/main@{#1706539}
+
+diff --git a/third_party/blink/renderer/core/loader/document_loader.cc b/third_party/blink/renderer/core/loader/document_loader.cc
+index 031b8507f6fb66c6293459e7a3b48c48d2f7d83a..4b7f543dc9c506611c466ddf50fe107536247d74 100644
+--- a/third_party/blink/renderer/core/loader/document_loader.cc
++++ b/third_party/blink/renderer/core/loader/document_loader.cc
+@@ -3404,7 +3404,10 @@ void DocumentLoader::CommitNavigation() {
+ 
+   {
+     // Notify the browser process about the commit.
+-    FrameNavigationDisabler navigation_disabler(*frame_);
++    // Navigations must remain disabled across the entire commit transition
++    // (enforced by FrameLoader::CommitNavigation()).
++    CHECK(commit_reason_ == CommitReason::kInitialization ||
++          !frame_->IsNavigationAllowed());
+     if (commit_reason_ == CommitReason::kInitialization) {
+       // There's no observers yet so nothing to notify.
+     } else if (IsJavaScriptURLOrXSLTCommitOrDiscard()) {
+@@ -3439,9 +3442,6 @@ void DocumentLoader::CommitNavigation() {
+         ".OutermostMainFrame.NewNavigation.IsHTTPOrHTTPS",
+         timer.Elapsed());
+   }
+-
+-  // Load the document if needed.
+-  StartLoadingResponse();
+ }
+ 
+ void DocumentLoader::CreateParserPostCommit() {
+diff --git a/third_party/blink/renderer/core/loader/document_loader.h b/third_party/blink/renderer/core/loader/document_loader.h
+index 8bde556c8b3638a55d56b20671508433b30edda2..bb827438f6e2d4740a74b6887f343de992305105 100644
+--- a/third_party/blink/renderer/core/loader/document_loader.h
++++ b/third_party/blink/renderer/core/loader/document_loader.h
+@@ -298,12 +298,17 @@ class CORE_EXPORT DocumentLoader : public GarbageCollected<DocumentLoader>,
+ 
+   void InheritXsltUseCountersFrom(DocumentLoader* other);
+ 
+-  // CommitNavigation() does the work of creating a Document and
+-  // DocumentParser, as well as creating a new LocalDOMWindow if needed. It also
+-  // initializes a bunch of state on the Document (e.g., the state based on
+-  // response headers).
++  // CommitNavigation() does the work of creating a Document, as well as
++  // creating a new LocalDOMWindow if needed. It initializes state on the
++  // Document (e.g., the state based on response headers) and notifies the
++  // client/browser of the commit.
+   void CommitNavigation();
+ 
++  // Creates the DocumentParser and starts loading the committed response body.
++  // Called by FrameLoader after CommitDocumentLoader() finishes and frame
++  // navigations are re-enabled.
++  void StartLoadingResponse();
++
+   // Called when the browser process has asked this renderer process to commit a
+   // same document navigation in that frame. Returns false if the navigation
+   // cannot commit, true otherwise.
+@@ -613,7 +618,6 @@ class CORE_EXPORT DocumentLoader : public GarbageCollected<DocumentLoader>,
+   DocumentPolicy::ParsedDocumentPolicy CreateDocumentPolicy();
+ 
+   void StartLoadingInternal();
+-  void StartLoadingResponse();
+   void FinishedLoading(base::TimeTicks finish_time);
+ 
+   // Process a redirect to update the redirect chain, current URL, referrer,
+diff --git a/third_party/blink/renderer/core/loader/frame_loader.cc b/third_party/blink/renderer/core/loader/frame_loader.cc
+index c9cf7dcf0abb6b2caed88d590f74a4b61e97e8f9..ff1bbbc6458fcb5fe4a8361116838b42d37b1ea3 100644
+--- a/third_party/blink/renderer/core/loader/frame_loader.cc
++++ b/third_party/blink/renderer/core/loader/frame_loader.cc
+@@ -37,6 +37,7 @@
+ #include "third_party/blink/renderer/core/loader/frame_loader.h"
+ 
+ #include <memory>
++#include <optional>
+ #include <utility>
+ 
+ #include "base/auto_reset.h"
+@@ -288,6 +289,7 @@ void FrameLoader::Init(
+ 
+   CommitDocumentLoader(new_document_loader, nullptr,
+                        CommitReason::kInitialization);
++  new_document_loader->StartLoadingResponse();
+ 
+   frame_->GetDocument()->CancelParsing();
+ 
+@@ -1203,15 +1205,14 @@ void FrameLoader::CommitNavigation(
+   //   with regards to the last commit.
+   // In this rare case, we intentionally proceed as cross-document.
+ 
+-  {
+-    // CancelProvisionalLoaderForNewNavigation() calls Document::Abort(), which
+-    // can synchronously fire readystatechange. Disable navigations and
+-    // re-entrant commits while aborting the previous document, matching
+-    // DetachDocument() below.
+-    FrameNavigationDisabler navigation_disabler(*frame_);
+-    if (!CancelProvisionalLoaderForNewNavigation()) {
+-      return;
+-    }
++  std::optional<FrameNavigationDisabler> navigation_disabler(std::in_place,
++                                                             *frame_);
++  // CancelProvisionalLoaderForNewNavigation() calls Document::Abort(), which
++  // can synchronously fire readystatechange. Disable navigations and
++  // re-entrant commits while aborting the previous document, detaching it,
++  // swapping in provisional frames, and committing the new DocumentLoader.
++  if (!CancelProvisionalLoaderForNewNavigation()) {
++    return;
+   }
+ 
+   FillStaticResponseIfNeeded(navigation_params.get(), frame_);
+@@ -1359,6 +1360,8 @@ void FrameLoader::CommitNavigation(
+       new_document_loader,
+       ScopedOldDocumentInfoForCommitCapturer::CurrentInfo()->history_item.Get(),
+       commit_reason);
++  navigation_disabler.reset();
++  new_document_loader->StartLoadingResponse();
+ 
+   RestoreScrollPositionAndViewState();
+ 
+diff --git a/third_party/blink/web_tests/external/wpt/html/browsers/browsing-the-web/navigating-across-documents/navigate-in-blur-during-commit.html b/third_party/blink/web_tests/external/wpt/html/browsers/browsing-the-web/navigating-across-documents/navigate-in-blur-during-commit.html
+new file mode 100644
+index 0000000000000000000000000000000000000000..1682d610b278d6659d1036da711e8b077a5fd6fd
+--- /dev/null
++++ b/third_party/blink/web_tests/external/wpt/html/browsers/browsing-the-web/navigating-across-documents/navigate-in-blur-during-commit.html
+@@ -0,0 +1,39 @@
++<!DOCTYPE html>
++<meta charset="utf-8">
++<title>Same-document navigation during commit-time focus restoration blur is ignored</title>
++<script src="/resources/testharness.js"></script>
++<script src="/resources/testharnessreport.js"></script>
++<body>
++<script>
++promise_test(async t => {
++  const iframe = document.createElement('iframe');
++  iframe.src = '/common/blank.html?initial';
++  const initialLoad = new Promise(
++      resolve => iframe.addEventListener('load', resolve, {once: true}));
++  document.body.appendChild(iframe);
++  await initialLoad;
++
++  // Focus the iframe so the commit path records it as focused before unloading.
++  iframe.contentWindow.focus();
++
++  // Move focus to the parent during pagehide. If committing the next document
++  // restores focus to the iframe and fires blur on the parent synchronously
++  // during commit, attempting a same-document navigation in the iframe must
++  // not commit or crash.
++  iframe.contentWindow.addEventListener('pagehide', () => {
++    window.focus();
++    window.addEventListener('blur', () => {
++      iframe.contentWindow.location.hash = '#from-blur';
++    }, {once: true});
++  });
++
++  const nextLoad = new Promise(
++      resolve => iframe.addEventListener('load', resolve, {once: true}));
++  iframe.src = '/common/blank.html?next';
++  await nextLoad;
++
++  assert_equals(iframe.contentWindow.location.search, '?next');
++  assert_equals(iframe.contentWindow.location.hash, '');
++}, 'Same-document navigation during commit-time focus restoration blur is ignored');
++</script>
++</body>

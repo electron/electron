@@ -1,0 +1,341 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Nidhi Jaju <nidhijaju@chromium.org>
+Date: Sat, 28 Nov 2026 01:40:03 -0800
+Subject: Enforce two-phase read contract in core/fetch BytesConsumers
+
+Align BytesConsumerTee::Destination and ReadableStreamBytesConsumer with
+the non-reentrant BytesConsumer two-phase read contract:
+
+- In BytesConsumerTee::Destination, skip OnStateChange() notifications
+  while a two-phase read is in progress, surface errors via
+  Result::kError from EndRead() (clearing the client), and upgrade the
+  two-phase read DCHECKs in BeginRead(), EndRead(), and Cancel() to
+  CHECKs.
+- In ReadableStreamBytesConsumer, track active two-phase reads with
+  is_in_two_phase_read_ and enforce it with CHECKs in BeginRead(),
+  EndRead(), Cancel(), OnRead(), OnReadDone(), and OnRejected().
+
+Bug: 574804521
+Change-Id: I070dd5f2ac71a2beb3a116cb1794e8ba3aac2154
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8870170
+Reviewed-by: Kouhei Ueno <kouhei@chromium.org>
+Commit-Queue: Kouhei Ueno <kouhei@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#1757011}
+
+diff --git a/third_party/blink/renderer/core/fetch/bytes_consumer_tee.cc b/third_party/blink/renderer/core/fetch/bytes_consumer_tee.cc
+index 0e62617f0968dc3aa5a907c15ac716c69536a3f7..fdf42fb5168aba660f5f06d47f7aa3f7cdd9b9b5 100644
+--- a/third_party/blink/renderer/core/fetch/bytes_consumer_tee.cc
++++ b/third_party/blink/renderer/core/fetch/bytes_consumer_tee.cc
+@@ -155,7 +155,7 @@ class TeeHelper final : public GarbageCollected<TeeHelper>,
+         : execution_context_(execution_context), tee_(tee) {}
+ 
+     Result BeginRead(base::span<const char>& buffer) override {
+-      DCHECK(!chunk_in_use_);
++      CHECK(!chunk_in_use_);
+       buffer = {};
+       if (is_cancelled_ || is_closed_)
+         return Result::kDone;
+@@ -181,13 +181,14 @@ class TeeHelper final : public GarbageCollected<TeeHelper>,
+     }
+ 
+     Result EndRead(size_t read) override {
+-      DCHECK(chunk_in_use_);
++      CHECK(chunk_in_use_);
+       DCHECK(chunks_.empty() || chunk_in_use_ == chunks_[0]);
+       chunk_in_use_ = nullptr;
+       if (chunks_.empty()) {
+         // This object becomes errored during the two-phase read.
+         DCHECK_EQ(PublicState::kErrored, GetPublicState());
+-        return Result::kOk;
++        ClearClient();
++        return Result::kError;
+       }
+       Chunk* chunk = chunks_[0];
+       DCHECK_LE(offset_ + read, chunk->size());
+@@ -217,7 +218,7 @@ class TeeHelper final : public GarbageCollected<TeeHelper>,
+     void ClearClient() override { client_ = nullptr; }
+ 
+     void Cancel() override {
+-      DCHECK(!chunk_in_use_);
++      CHECK(!chunk_in_use_);
+       auto state = GetPublicState();
+       if (state == PublicState::kClosed || state == PublicState::kErrored)
+         return;
+@@ -255,16 +256,19 @@ class TeeHelper final : public GarbageCollected<TeeHelper>,
+     }
+ 
+     void Notify() {
+-      if (is_cancelled_ || is_closed_)
++      if (is_cancelled_ || is_closed_ || chunk_in_use_) {
+         return;
++      }
+       if (chunks_.empty() && tee_->GetPublicState() == PublicState::kClosed) {
+         Close();
+         return;
+       }
+       if (client_) {
+-        client_->OnStateChange();
+-        if (GetPublicState() == PublicState::kErrored)
++        BytesConsumer::Client* client = client_;
++        if (GetPublicState() == PublicState::kErrored) {
+           ClearClient();
++        }
++        client->OnStateChange();
+       }
+     }
+ 
+diff --git a/third_party/blink/renderer/core/fetch/bytes_consumer_tee_test.cc b/third_party/blink/renderer/core/fetch/bytes_consumer_tee_test.cc
+index ff63dda7d155d77223ea92652750ea1db34e6d64..cc0fca332ae90e83874ee6772fef4010d4dd0d94 100644
+--- a/third_party/blink/renderer/core/fetch/bytes_consumer_tee_test.cc
++++ b/third_party/blink/renderer/core/fetch/bytes_consumer_tee_test.cc
+@@ -5,6 +5,7 @@
+ #include "third_party/blink/renderer/core/fetch/bytes_consumer_tee.h"
+ 
+ #include "base/memory/scoped_refptr.h"
++#include "base/test/gtest_util.h"
+ #include "testing/gtest/include/gtest/gtest.h"
+ #include "third_party/blink/renderer/core/fetch/bytes_consumer_test_util.h"
+ #include "third_party/blink/renderer/core/frame/local_dom_window.h"
+@@ -428,11 +429,45 @@ TEST_F(BytesConsumerTeeTest, ConsumerCanBeErroredInTwoPhaseRead) {
+       Result::kError,
+       (MakeGarbageCollected<BytesConsumerTestReader>(dest2))->Run().first);
+   EXPECT_EQ(BytesConsumer::PublicState::kErrored, dest1->GetPublicState());
+-  EXPECT_EQ(num_on_state_change_called + 1, client->NumOnStateChangeCalled());
++  // OnStateChange() must not be called while a two-phase read is in progress.
++  EXPECT_EQ(num_on_state_change_called, client->NumOnStateChangeCalled());
+   EXPECT_EQ('a', buffer[0]);
++  EXPECT_EQ(Result::kError, dest1->EndRead(buffer.size()));
++  EXPECT_EQ(num_on_state_change_called, client->NumOnStateChangeCalled());
++}
++
++TEST_F(BytesConsumerTeeTest, BeginReadDuringActiveTwoPhaseReadCrashes) {
++  ReplayingBytesConsumer* src = MakeGarbageCollected<ReplayingBytesConsumer>(
++      GetDocument().GetTaskRunner(TaskType::kNetworking));
++  src->Add(Command(Command::kData, "a"));
++  src->Add(Command(Command::kDone));
++
++  BytesConsumer* dest1 = nullptr;
++  BytesConsumer* dest2 = nullptr;
++  BytesConsumerTee(GetFrame().DomWindow(), src, &dest1, &dest2);
++
++  base::span<const char> buffer;
++  ASSERT_EQ(Result::kOk, dest1->BeginRead(buffer));
++
++  base::span<const char> nested_buffer;
++  EXPECT_CHECK_DEATH(std::ignore = dest1->BeginRead(nested_buffer));
++
+   EXPECT_EQ(Result::kOk, dest1->EndRead(buffer.size()));
+ }
+ 
++TEST_F(BytesConsumerTeeTest, EndReadWithoutActiveTwoPhaseReadCrashes) {
++  ReplayingBytesConsumer* src = MakeGarbageCollected<ReplayingBytesConsumer>(
++      GetDocument().GetTaskRunner(TaskType::kNetworking));
++  src->Add(Command(Command::kData, "a"));
++  src->Add(Command(Command::kDone));
++
++  BytesConsumer* dest1 = nullptr;
++  BytesConsumer* dest2 = nullptr;
++  BytesConsumerTee(GetFrame().DomWindow(), src, &dest1, &dest2);
++
++  EXPECT_CHECK_DEATH(std::ignore = dest1->EndRead(0));
++}
++
+ TEST_F(BytesConsumerTeeTest,
+        AsyncNotificationShouldBeDispatchedWhenAllDataIsConsumed) {
+   ReplayingBytesConsumer* src = MakeGarbageCollected<ReplayingBytesConsumer>(
+diff --git a/third_party/blink/renderer/core/fetch/bytes_uploader.cc b/third_party/blink/renderer/core/fetch/bytes_uploader.cc
+index a2e954f135c3aec1e87437f6014769d66d90f278..99c43d5e038835a6d14fd6484230db7801a1a425 100644
+--- a/third_party/blink/renderer/core/fetch/bytes_uploader.cc
++++ b/third_party/blink/renderer/core/fetch/bytes_uploader.cc
+@@ -4,6 +4,8 @@
+ 
+ #include "third_party/blink/renderer/core/fetch/bytes_uploader.h"
+ 
++#include <tuple>
++
+ #include "base/compiler_specific.h"
+ #include "base/containers/span.h"
+ #include "base/numerics/checked_math.h"
+@@ -140,6 +142,7 @@ void BytesUploader::WriteDataOnPipe() {
+       return;
+     }
+     if (mojo_result != MOJO_RESULT_OK) {
++      std::ignore = consumer_->EndRead(0);
+       CloseOnError();
+       return;
+     }
+diff --git a/third_party/blink/renderer/core/fetch/bytes_uploader_test.cc b/third_party/blink/renderer/core/fetch/bytes_uploader_test.cc
+index c84edeff5aa14c3d7107acfe74ef3fd7c01ebb05..e413e7b52bdab9aa5d80408a241c8efc45dea0e8 100644
+--- a/third_party/blink/renderer/core/fetch/bytes_uploader_test.cc
++++ b/third_party/blink/renderer/core/fetch/bytes_uploader_test.cc
+@@ -261,4 +261,32 @@ TEST_F(BytesUploaderTest, StartReadingWithoutGetSize) {
+   EXPECT_FALSE(Remote().is_connected());
+ }
+ 
++TEST_F(BytesUploaderTest, PipeClosedDuringWriteCallsEndReadBeforeCancel) {
++  auto* mock_bytes_consumer =
++      MakeGarbageCollected<StrictMock<MockBytesConsumer>>();
++  base::MockCallback<ChunkedDataPipeGetter::GetSizeCallback> get_size_callback;
++  {
++    InSequence s;
++
++    EXPECT_CALL(*mock_bytes_consumer, SetClient(_));
++    EXPECT_CALL(*mock_bytes_consumer, BeginRead(_))
++        .WillOnce([](base::span<const char>& buffer) {
++          buffer = base::span_from_cstring("foobar");
++          return BytesConsumer::Result::kOk;
++        });
++    EXPECT_CALL(*mock_bytes_consumer, EndRead(0u))
++        .WillOnce(Return(BytesConsumer::Result::kOk));
++    EXPECT_CALL(*mock_bytes_consumer, Cancel());
++    EXPECT_CALL(get_size_callback, Run(net::ERR_FAILED, 0u));
++  }
++
++  InitializeBytesUploader(mock_bytes_consumer);
++  // Close the consumer end so WriteData() fails with
++  // MOJO_RESULT_FAILED_PRECONDITION.
++  Readable().reset();
++  Remote()->GetSize(get_size_callback.Get());
++  Remote()->StartReading(std::move(Writable()));
++  test::RunPendingTasks();
++}
++
+ }  // namespace blink
+diff --git a/third_party/blink/renderer/core/fetch/readable_stream_bytes_consumer.cc b/third_party/blink/renderer/core/fetch/readable_stream_bytes_consumer.cc
+index 9e0814fdba6b68a47e6cec72e47b9f3cb7406d79..deacddf3fba964c8bf76301698a251e25f3d40ac 100644
+--- a/third_party/blink/renderer/core/fetch/readable_stream_bytes_consumer.cc
++++ b/third_party/blink/renderer/core/fetch/readable_stream_bytes_consumer.cc
+@@ -77,6 +77,7 @@ ReadableStreamBytesConsumer::~ReadableStreamBytesConsumer() {}
+ 
+ BytesConsumer::Result ReadableStreamBytesConsumer::BeginRead(
+     base::span<const char>& buffer) {
++  CHECK(!is_in_two_phase_read_);
+   buffer = {};
+   if (state_ == PublicState::kErrored)
+     return Result::kError;
+@@ -95,6 +96,7 @@ BytesConsumer::Result ReadableStreamBytesConsumer::BeginRead(
+     DCHECK_LE(pending_offset_, pending_buffer_->length());
+     buffer =
+         base::as_chars(pending_buffer_->ByteSpan().subspan(pending_offset_));
++    is_in_two_phase_read_ = true;
+     return Result::kOk;
+   }
+   if (!is_reading_) {
+@@ -113,6 +115,8 @@ BytesConsumer::Result ReadableStreamBytesConsumer::BeginRead(
+ }
+ 
+ BytesConsumer::Result ReadableStreamBytesConsumer::EndRead(size_t read_size) {
++  CHECK(is_in_two_phase_read_);
++  is_in_two_phase_read_ = false;
+   DCHECK(pending_buffer_);
+ 
+   // While the buffer size is immutable once constructed, the buffer can be
+@@ -143,6 +147,7 @@ void ReadableStreamBytesConsumer::ClearClient() {
+ }
+ 
+ void ReadableStreamBytesConsumer::Cancel() {
++  CHECK(!is_in_two_phase_read_);
+   if (state_ == PublicState::kClosed || state_ == PublicState::kErrored)
+     return;
+   // BytesConsumer::Cancel can be called with ScriptForbiddenScope (e.g.,
+@@ -176,6 +181,7 @@ void ReadableStreamBytesConsumer::Trace(Visitor* visitor) const {
+ }
+ 
+ void ReadableStreamBytesConsumer::OnRead(DOMUint8Array* buffer) {
++  CHECK(!is_in_two_phase_read_);
+   DCHECK(is_reading_);
+   DCHECK(buffer);
+   DCHECK(!pending_buffer_);
+@@ -198,6 +204,7 @@ void ReadableStreamBytesConsumer::OnRead(DOMUint8Array* buffer) {
+ }
+ 
+ void ReadableStreamBytesConsumer::OnReadDone() {
++  CHECK(!is_in_two_phase_read_);
+   DCHECK(is_reading_);
+   DCHECK(!pending_buffer_);
+   if (is_inside_read_) {
+@@ -220,6 +227,7 @@ void ReadableStreamBytesConsumer::OnReadDone() {
+ }
+ 
+ void ReadableStreamBytesConsumer::OnRejected() {
++  CHECK(!is_in_two_phase_read_);
+   DCHECK(is_reading_);
+   DCHECK(!pending_buffer_);
+   if (is_inside_read_) {
+diff --git a/third_party/blink/renderer/core/fetch/readable_stream_bytes_consumer.h b/third_party/blink/renderer/core/fetch/readable_stream_bytes_consumer.h
+index b6a55592637ff4f41b4e9fb19c0c63e8879ae836..4b41454265fabb8492f2f99faacb86a83f09c960 100644
+--- a/third_party/blink/renderer/core/fetch/readable_stream_bytes_consumer.h
++++ b/third_party/blink/renderer/core/fetch/readable_stream_bytes_consumer.h
+@@ -58,6 +58,7 @@ class CORE_EXPORT ReadableStreamBytesConsumer final : public BytesConsumer {
+   PublicState state_ = PublicState::kReadableOrWaiting;
+   bool is_reading_ = false;
+   bool is_inside_read_ = false;
++  bool is_in_two_phase_read_ = false;
+ };
+ 
+ }  // namespace blink
+diff --git a/third_party/blink/renderer/core/fetch/readable_stream_bytes_consumer_test.cc b/third_party/blink/renderer/core/fetch/readable_stream_bytes_consumer_test.cc
+index 7bb47055dee4603c56dffd3db2b795be1a9eed0e..eed8d27d60f642e8a1088337600395994e515571 100644
+--- a/third_party/blink/renderer/core/fetch/readable_stream_bytes_consumer_test.cc
++++ b/third_party/blink/renderer/core/fetch/readable_stream_bytes_consumer_test.cc
+@@ -15,6 +15,7 @@
+ #include "third_party/blink/renderer/core/streams/test_underlying_source.h"
+ #include "third_party/blink/renderer/platform/bindings/script_state.h"
+ #include "third_party/blink/renderer/platform/heap/garbage_collected.h"
++#include "base/test/gtest_util.h"
+ #include "third_party/blink/renderer/platform/testing/task_environment.h"
+ #include "third_party/blink/renderer/platform/testing/unit_test_helpers.h"
+ #include "v8/include/v8.h"
+@@ -456,6 +457,52 @@ TEST(ReadableStreamBytesConsumerTest, Cancel) {
+   EXPECT_TRUE(underlying_source->IsCancelledWithUndefined());
+ }
+ 
++TEST(ReadableStreamBytesConsumerTest,
++     BeginReadDuringActiveTwoPhaseReadCrashes) {
++  test::TaskEnvironment task_environment;
++  V8TestingScope scope;
++  ScriptState* script_state = scope.GetScriptState();
++
++  auto* underlying_source =
++      MakeGarbageCollected<TestUnderlyingSource>(script_state);
++  auto* stream = ReadableStream::CreateWithCountQueueingStrategy(
++      script_state, underlying_source, 0);
++  DOMUint8Array* chunk = DOMUint8Array::Create(4);
++  underlying_source->Enqueue(
++      ScriptValue(script_state->GetIsolate(),
++                  ToV8Traits<DOMUint8Array>::ToV8(script_state, chunk)));
++  underlying_source->Close();
++
++  Persistent<BytesConsumer> consumer =
++      MakeGarbageCollected<ReadableStreamBytesConsumer>(script_state, stream);
++
++  base::span<const char> buffer;
++  ASSERT_EQ(Result::kShouldWait, consumer->BeginRead(buffer));
++  test::RunPendingTasks();
++  ASSERT_EQ(Result::kOk, consumer->BeginRead(buffer));
++
++  base::span<const char> nested_buffer;
++  EXPECT_CHECK_DEATH(std::ignore = consumer->BeginRead(nested_buffer));
++
++  EXPECT_EQ(Result::kOk, consumer->EndRead(buffer.size()));
++}
++
++TEST(ReadableStreamBytesConsumerTest, EndReadWithoutActiveTwoPhaseReadCrashes) {
++  test::TaskEnvironment task_environment;
++  V8TestingScope scope;
++  ScriptState* script_state = scope.GetScriptState();
++
++  auto* underlying_source =
++      MakeGarbageCollected<TestUnderlyingSource>(script_state);
++  auto* stream = ReadableStream::CreateWithCountQueueingStrategy(
++      script_state, underlying_source, 0);
++
++  Persistent<BytesConsumer> consumer =
++      MakeGarbageCollected<ReadableStreamBytesConsumer>(script_state, stream);
++
++  EXPECT_CHECK_DEATH(std::ignore = consumer->EndRead(0));
++}
++
+ }  // namespace
+ 
+ }  // namespace blink

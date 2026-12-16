@@ -1,0 +1,121 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Colin Blundell <blundell@chromium.org>
+Date: Thu, 10 Dec 2026 23:57:16 -0800
+Subject: [M156] [Blink] Use cached_content_id_ in CN2DRP::OnFlushForImage
+
+Original change's description:
+> [Blink] Use cached_content_id_ in CN2DRP::OnFlushForImage
+>
+> CanvasNon2DResourceProvider::OnFlushForImage() calls
+> cached_snapshot_->PaintImageForCurrentFrame() to read the snapshot's
+> content ID [1]. If `texture_backing_` was cleared (e.g. via Transfer())
+> and the shared GPU context was lost, this calls
+> SharedGpuContext::ContextProviderWrapper() [2] ->
+> viz::Gpu::EstablishGpuChannelSync(), which runs queued async
+> EstablishGpuChannel() callbacks inline [3]. Those callbacks can trigger
+> Oilpan GC and run the owning WebGL context's Dispose() pre-finalizer,
+> freeing the provider and `cached_snapshot_` while
+> CreateImageFromMailboxIfNeeded() is still on the stack (UAF on `this`).
+>
+> CanvasNon2DResourceProvider already records `cached_content_id_` on the
+> sole assignment of `cached_snapshot_` in Snapshot() [4], and only resets
+> it after `cached_snapshot_.reset()` [5]. Since
+> AcceleratedStaticBitmapImage's content ID is initialized once at
+> construction and never modified [6], `cached_content_id_` always holds
+> `cached_snapshot_`'s content ID while `cached_snapshot_` is non-null.
+> Compare `cached_content_id_` directly in OnFlushForImage() instead.
+>
+> [1]
+> https://source.chromium.org/chromium/chromium/src/+/main:third_party/blink/renderer/platform/graphics/canvas_non_2d_resource_provider.cc;l=428-437;drc=eea1c689c081c51a0529745ea4b2dca0cd6b864f
+> [2]
+> https://source.chromium.org/chromium/chromium/src/+/main:third_party/blink/renderer/platform/graphics/accelerated_static_bitmap_image.cc;l=408-422;drc=eea1c689c081c51a0529745ea4b2dca0cd6b864f
+> [3]
+> https://source.chromium.org/chromium/chromium/src/+/main:services/viz/public/cpp/gpu/gpu.cc;l=401-403;drc=eea1c689c081c51a0529745ea4b2dca0cd6b864f
+> [4]
+> https://source.chromium.org/chromium/chromium/src/+/main:third_party/blink/renderer/platform/graphics/canvas_non_2d_resource_provider.cc;l=688-707;drc=eea1c689c081c51a0529745ea4b2dca0cd6b864f
+> [5]
+> https://source.chromium.org/chromium/chromium/src/+/main:third_party/blink/renderer/platform/graphics/canvas_non_2d_resource_provider.cc;l=547-552;drc=eea1c689c081c51a0529745ea4b2dca0cd6b864f
+> [6]
+> https://source.chromium.org/chromium/chromium/src/+/main:third_party/blink/renderer/platform/graphics/accelerated_static_bitmap_image.cc;l=267;drc=eea1c689c081c51a0529745ea4b2dca0cd6b864f
+>
+> Bug: 589323194
+> Change-Id: Ib40659829c3f09e5a071a6779158d7d7bcf492b5
+> Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8917148
+> Commit-Queue: Colin Blundell <blundell@chromium.org>
+> Reviewed-by: Vasiliy Telezhnikov <vasilyt@chromium.org>
+> Cr-Commit-Position: refs/heads/main@{#1765504}
+
+(cherry picked from commit 419e8c8c9460fbfd57fb83054618e92dfa8944fd)
+
+Bug: 595016820,589323194
+Change-Id: Ib40659829c3f09e5a071a6779158d7d7bcf492b5
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8942188
+Commit-Queue: Colin Blundell <blundell@chromium.org>
+Reviewed-by: Vasiliy Telezhnikov <vasilyt@chromium.org>
+Cr-Commit-Position: refs/branch-heads/8078@{#2722}
+Cr-Branched-From: c50edc4214d81e4f944c3415d55104a49e46d214-refs/heads/main@{#1706539}
+
+diff --git a/third_party/blink/renderer/platform/graphics/canvas_non_2d_resource_provider.cc b/third_party/blink/renderer/platform/graphics/canvas_non_2d_resource_provider.cc
+index 6eecda519679f996ec10f08c456e1abb9f163b90..2d0ffa264f33df6c1ccecfd907c35097a9a5b34b 100644
+--- a/third_party/blink/renderer/platform/graphics/canvas_non_2d_resource_provider.cc
++++ b/third_party/blink/renderer/platform/graphics/canvas_non_2d_resource_provider.cc
+@@ -494,9 +494,7 @@ void CanvasNon2DResourceProvider::NotifyGpuContextLostTask(
+ 
+ void CanvasNon2DResourceProvider::OnFlushForImage(
+     cc::PaintImage::ContentId content_id) {
+-  if (cached_snapshot_ &&
+-      cached_snapshot_->PaintImageForCurrentFrame().GetContentIdForFrame(0) ==
+-          content_id) {
++  if (cached_snapshot_ && cached_content_id_ == content_id) {
+     // This handles the case where the cached snapshot is referenced by an
+     // ImageBitmap that is being transferred to a worker.
+     cached_snapshot_.reset();
+diff --git a/third_party/blink/renderer/platform/graphics/canvas_non_2d_resource_provider_test.cc b/third_party/blink/renderer/platform/graphics/canvas_non_2d_resource_provider_test.cc
+index 000db4ec2d968104776d244da987debbae0d8595..46871aabc5bad12cacfa864620b8af9426aa97f5 100644
+--- a/third_party/blink/renderer/platform/graphics/canvas_non_2d_resource_provider_test.cc
++++ b/third_party/blink/renderer/platform/graphics/canvas_non_2d_resource_provider_test.cc
+@@ -16,7 +16,10 @@
+ #include "testing/gtest/include/gtest/gtest.h"
+ #include "third_party/blink/renderer/platform/graphics/canvas_2d_color_params.h"
+ #include "third_party/blink/renderer/platform/graphics/canvas_resource.h"
++#include "third_party/blink/renderer/platform/graphics/flush_for_image_listener.h"
+ #include "third_party/blink/renderer/platform/graphics/gpu/shared_gpu_context.h"
++#include "third_party/blink/renderer/platform/graphics/paint/paint_image.h"
++#include "third_party/blink/renderer/platform/graphics/static_bitmap_image.h"
+ #include "third_party/blink/renderer/platform/graphics/test/gpu_compositing_test_platform.h"
+ #include "third_party/blink/renderer/platform/graphics/test/gpu_test_utils.h"
+ #include "third_party/blink/renderer/platform/graphics/test/test_webgraphics_shared_image_interface_provider.h"
+@@ -369,4 +372,33 @@ TEST_F(CanvasNon2DResourceProviderTest,
+   EXPECT_FALSE(provider);
+ }
+ 
++TEST_F(CanvasNon2DResourceProviderTest,
++       OnFlushForImageReleasesCachedSnapshotOnMatchingContentId) {
++  Canvas2DColorParams color_params(PredefinedColorSpace::kSRGB,
++                                   gfx::HDRMetadata(),
++                                   CanvasPixelFormat::kUint8,
++                                   /*has_alpha=*/true);
++  auto provider = CanvasNon2DResourceProvider::Create(
++      gfx::Size(10, 10), color_params, context_provider_wrapper_,
++      gpu::SharedImageUsageSet());
++  ASSERT_TRUE(provider && provider->IsValid());
++
++  scoped_refptr<StaticBitmapImage> snapshot = provider->Snapshot();
++  ASSERT_TRUE(snapshot);
++  EXPECT_FALSE(snapshot->HasOneRef());
++
++  const cc::PaintImage::ContentId content_id =
++      snapshot->PaintImageForCurrentFrame().GetContentIdForFrame(0u);
++  ASSERT_NE(content_id, cc::PaintImage::kInvalidContentId);
++
++  // An unrelated flush notification must leave `cached_snapshot_` intact.
++  FlushForImageListener::Get()->NotifyFlushForImage(
++      cc::PaintImage::GetNextContentId());
++  EXPECT_FALSE(snapshot->HasOneRef());
++
++  // A matching flush notification must drop `cached_snapshot_`.
++  FlushForImageListener::Get()->NotifyFlushForImage(content_id);
++  EXPECT_TRUE(snapshot->HasOneRef());
++}
++
+ }  // namespace blink

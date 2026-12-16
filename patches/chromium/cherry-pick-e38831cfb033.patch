@@ -1,0 +1,684 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Matt Reynolds <mattreynolds@google.com>
+Date: Tue, 8 Dec 2026 13:48:38 -0800
+Subject: [M156] Postpone layout detach of moved elements until slot assignment
+ is clean
+
+Original change's description:
+> Postpone layout detach of moved elements until slot assignment is clean
+>
+> When Node::FlatTreeParentChanged() runs, slot assignments may be dirty
+> and it's not safe to update them. As a result, any logic that relies on
+> analyzing the flat tree is unreliable at best. One such bit of logic is
+> checking whether a Node has moved into a display-locked subtree to
+> determine whether its LayoutObject should be detached.
+>
+> With this CL, rather than doing that check in FlatTreeParentChanged,
+> we instead accumulate a set of Nodes that should check their
+> display-locked status when slot assignments are clean. The list is
+> processed, and LayoutObject's detached as appropriate, during the
+> subsequent style update, after updating slot assignments.
+>
+> Fixed: 581933391,577332498
+> Change-Id: Ia21e7a7b9946d98b15fc6178e584449d3763101a
+> Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8731922
+> Reviewed-by: Mason Freed <masonf@chromium.org>
+> Commit-Queue: Stefan Zager <szager@chromium.org>
+> Cr-Commit-Position: refs/heads/main@{#1743159}
+
+(cherry picked from commit bbf2432695c80ab7a5fbae0885039acb39260312)
+
+Bug: 593322355,581933391,577332498
+Change-Id: Ia21e7a7b9946d98b15fc6178e584449d3763101a
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8902906
+Reviewed-by: Alvin Ji <alvinji@chromium.org>
+Commit-Queue: Matt Reynolds <mattreynolds@chromium.org>
+Owners-Override: Matt Reynolds <mattreynolds@chromium.org>
+Cr-Commit-Position: refs/branch-heads/8078@{#2659}
+Cr-Branched-From: c50edc4214d81e4f944c3415d55104a49e46d214-refs/heads/main@{#1706539}
+
+Electron adaptation notes (45-x-y):
+Test-only context drift in
+third_party/blink/renderer/core/dom/node_test.cc (both sides add tests
+at the same spot); the new test hunks were re-applied with fuzz.
+
+diff --git a/third_party/blink/renderer/core/css/style_engine.cc b/third_party/blink/renderer/core/css/style_engine.cc
+index e838a11c8c6199904a2a3d8c84f4f5bca5932a87..e5c699aa1415363b5103d06cab2ae09a75f8c8a5 100644
+--- a/third_party/blink/renderer/core/css/style_engine.cc
++++ b/third_party/blink/renderer/core/css/style_engine.cc
+@@ -79,6 +79,7 @@
+ #include "third_party/blink/renderer/core/css/style_sheet_collection.h"
+ #include "third_party/blink/renderer/core/css/style_sheet_contents.h"
+ #include "third_party/blink/renderer/core/css/vision_deficiency.h"
++#include "third_party/blink/renderer/core/display_lock/display_lock_document_state.h"
+ #include "third_party/blink/renderer/core/display_lock/display_lock_utilities.h"
+ #include "third_party/blink/renderer/core/dom/document_lifecycle.h"
+ #include "third_party/blink/renderer/core/dom/element.h"
+@@ -1068,6 +1069,7 @@ void StyleEngine::DidDetach() {
+   style_invalidation_root_.Clear();
+   style_recalc_root_.Clear();
+   layout_tree_rebuild_root_.Clear();
++  flat_tree_moved_nodes_.clear();
+   if (font_selector_) {
+     font_selector_->GetFontFaceCache()->ClearAll();
+   }
+@@ -4400,6 +4402,9 @@ StyleEngine::AncestorAnalysis StyleEngine::AnalyzeInclusiveAncestor(
+   if (IsRootOrSibling(style_invalidation_root_.GetRootNode(), node)) {
+     return AncestorAnalysis::kStyleRoot;
+   }
++  if (flat_tree_moved_nodes_.Contains(const_cast<Node*>(&node))) {
++    return AncestorAnalysis::kStyleRoot;
++  }
+   if (auto* element = DynamicTo<Element>(node)) {
+     if (ComputedStyle::IsInterleavingRoot(element->GetComputedStyle())) {
+       return AncestorAnalysis::kInterleavingRoot;
+@@ -4873,9 +4878,52 @@ void StyleEngine::Trace(Visitor* visitor) const {
+   visitor->Trace(random_base_value_cache_);
+   visitor->Trace(element_keeps_random_caching_key_alive_);
+   visitor->Trace(navigation_locations_);
++  visitor->Trace(flat_tree_moved_nodes_);
+   FontSelectorClient::Trace(visitor);
+ }
+ 
++void StyleEngine::DetachDisplayLockedFlatTreeMovedNodesIfNeeded() {
++  if (flat_tree_moved_nodes_.empty()) {
++    return;
++  }
++  HeapHashSet<WeakMember<Node>> moved_nodes;
++  moved_nodes.swap(flat_tree_moved_nodes_);
++  if (GetDocument().GetDisplayLockDocumentState().LockedDisplayLockCount() ==
++      0) {
++    return;
++  }
++  for (Node* node : moved_nodes) {
++    if (!node || !node->isConnected()) {
++      continue;
++    }
++    const ComputedStyle* style =
++        node->IsElementNode() ? To<Element>(node)->GetComputedStyle() : nullptr;
++    if (!node->IsDirtyForStyleRecalc() && !node->ChildNeedsStyleRecalc() &&
++        !style && !node->GetLayoutObject()) {
++      continue;
++    }
++    if (DisplayLockUtilities::LockedAncestorPreventingStyle(*node)) {
++      {
++        DetachLayoutTreeScope detach_scope(*this);
++        node->DetachLayoutTree();
++        if (Node* root_node = style_recalc_root_.GetRootNode();
++            root_node && !root_node->IsDocumentNode() &&
++            !root_node->IsDirtyForStyleRecalc() &&
++            !root_node->ChildNeedsStyleRecalc()) {
++          style_recalc_root_.Clear();
++          if (Element* document_element = GetDocument().documentElement();
++              document_element && (document_element->IsDirtyForStyleRecalc() ||
++                                   document_element->ChildNeedsStyleRecalc())) {
++            style_recalc_root_.Update(nullptr, &GetDocument());
++          }
++        }
++      }
++      node->SetStyleChangeOnInsertion();
++      node->SetForceReattachLayoutTree();
++    }
++  }
++}
++
+ namespace {
+ 
+ inline bool MayHaveFlatTreeChildren(const Element& element) {
+diff --git a/third_party/blink/renderer/core/css/style_engine.h b/third_party/blink/renderer/core/css/style_engine.h
+index cff8bdde42f3e946eb9231504064a5e0de8a0dd1..6e5f2385abaf90673b18ab194083ddd7a4367133 100644
+--- a/third_party/blink/renderer/core/css/style_engine.h
++++ b/third_party/blink/renderer/core/css/style_engine.h
+@@ -608,6 +608,11 @@ class CORE_EXPORT StyleEngine final : public GarbageCollected<StyleEngine>,
+   void FlatTreePositionChanged(Node& node) {
+     style_recalc_root_.FlatTreePositionChanged(node);
+   }
++  void AddFlatTreeMovedNode(Node& node) {
++    flat_tree_moved_nodes_.insert(&node);
++  }
++  bool HasFlatTreeMovedNodes() const { return !flat_tree_moved_nodes_.empty(); }
++  void DetachDisplayLockedFlatTreeMovedNodesIfNeeded();
+   void PseudoElementRemoved(Element& originating_element) {
+     layout_tree_rebuild_root_.SubtreeModified(originating_element);
+   }
+@@ -1342,6 +1347,11 @@ class CORE_EXPORT StyleEngine final : public GarbageCollected<StyleEngine>,
+ 
+   // URLPattern entries defined by @location rules.
+   HeapHashMap<AtomicString, Member<URLPattern>> navigation_locations_;
++
++  // Nodes whose flat-tree parent changed while retaining style or layout state.
++  // Drained in DetachDisplayLockedFlatTreeMovedNodesIfNeeded() once slot
++  // assignments are clean.
++  HeapHashSet<WeakMember<Node>> flat_tree_moved_nodes_;
+ };
+ 
+ void PossiblyScheduleNthPseudoInvalidations(Node& node);
+diff --git a/third_party/blink/renderer/core/dom/document.cc b/third_party/blink/renderer/core/dom/document.cc
+index f81985725d230d28237c5de713d577e7f6a202df..6c5b527de07d8e25992ae9d6ba789f65076b28a0 100644
+--- a/third_party/blink/renderer/core/dom/document.cc
++++ b/third_party/blink/renderer/core/dom/document.cc
+@@ -2507,6 +2507,9 @@ Document::CalculateStyleAndLayoutTreeUpdateForThisDocument() const {
+   if (style_engine_->NeedsStyleRecalc()) {
+     return StyleAndLayoutTreeUpdate::kAnalyzed;
+   }
++  if (style_engine_->HasFlatTreeMovedNodes()) {
++    return StyleAndLayoutTreeUpdate::kAnalyzed;
++  }
+   if (style_engine_->NeedsStyleInvalidation()) {
+     return StyleAndLayoutTreeUpdate::kAnalyzed;
+   }
+@@ -2830,6 +2833,8 @@ void Document::UpdateStyleAndLayoutTreeForThisDocument() {
+ 
+   UpdateOverscrollCommandTargets();
+ 
++  style_engine.DetachDisplayLockedFlatTreeMovedNodesIfNeeded();
++
+   style_engine.UpdateActiveStyle();
+   style_engine.UpdateCounterStyles();
+   style_engine.InvalidatePositionTryStyles();
+diff --git a/third_party/blink/renderer/core/dom/element.cc b/third_party/blink/renderer/core/dom/element.cc
+index b70a4f3fb77c526522662c9d61975a9ed1cf428e..d7915ec81b0f36b72726fc1cd4d6c9138b30f90b 100644
+--- a/third_party/blink/renderer/core/dom/element.cc
++++ b/third_party/blink/renderer/core/dom/element.cc
+@@ -5077,6 +5077,7 @@ void Element::DetachDescendantsNeedingReattachDuringSkip() {
+     // subtree is no longer skipped.
+     if (child->GetForceReattachLayoutTree()) {
+       child->DetachLayoutTree();
++      child->SetStyleChangeOnInsertion();
+       child->SetForceReattachLayoutTree();
+     } else if (child->ChildNeedsStyleRecalc()) {
+       if (auto* child_element = DynamicTo<Element>(child)) {
+diff --git a/third_party/blink/renderer/core/dom/node.cc b/third_party/blink/renderer/core/dom/node.cc
+index c168d19fb5706ec1a6e212a60579f000c9d1e050..6dcf058b37c3181347dfc96fcc8b7e7b77af4021 100644
+--- a/third_party/blink/renderer/core/dom/node.cc
++++ b/third_party/blink/renderer/core/dom/node.cc
+@@ -3753,12 +3753,14 @@ void Node::FlatTreeParentChanged() {
+   }
+   const ComputedStyle* style =
+       IsElementNode() ? To<Element>(this)->GetComputedStyle() : nullptr;
++  const bool had_style_or_layout = IsDirtyForStyleRecalc() ||
++                                   ChildNeedsStyleRecalc() || style ||
++                                   GetLayoutObject();
+   if (ShouldSkipMarkingStyleDirty()) {
+     // If we should not mark the node dirty in the new flat tree position,
+     // detach to make sure all computes styles, layout objects, and dirty
+     // flags are cleared.
+-    if (IsDirtyForStyleRecalc() || ChildNeedsStyleRecalc() || style ||
+-        GetLayoutObject()) {
++    if (had_style_or_layout) {
+       StyleEngine& engine = GetDocument().GetStyleEngine();
+       StyleEngine::DetachLayoutTreeScope detach_scope(engine);
+       DetachLayoutTree();
+@@ -3791,6 +3793,10 @@ void Node::FlatTreeParentChanged() {
+     // We also need to force a layout tree re-attach since the layout tree
+     // parent box may have changed.
+     SetForceReattachLayoutTree();
++    if (had_style_or_layout) {
++      GetDocument().GetStyleEngine().AddFlatTreeMovedNode(*this);
++      GetDocument().ScheduleLayoutTreeUpdateIfNeeded();
++    }
+   }
+   if (auto* element = DynamicTo<Element>(this)) {
+     bool is_in_canvas_subtree = false;
+diff --git a/third_party/blink/renderer/core/dom/node_test.cc b/third_party/blink/renderer/core/dom/node_test.cc
+index 4b6aced061c38114cbf4bdde595bc5ade0a230aa..48a69f81eeb9bd651159da9552169399994cf8b6 100644
+--- a/third_party/blink/renderer/core/dom/node_test.cc
++++ b/third_party/blink/renderer/core/dom/node_test.cc
+@@ -71,6 +71,10 @@ class NodeTest : public EditingTestBase {
+     second_shadow.AppendChild(class_div);
+     return class_div;
+   }
++
++  Node* GetStyleRecalcRoot() const {
++    return GetDocument().GetStyleEngine().style_recalc_root_.GetRootNode();
++  }
+ };
+ 
+ TEST_F(NodeTest, canStartSelection) {
+@@ -806,6 +810,222 @@ TEST_F(NodeTest, moveBefore_ShadowDomInvalidationAndDetach) {
+   EXPECT_NE(roundtrip_item->GetComputedStyle(), fallback_style);
+ }
+ 
++TEST_F(NodeTest, moveBefore_DetachInDisplayLockedSubtree) {
++  GetDocument().body()->SetHTMLUnsafeWithoutTrustedTypes(R"HTML(
++    <style>
++      .locked { content-visibility: hidden; }
++    </style>
++    <div id="source">
++      <div id="moved_direct"><span id="moved_child">text</span></div>
++      <div id="moved_nested"></div>
++      <div id="moved_dirty_slot"></div>
++    </div>
++    <div id="source_same_frame">
++      <div id="moved_same_frame"></div>
++      <span>sibling</span>
++    </div>
++    <div id="locked" class="locked">
++      <div id="nested"></div>
++    </div>
++    <div id="lock_later"></div>
++    <div id="slot_host">
++      <template shadowrootmode="open">
++        <slot name="unlocked_slot"></slot>
++        <div id="slot_lock" style="content-visibility: hidden">
++          <slot name="locked_slot"></slot>
++        </div>
++      </template>
++      <div id="wrapper" slot="unlocked_slot"></div>
++    </div>
++  )HTML");
++  UpdateAllLifecyclePhasesForTest();
++
++  Element* locked = GetDocument().getElementById(AtomicString("locked"));
++  Element* nested = GetDocument().getElementById(AtomicString("nested"));
++  Element* lock_later =
++      GetDocument().getElementById(AtomicString("lock_later"));
++  Element* slot_host = GetDocument().getElementById(AtomicString("slot_host"));
++  Element* slot_lock =
++      slot_host->GetShadowRoot()->getElementById(AtomicString("slot_lock"));
++  Element* wrapper = GetDocument().getElementById(AtomicString("wrapper"));
++  Element* moved_direct =
++      GetDocument().getElementById(AtomicString("moved_direct"));
++  Element* moved_child =
++      GetDocument().getElementById(AtomicString("moved_child"));
++  Element* moved_nested =
++      GetDocument().getElementById(AtomicString("moved_nested"));
++  Element* moved_dirty_slot =
++      GetDocument().getElementById(AtomicString("moved_dirty_slot"));
++  Element* moved_same_frame =
++      GetDocument().getElementById(AtomicString("moved_same_frame"));
++
++  // Style #nested while unlocked, then re-lock #locked so #nested has a
++  // non-null ComputedStyle inside a locked subtree.
++  locked->removeAttribute(html_names::kClassAttr);
++  UpdateAllLifecyclePhasesForTest();
++  ASSERT_TRUE(nested->GetComputedStyle());
++  locked->setAttribute(html_names::kClassAttr, AtomicString("locked"));
++  UpdateAllLifecyclePhasesForTest();
++  ASSERT_TRUE(locked->GetComputedStyle());
++  ASSERT_TRUE(nested->GetComputedStyle());
++
++  ASSERT_TRUE(moved_direct->GetLayoutObject());
++  ASSERT_TRUE(moved_child->GetLayoutObject());
++  ASSERT_TRUE(moved_nested->GetLayoutObject());
++  ASSERT_TRUE(moved_dirty_slot->GetLayoutObject());
++  ASSERT_TRUE(moved_same_frame->GetLayoutObject());
++
++  // Moving into a display-locked element or its styled descendant schedules a
++  // layout tree update and detaches the layout tree once slot assignments are
++  // clean, marking style dirty for when the lock is later unlocked.
++  locked->moveBefore(moved_direct, nullptr, ASSERT_NO_EXCEPTION);
++  nested->moveBefore(moved_nested, nullptr, ASSERT_NO_EXCEPTION);
++
++  // Moving into a wrapper whose slot assignment to a display-locked slot is
++  // still dirty when moveBefore() runs.
++  wrapper->setAttribute(html_names::kSlotAttr, AtomicString("locked_slot"));
++  wrapper->moveBefore(moved_dirty_slot, nullptr, ASSERT_NO_EXCEPTION);
++
++  // Moving into an unlocked container that becomes display-locked in the same
++  // lifecycle update detaches during style recalc skip.
++  lock_later->moveBefore(moved_same_frame, nullptr, ASSERT_NO_EXCEPTION);
++  lock_later->setAttribute(html_names::kClassAttr, AtomicString("locked"));
++
++  UpdateAllLifecyclePhasesForTest();
++  EXPECT_FALSE(moved_direct->GetLayoutObject());
++  EXPECT_FALSE(moved_child->GetLayoutObject());
++  EXPECT_FALSE(moved_direct->GetComputedStyle());
++  EXPECT_TRUE(moved_direct->NeedsStyleRecalc());
++  EXPECT_FALSE(moved_nested->GetLayoutObject());
++  EXPECT_FALSE(moved_nested->GetComputedStyle());
++  EXPECT_TRUE(moved_nested->NeedsStyleRecalc());
++  EXPECT_FALSE(wrapper->GetLayoutObject());
++  EXPECT_FALSE(moved_dirty_slot->GetLayoutObject());
++  EXPECT_FALSE(moved_same_frame->GetLayoutObject());
++  EXPECT_TRUE(moved_same_frame->NeedsStyleRecalc());
++
++  // Unlocking all containers restyles and reattaches all moved elements under
++  // their new parents.
++  locked->removeAttribute(html_names::kClassAttr);
++  lock_later->removeAttribute(html_names::kClassAttr);
++  slot_lock->removeAttribute(html_names::kStyleAttr);
++  UpdateAllLifecyclePhasesForTest();
++
++  ASSERT_TRUE(moved_direct->GetLayoutObject());
++  EXPECT_EQ(moved_direct->GetLayoutObject()->Parent(),
++            locked->GetLayoutObject());
++  EXPECT_TRUE(moved_child->GetLayoutObject());
++  ASSERT_TRUE(moved_nested->GetLayoutObject());
++  EXPECT_EQ(moved_nested->GetLayoutObject()->Parent(),
++            nested->GetLayoutObject());
++  ASSERT_TRUE(wrapper->GetLayoutObject());
++  ASSERT_TRUE(moved_dirty_slot->GetLayoutObject());
++  EXPECT_EQ(moved_dirty_slot->GetLayoutObject()->Parent(),
++            wrapper->GetLayoutObject());
++  ASSERT_TRUE(moved_same_frame->GetLayoutObject());
++  EXPECT_EQ(moved_same_frame->GetLayoutObject()->Parent(),
++            lock_later->GetLayoutObject());
++}
++
++TEST_F(NodeTest, moveBefore_DirtyStyleRecalcRootMovedViaDirtySlotIntoLock) {
++  GetDocument().body()->SetHTMLUnsafeWithoutTrustedTypes(R"HTML(
++    <div id="host">
++      <template shadowrootmode="open">
++        <slot id="s1" name="s1"></slot>
++        <div id="lock" style="content-visibility: hidden">
++          <slot id="s2" name="s2"></slot>
++        </div>
++      </template>
++      <div id="wrapper" slot="s1"></div>
++    </div>
++    <div id="source">
++      <div id="target"></div>
++    </div>
++  )HTML");
++  UpdateAllLifecyclePhasesForTest();
++
++  Element* host = GetDocument().getElementById(AtomicString("host"));
++  Element* lock = host->GetShadowRoot()->getElementById(AtomicString("lock"));
++  Element* wrapper = GetDocument().getElementById(AtomicString("wrapper"));
++  Element* target = GetDocument().getElementById(AtomicString("target"));
++  ASSERT_TRUE(target->GetLayoutObject());
++
++  // Reassign #wrapper to the locked slot #s2 (dirtying slot assignment), then
++  // move #target into #wrapper while #wrapper's old AssignedSlotWithoutRecalc()
++  // still points to #s1.
++  wrapper->setAttribute(html_names::kSlotAttr, AtomicString("s2"));
++  wrapper->moveBefore(target, nullptr, ASSERT_NO_EXCEPTION);
++
++  // Updating lifecycle phases must detach #wrapper and #target and clean up
++  // StyleRecalcRoot and #s1's ChildNeedsStyleRecalc() without tripping DCHECKs.
++  UpdateAllLifecyclePhasesForTest();
++  EXPECT_FALSE(wrapper->GetLayoutObject());
++  EXPECT_FALSE(target->GetLayoutObject());
++
++  lock->removeAttribute(html_names::kStyleAttr);
++  UpdateAllLifecyclePhasesForTest();
++  EXPECT_TRUE(wrapper->GetLayoutObject());
++  EXPECT_TRUE(target->GetLayoutObject());
++}
++
++TEST_F(NodeTest, SingleStyleRecalcRootDetachedWhenMovedIntoDisplayLock) {
++  GetDocument().body()->SetHTMLUnsafeWithoutTrustedTypes(R"HTML(
++    <div id="host">
++      <template shadowrootmode="open">
++        <slot id="s1" name="s1"></slot>
++        <div id="lock">
++          <slot id="s2" name="s2"></slot>
++        </div>
++      </template>
++      <div id="x" slot="s1"></div>
++    </div>
++    <div id="direct_lock" style="content-visibility: hidden"></div>
++    <div id="y"></div>
++    <div id="z"></div>
++  )HTML");
++  UpdateAllLifecyclePhasesForTest();
++
++  Element* host = GetDocument().getElementById(AtomicString("host"));
++  Element* lock = host->GetShadowRoot()->getElementById(AtomicString("lock"));
++  Element* x = GetDocument().getElementById(AtomicString("x"));
++  Element* y = GetDocument().getElementById(AtomicString("y"));
++  Element* z = GetDocument().getElementById(AtomicString("z"));
++  Element* direct_lock =
++      GetDocument().getElementById(AtomicString("direct_lock"));
++
++  // Lock #lock after #s2 already has a ComputedStyle, so moving nodes into #s2
++  // will not skip marking style dirty during slot assignment recalc.
++  lock->setAttribute(html_names::kStyleAttr,
++                     AtomicString("content-visibility: hidden"));
++  UpdateAllLifecyclePhasesForTest();
++
++  // Case 1: Make #x the single StyleRecalcRoot, then move it into the locked
++  // slot #s2 so DetachDisplayLockedFlatTreeMovedNodesIfNeeded detaches the
++  // single StyleRecalcRoot.
++  x->SetInlineStyleProperty(CSSPropertyID::kColor, "red");
++  EXPECT_EQ(GetStyleRecalcRoot(), x);
++  x->setAttribute(html_names::kSlotAttr, AtomicString("s2"));
++  UpdateAllLifecyclePhasesForTest();
++  EXPECT_FALSE(x->GetLayoutObject());
++
++  // Case 2: Make #y the single StyleRecalcRoot, move it into #direct_lock via
++  // moveBefore(), and update style/layout tree across the document.
++  y->SetInlineStyleProperty(CSSPropertyID::kColor, "red");
++  EXPECT_EQ(GetStyleRecalcRoot(), y);
++  direct_lock->moveBefore(y, nullptr, ASSERT_NO_EXCEPTION);
++  UpdateAllLifecyclePhasesForTest();
++  EXPECT_FALSE(y->GetLayoutObject());
++
++  // Case 3: Make #z the single StyleRecalcRoot, move it into #direct_lock via
++  // moveBefore(), and force style update for #z (e.g. getComputedStyle(z)).
++  z->SetInlineStyleProperty(CSSPropertyID::kColor, "red");
++  EXPECT_EQ(GetStyleRecalcRoot(), z);
++  direct_lock->moveBefore(z, nullptr, ASSERT_NO_EXCEPTION);
++  GetDocument().UpdateStyleAndLayoutTreeForElement(z,
++                                                   DocumentUpdateReason::kTest);
++  EXPECT_TRUE(z->GetComputedStyle());
++}
++
+ #if DCHECK_IS_ON()
+ TEST_F(NodeTest, ToStringDisallowedAssignmentRecalc) {
+   GetDocument().body()->SetHTMLUnsafeWithoutTrustedTypes(R"HTML(
+diff --git a/third_party/blink/renderer/core/dom/slot_assignment.cc b/third_party/blink/renderer/core/dom/slot_assignment.cc
+index 461acee48872784ce14ae625d7420184447e2bdf..b08621d2678ca1fcea967814af97f386102bf244 100644
+--- a/third_party/blink/renderer/core/dom/slot_assignment.cc
++++ b/third_party/blink/renderer/core/dom/slot_assignment.cc
+@@ -6,6 +6,7 @@
+ 
+ #include "base/auto_reset.h"
+ #include "third_party/blink/renderer/core/accessibility/ax_object_cache.h"
++#include "third_party/blink/renderer/core/display_lock/display_lock_document_state.h"
+ #include "third_party/blink/renderer/core/display_lock/display_lock_utilities.h"
+ #include "third_party/blink/renderer/core/dom/element_traversal.h"
+ #include "third_party/blink/renderer/core/dom/flat_tree_traversal_forbidden_scope.h"
+@@ -346,22 +347,15 @@ void SlotAssignment::RecalcAssignment() {
+     // Defense in depth: script is not supposed to run here, but
+     // DidRecalcAssignedNodes() still can (crbug.com/574469802) and add or
+     // remove slots. Iterate over a copy and skip slots that left this root.
++    const bool has_display_locks = owner_->GetDocument()
++                                       .GetDisplayLockDocumentState()
++                                       .LockedDisplayLockCount() > 0;
+     const HeapVector<Member<HTMLSlotElement>> slots = Slots();
+     for (auto& slot : slots) {
+       if (slot->ContainingShadowRoot() != owner_) {
+         continue;
+       }
+-      // TODO(crbug.com/1208573): Consider if we really need to be using
+-      // IsInLockedSubtreeCrossingFrames, or if
+-      // LockedInclusiveAncestorPreventingStyleWithinTreeScope is good enough
+-      // as-is.
+-      //
+-      // If we have an ancestor that blocks style recalc, we should let
+-      // DidRecalcAssignNodes know this, since we may need to do work that
+-      // would otherwise be done in layout tree building.
+-      slot->DidRecalcAssignedNodes(
+-          !!DisplayLockUtilities::
+-               LockedInclusiveAncestorPreventingStyleWithinTreeScope(*slot));
++      slot->DidRecalcAssignedNodes(has_display_locks);
+     }
+   }
+ 
+diff --git a/third_party/blink/renderer/core/html/canvas/html_canvas_element_test.cc b/third_party/blink/renderer/core/html/canvas/html_canvas_element_test.cc
+index 38c602b100cb33132c22d3f983d818ce112fc859..42994f948743996b391893fac67f6bc5e94c4dc6 100644
+--- a/third_party/blink/renderer/core/html/canvas/html_canvas_element_test.cc
++++ b/third_party/blink/renderer/core/html/canvas/html_canvas_element_test.cc
+@@ -952,6 +952,84 @@ TEST_P(HTMLCanvasElementTest, PseudoElementChildOfShadowHost) {
+   EXPECT_TRUE(host->GetPseudoElement(kPseudoIdAfter)->IsInCanvasSubtree());
+ }
+ 
++TEST_P(HTMLCanvasElementTest,
++       MoveBeforeIntoDisplayLockedElementDetachesLayout) {
++  ScopedCanvasDrawElementForTest forced_canvas_draw_element_feature(true);
++  GetDocument().body()->SetHTMLUnsafeWithoutTrustedTypes(R"HTML(
++    <canvas content="drawable">
++      <div drawable id="drawable">
++        <div id="parent">
++          <div id="target"></div>
++          <div id="benign"></div>
++        </div>
++        <div id="unlocked_in_canvas"></div>
++        <div id="locked_in_canvas" style="content-visibility: hidden"></div>
++      </div>
++    </canvas>
++    <div id="outside_source">
++      <div id="moved_into_locked_canvas"></div>
++    </div>
++    <div id="locked" style="content-visibility: hidden"></div>
++  )HTML");
++  UpdateAllLifecyclePhasesForTest();
++
++  auto* parent = GetDocument().getElementById(AtomicString("parent"));
++  auto* target = GetDocument().getElementById(AtomicString("target"));
++  auto* benign = GetDocument().getElementById(AtomicString("benign"));
++  auto* unlocked_in_canvas =
++      GetDocument().getElementById(AtomicString("unlocked_in_canvas"));
++  auto* locked_in_canvas =
++      GetDocument().getElementById(AtomicString("locked_in_canvas"));
++  auto* moved_into_locked_canvas =
++      GetDocument().getElementById(AtomicString("moved_into_locked_canvas"));
++  auto* locked = GetDocument().getElementById(AtomicString("locked"));
++
++  ASSERT_TRUE(target->GetLayoutObject());
++  ASSERT_TRUE(benign->GetLayoutObject());
++  ASSERT_TRUE(moved_into_locked_canvas->GetLayoutObject());
++  EXPECT_TRUE(target->IsInCanvasSubtree());
++  EXPECT_TRUE(benign->IsInCanvasSubtree());
++  EXPECT_FALSE(moved_into_locked_canvas->IsInCanvasSubtree());
++
++  // 1. Moving an element out of canvas into a display-locked element clears
++  // IsInCanvasSubtree and detaches its LayoutObject on the next lifecycle
++  // update.
++  locked->moveBefore(target, nullptr, ASSERT_NO_EXCEPTION);
++  EXPECT_FALSE(target->IsInCanvasSubtree());
++
++  // 2. Moving an element from outside canvas into a display-locked element
++  // inside canvas sets IsInCanvasSubtree and detaches its LayoutObject from the
++  // old parent on the next lifecycle update.
++  locked_in_canvas->moveBefore(moved_into_locked_canvas, nullptr,
++                               ASSERT_NO_EXCEPTION);
++  EXPECT_TRUE(moved_into_locked_canvas->IsInCanvasSubtree());
++
++  // 3. Moving an element between unlocked containers inside canvas preserves
++  // its LayoutObject and IsInCanvasSubtree.
++  unlocked_in_canvas->moveBefore(benign, nullptr, ASSERT_NO_EXCEPTION);
++  EXPECT_TRUE(benign->IsInCanvasSubtree());
++  EXPECT_TRUE(benign->GetLayoutObject());
++
++  UpdateAllLifecyclePhasesForTest();
++  EXPECT_FALSE(target->IsInCanvasSubtree());
++  EXPECT_FALSE(target->GetLayoutObject());
++  EXPECT_FALSE(parent->GetLayoutObject()->SlowFirstChild());
++  EXPECT_TRUE(moved_into_locked_canvas->IsInCanvasSubtree());
++  EXPECT_FALSE(moved_into_locked_canvas->GetLayoutObject());
++  ASSERT_TRUE(benign->GetLayoutObject());
++  EXPECT_EQ(benign->GetLayoutObject()->Parent(),
++            unlocked_in_canvas->GetLayoutObject());
++
++  // Unlocking #locked_in_canvas attaches #moved_into_locked_canvas inside the
++  // canvas subtree.
++  locked_in_canvas->removeAttribute(html_names::kStyleAttr);
++  UpdateAllLifecyclePhasesForTest();
++  ASSERT_TRUE(moved_into_locked_canvas->GetLayoutObject());
++  EXPECT_EQ(moved_into_locked_canvas->GetLayoutObject()->Parent(),
++            locked_in_canvas->GetLayoutObject());
++  EXPECT_TRUE(moved_into_locked_canvas->IsInCanvasSubtree());
++}
++
+ // Moving a focused <input type=date> with no suggested value into a canvas
+ // subtree must not rebuild its fields, so slot assignment recalc does not move
+ // focus or run script.
+diff --git a/third_party/blink/renderer/core/html/html_slot_element.cc b/third_party/blink/renderer/core/html/html_slot_element.cc
+index d4829f5c23d7c9f185cb4bc2549a9e42575bfba8..db188fda6e7eb5e41622c6a72cd3930386f56a5f 100644
+--- a/third_party/blink/renderer/core/html/html_slot_element.cc
++++ b/third_party/blink/renderer/core/html/html_slot_element.cc
+@@ -352,22 +352,19 @@ void HTMLSlotElement::UpdateFlatTreeNodeDataForAssignedNodes() {
+   }
+ }
+ 
+-void HTMLSlotElement::DetachDisplayLockedAssignedNodesLayoutTreeIfNeeded() {
+-  // If the assigned node is now under a display locked subtree and its layout
+-  // is in 'forced reattach' mode, it means that this node potentially changed
+-  // slots into a display locked subtree. We would normally update its layout
++void HTMLSlotElement::MarkAssignedNodesForDisplayLockDetachCheck() {
++  // If an assigned node is now under a display locked subtree and its layout is
++  // in 'forced reattach' mode, it means that this node potentially changed
++  // slots into a display locked subtree.  We would normally update its layout
+   // tree during a layout tree update phase, but that is skipped in display
+   // locked subtrees. In order to avoid a corrupt layout tree as a result, we
+-  // detach the node's layout tree.
++  // need to detach the node's layout tree.  We don't know authoritatively
++  // whether this slot is in a display-locked subtree until style recalc, so we
++  // register the assigned nodes to be reexamined at that time.
+   StyleEngine& style_engine = GetDocument().GetStyleEngine();
+-  StyleEngine::DetachLayoutTreeScope detach_scope(style_engine);
+-  const HeapVector<Member<Node>> assigned_nodes = assigned_nodes_;
+-  for (auto& current : assigned_nodes) {
++  for (auto& current : assigned_nodes_) {
+     if (current->GetForceReattachLayoutTree()) {
+-      current->DetachLayoutTree();
+-      // Restore the force-reattach state for when it's no longer display
+-      // locked.
+-      current->SetForceReattachLayoutTree();
++      style_engine.AddFlatTreeMovedNode(*current);
+     }
+   }
+ }
+diff --git a/third_party/blink/renderer/core/html/html_slot_element.h b/third_party/blink/renderer/core/html/html_slot_element.h
+index 25ea50ce80d05adc032d2ab399c45dd73b6ed1ac..8c05c46d3cf481b0d319b340862f778d28004318 100644
+--- a/third_party/blink/renderer/core/html/html_slot_element.h
++++ b/third_party/blink/renderer/core/html/html_slot_element.h
+@@ -89,8 +89,9 @@ class CORE_EXPORT HTMLSlotElement final : public HTMLElement {
+   void DidRecalcAssignedNodes(bool display_locked_subtree) {
+     UpdateFlatTreeNodeDataForAssignedNodes();
+     RecalcFlatTreeChildren();
+-    if (display_locked_subtree)
+-      DetachDisplayLockedAssignedNodesLayoutTreeIfNeeded();
++    if (display_locked_subtree) {
++      MarkAssignedNodesForDisplayLockDetachCheck();
++    }
+   }
+ 
+   void AttachLayoutTreeForSlotChildren(AttachContext&);
+@@ -179,7 +180,7 @@ class CORE_EXPORT HTMLSlotElement final : public HTMLElement {
+   void RecalcFlatTreeChildren();
+   void UpdateFlatTreeNodeDataForAssignedNodes();
+   void ClearAssignedNodesAndFlatTreeChildren();
+-  void DetachDisplayLockedAssignedNodesLayoutTreeIfNeeded();
++  void MarkAssignedNodesForDisplayLockDetachCheck();
+ 
+   void UpdateDirAutoAncestorsForSupportsAssignmentChange();
+ 
+diff --git a/third_party/blink/web_tests/external/wpt/html/canvas/element/manual/draw-element-image/privacy/box-reflect-images-ignored.tentative.https.sub.html b/third_party/blink/web_tests/external/wpt/html/canvas/element/manual/draw-element-image/privacy/box-reflect-images-ignored.tentative.https.sub.html
+index 5af1d1e309ab32564bab5522b819036ec7c33cda..9a7cbaae553df0305c669faa99bd0498b5f05ef6 100644
+--- a/third_party/blink/web_tests/external/wpt/html/canvas/element/manual/draw-element-image/privacy/box-reflect-images-ignored.tentative.https.sub.html
++++ b/third_party/blink/web_tests/external/wpt/html/canvas/element/manual/draw-element-image/privacy/box-reflect-images-ignored.tentative.https.sub.html
+@@ -45,6 +45,7 @@
+       <div id="crossOrigin"></div>
+     </div>
+   </canvas>
++  <div id="lockedContainer" style="content-visibility: hidden"></div>
+ 
+   <script>
+     window.onload = () => {
+@@ -69,6 +70,22 @@
+         assert_array_equals(pixel, [0, 128, 0, 255], "Cross origin box-reflect mask should not mask out left side of reflection");
+         pixel = _getPixelFromImageData(imgData, 175, 150);
+         assert_array_equals(pixel, [0, 128, 0, 255], "Cross origin box-reflect mask should not mask out right side of reflection");
++
++        // Moving the cross-origin element into a display-locked container
++        // outside the canvas must detach it from the canvas rendering.
++        lockedContainer.moveBefore(crossOrigin, null);
++        await waitForCanvasPaint(canvas);
++        context.clearRect(0, 0, canvas.width, canvas.height);
++        context.drawElementImage(child, 0, 0);
++        const imgDataAfterMove = context.getImageData(0, 0, canvas.width, canvas.height);
++        pixel = _getPixelFromImageData(imgDataAfterMove, 50, 50);
++        assert_array_equals(pixel, [0, 128, 0, 255], "Same origin div should still draw");
++        pixel = _getPixelFromImageData(imgDataAfterMove, 150, 50);
++        assert_array_equals(pixel, [0, 0, 255, 255], "Moved element should no longer draw inside canvas");
++        pixel = _getPixelFromImageData(imgDataAfterMove, 125, 150);
++        assert_array_equals(pixel, [0, 0, 255, 255], "Moved element reflection should no longer draw inside canvas");
++        pixel = _getPixelFromImageData(imgDataAfterMove, 175, 150);
++        assert_array_equals(pixel, [0, 0, 255, 255], "Moved element reflection right side should no longer draw inside canvas");
+       });
+     };
+   </script>

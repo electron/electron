@@ -1,0 +1,66 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ted Janeczko <tjaneczko@google.com>
+Date: Thu, 3 Dec 2026 22:12:50 -0800
+Subject: Use strict loader deferral when freezing SharedWorker
+
+WebSharedWorkerImpl::Freeze() previously froze worker threads with
+is_in_back_forward_cache=true (LoaderFreezeMode::kBufferIncoming), even
+though SharedWorkerGlobalScope does not implement back-forward cache
+eviction or buffer-limit accounting. Freeze shared workers with strict
+loader deferral instead, guarded by kStrictFreezeSharedWorker (enabled
+by default).
+
+Fixed: 590196192
+Change-Id: I2df27f69289e7d950d54f5eb28273d225a703ba6
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8868664
+Reviewed-by: Yoshisato Yanagisawa <yyanagisawa@chromium.org>
+Commit-Queue: Ted Janeczko <tjaneczko@google.com>
+Cr-Commit-Position: refs/heads/main@{#1762488}
+
+Electron adaptation notes (45-x-y):
+web_shared_worker_impl.cc on this branch has no anonymous namespace with
+the permissions-policy helpers that the upstream pre-image shows as
+context; only the kStrictFreezeSharedWorker BASE_FEATURE (in a new
+anonymous namespace) and the Freeze() change were added.
+third_party/blink/renderer/core/workers/shared_worker_test.cc does not
+exist on this branch, so the new test was dropped (test-only).
+
+diff --git a/third_party/blink/renderer/core/exported/web_shared_worker_impl.cc b/third_party/blink/renderer/core/exported/web_shared_worker_impl.cc
+index 8935864cfa15d2bb8c04427e67c67fb7b7a85af3..67156f7bd635b5334efc6b2a6917c7f31cf6ebd5 100644
+--- a/third_party/blink/renderer/core/exported/web_shared_worker_impl.cc
++++ b/third_party/blink/renderer/core/exported/web_shared_worker_impl.cc
+@@ -33,6 +33,7 @@
+ #include <memory>
+ #include <utility>
+ 
++#include "base/feature_list.h"
+ #include "base/memory/ptr_util.h"
+ #include "mojo/public/cpp/bindings/pending_remote.h"
+ #include "net/storage_access_api/status.h"
+@@ -79,6 +80,12 @@
+ 
+ namespace blink {
+ 
++namespace {
++
++BASE_FEATURE(kStrictFreezeSharedWorker, base::FEATURE_ENABLED_BY_DEFAULT);
++
++}  // namespace
++
+ WebSharedWorkerImpl::WebSharedWorkerImpl(
+     const blink::SharedWorkerToken& token,
+     CrossVariantMojoRemote<mojom::SharedWorkerHostInterfaceBase> host,
+@@ -412,7 +419,12 @@ void WebSharedWorkerImpl::Freeze() {
+   if (asked_to_terminate_ || !worker_thread_) {
+     return;
+   }
+-  worker_thread_->Freeze(true /* is_in_back_forward_cache */);
++  // SharedWorkerGlobalScope does not implement back/forward cache eviction or
++  // buffer-limit accounting, so freeze using strict loader deferral rather than
++  // kBufferIncoming.
++  const bool is_in_back_forward_cache =
++      !base::FeatureList::IsEnabled(kStrictFreezeSharedWorker);
++  worker_thread_->Freeze(is_in_back_forward_cache);
+ }
+ 
+ void WebSharedWorkerImpl::Resume() {

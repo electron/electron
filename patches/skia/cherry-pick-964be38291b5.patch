@@ -1,0 +1,615 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Robert Phillips <robertphillips@google.com>
+Date: Tue, 1 Dec 2026 09:12:00 -0500
+Subject: [M156] [skif] Modify FilterResult::analyzeBounds for int/float
+ inconsistency
+
+Original change's description:
+> [skif] Modify FilterResult::analyzeBounds for int/float inconsistency
+>
+> A loss in floating point precision can allow image filters to sample bounds outside of their content area and access "garbage" data.
+>
+> Bug: 580868051
+> Bug: 587060387
+> Change-Id: I7d523ce4787ac2733fcc33898486b45e3a96637a
+> Reviewed-on: https://skia-review.googlesource.com/c/skia/+/1433076
+> Reviewed-by: Michael Ludwig <michaelludwig@google.com>
+> Commit-Queue: Robert Phillips <robertphillips@google.com>
+
+(cherry picked from commit a04a71f69f70a2d14229870038115042b360596e)
+
+Bug: 592896493,580868051,587060387
+Change-Id: I7d523ce4787ac2733fcc33898486b45e3a96637a
+Reviewed-on: https://skia-review.googlesource.com/c/skia/+/1450216
+Auto-Submit: Chrome Cherry Picker <chrome-cherry-picker@chops-service-accounts.iam.gserviceaccount.com>
+Bot-Commit: rubber-stamper@appspot.gserviceaccount.com <rubber-stamper@appspot.gserviceaccount.com>
+Commit-Queue: rubber-stamper@appspot.gserviceaccount.com <rubber-stamper@appspot.gserviceaccount.com>
+
+diff --git a/src/core/SkImageFilterTypes.cpp b/src/core/SkImageFilterTypes.cpp
+index 6589a979b75c5c011a1c6bea005669e9f545e098..bc590a9674a3ee78673d250472b067632f9b94e4 100644
+--- a/src/core/SkImageFilterTypes.cpp
++++ b/src/core/SkImageFilterTypes.cpp
+@@ -53,6 +53,26 @@ namespace {
+ // input image when using a strict roundOut.
+ static constexpr float kRoundEpsilon = 1e-3f;
+ 
++// Returns true if all edges of 'r' are within the range where float-based sampling analysis (and
++// the GPU's float evaluation of the sample coordinates it models) can be trusted,
++// i.e. (-2^22, 2^22). Non-finite values are reported as not within range. The bound reflects two
++// requirements:
++//
++//  - The CPU analysis in analyzeBounds() needs integer dst edges to convert to float exactly, so
++//    that QuadContainsRectMask()'s recentering on the dst's center is also exact. That holds up to
++//    2^24. The 1/2px sample inset and kRoundEpsilon are applied (via 'tol') after recentering, to
++//    small values, so they don't require a tighter bound.
++//  - The GPU computes sample coordinates in float as well, and depending on the backend, may
++//    evaluate them at layer-space magnitudes (e.g. local coords derived from the inverse of an
++//    AutoSurface's origin translation before the image's translation is removed). In
++//    [2^23, 2^24) the float step size is 1, which can erase the 1/2px pixel center offset and
++//    select a texel outside the subset. Below 2^22 the step size is at most 1/4, keeping the
++//    error within 1/8px, which nearest-neighbor sampling tolerates.
++bool is_within_safe_float_range(const SkRect& r) {
++    static constexpr float kMaxSafeCoord = 4194304.f; // 2^22
++    return all(abs(skvx::float4::Load(&r.fLeft)) < kMaxSafeCoord);
++}
++
+ std::pair<bool, bool> are_axes_nearly_integer_aligned(const LayerSpace<SkMatrix>& m,
+                                                       LayerSpace<SkIPoint>* out=nullptr) {
+     float invW  = sk_ieee_float_divide(1.f, m.rc(2,2));
+@@ -825,15 +845,41 @@ SkEnumBitMask<FilterResult::BoundsAnalysis> FilterResult::analyzeBounds(
+     if (hasPixelPadding) {
+         safeImageBounds.outset(1.f, 1.f);
+     }
+-    // Inset the dst by 1/2 px to represent where shader sampling is evaluated at.
+-    pixelCenterBounds.inset(kHalfPixel, kHalfPixel);
+ 
+-    // True if all corners of 'pixelCenterBounds' are on the inside of each edge of
++    // The containment test below, and the GPU's evaluation of the sample coordinates it models, are
++    // performed in float, which is only trustworthy when the coordinates are well within float's
++    // exactly representable range (see is_within_safe_float_range()). Pathological layer-space
++    // coordinates (e.g. near INT32_MAX, where integer outsets of the sample bounds may also have
++    // saturated) can make the dst bounds appear to be contained by the image when they are not
++    // (b/580868051). In that case, conservatively require shader-based tiling. The strict subset
++    // clamping is applied relative to the image so it remains precise and prevents sampling texels
++    // outside the subset.
++    //
++    // NOTE: This check is intentionally placed here rather than at the start of the function:
++    //  - It uses 'pixelCenterBounds' after it's been restricted to the layer bounds (step 1), so
++    //    huge dst bounds that are clipped to an in-range layer are still analyzed normally.
++    //  - Steps 1 and 2 must still run since callers rely on their flags (e.g. kRequiresLayerCrop
++    //    for kDeferred analysis). Out of range, those flags only affect visual results, not
++    //    whether texels outside the subset are sampled.
++    //  - The kCanDrawDirectly early-outs above are geometry-limited and safe at any magnitude, and
++    //    draw() asserts kRequiresShaderTiling is not set when using the transparent padding.
++    if (!is_within_safe_float_range(pixelCenterBounds) ||
++        !is_within_safe_float_range(SkMatrix(netTransform).mapRect(safeImageBounds))) {
++        analysis |= BoundsAnalysis::kRequiresShaderTiling;
++        return analysis;
++    }
++
++    // QuadContainsRectMask() evaluates the test relative to an integer origin near the dst, which
++    // keeps it precise at large (but exactly representable) coordinates. The 1/2px inset that
++    // represents where shader sampling is evaluated is passed as part of 'tol' so that it is also
++    // applied after that recentering.
++    //
++    // True if all pixel centers of 'pixelCenterBounds' are on the inside of each edge of
+     // 'safeImageBounds', ordered T,R,B,L.
+     skvx::int4 edgeMask = SkRectPriv::QuadContainsRectMask(netM44,
+                                                            safeImageBounds,
+                                                            pixelCenterBounds,
+-                                                           kRoundEpsilon);
++                                                           kHalfPixel + kRoundEpsilon);
+     if (!all(edgeMask)) {
+         // Sampling outside the image subset occurs, but if the edges that are exceeded are HW
+         // edges, then we can avoid using shader-based tiling.
+diff --git a/src/core/SkRect.cpp b/src/core/SkRect.cpp
+index 9ad5b80db72a42af5593205a944165122893d5e0..f363f06533136f0e0364bb4727a03c8471433c33 100644
+--- a/src/core/SkRect.cpp
++++ b/src/core/SkRect.cpp
+@@ -9,9 +9,12 @@
+ 
+ #include "include/core/SkM44.h"
+ #include "include/private/SkDebug.h"
++#include "include/private/SkFloatingPoint.h"
+ #include "include/private/SkTPin.h"
+ #include "src/core/SkRectPriv.h"
+ 
++#include <cmath>
++
+ class SkMatrix;
+ 
+ bool SkIRect::intersect(const SkIRect& a, const SkIRect& b) {
+@@ -320,14 +323,17 @@ skvx::int4 SkRectPriv::QuadContainsRectMask(const SkM44& m,
+         return skvx::int4(0); // all "false"
+     }
+     // However, 'b' is only used to define its 4 corners to check against the transformed edges.
+-    // This is valid regardless of b's emptiness or sortedness.
++    // This is valid regardless of b's emptiness or sortedness. A 'b' with non-finite edges can't be
++    // contained by the bounded mapped 'a', and would otherwise produce a mix of results depending
++    // on how infinities and NaNs propagate through the edge equations, so report it as outside of
++    // every edge.
++    if (!b.isFinite()) {
++        return skvx::int4(0); // all "false"
++    }
+ 
+     // Calculate the 4 homogenous coordinates of 'a' transformed by 'm' where Z=0 and W=1.
+     auto ax = skvx::float4{a.fLeft, a.fRight, a.fRight, a.fLeft};
+     auto ay = skvx::float4{a.fTop, a.fTop, a.fBottom, a.fBottom};
+-
+-    auto max = m.rc(0,0)*ax + m.rc(0,1)*ay + m.rc(0,3);
+-    auto may = m.rc(1,0)*ax + m.rc(1,1)*ay + m.rc(1,3);
+     auto maw = m.rc(3,0)*ax + m.rc(3,1)*ay + m.rc(3,3);
+ 
+     if (all(maw < 0.f)) {
+@@ -336,6 +342,38 @@ skvx::int4 SkRectPriv::QuadContainsRectMask(const SkM44& m,
+         return skvx::int4(0); // all "false"
+     }
+ 
++    // The edge equations below are formed from products of the mapped coordinates, which loses
++    // sub-pixel precision long before the coordinates themselves become inexact (e.g. once both x
++    // and y are larger than ~2^13). Only the position of 'b' relative to the mapped 'a' matters, so
++    // recenter both on an integer origin near the center of 'b' to keep those products small and
++    // symmetric across all four edges (and avoid shifting origin-centered large rects away from 0).
++    // When all corners of 'a' have w > 0 (so the projected quad is bounded), clamp the origin into
++    // mapped 'a''s bounding box so a distant or huge one-sided 'b' cannot shift 'a' so far that its
++    // corners collapse to a single float. The recentering is folded into the rows of 'm'
++    // (equivalent to post-translating it) so that no large intermediate mapped coordinates are
++    // rounded. For integer-valued inputs with magnitudes less than 2^24 (and affine 'm'), the
++    // recentering is exact. Callers should apply any sub-pixel inset of 'b' via 'tol' rather than
++    // beforehand, so that it is also applied to the recentered values.
++    float cx = b.centerX();
++    float cy = b.centerY();
++    if (all(maw > 0.f)) {
++        auto px = (m.rc(0,0)*ax + m.rc(0,1)*ay + m.rc(0,3)) / maw;
++        auto py = (m.rc(1,0)*ax + m.rc(1,1)*ay + m.rc(1,3)) / maw;
++        if (skvx::isfinite(px)) {
++            cx = SkTPin(cx, min(px), max(px));
++        }
++        if (skvx::isfinite(py)) {
++            cy = SkTPin(cy, min(py), max(py));
++        }
++    }
++    const float ox = std::round(cx);
++    const float oy = std::round(cy);
++
++    auto max = (m.rc(0,0) - ox*m.rc(3,0))*ax + (m.rc(0,1) - ox*m.rc(3,1))*ay +
++               (m.rc(0,3) - ox*m.rc(3,3));
++    auto may = (m.rc(1,0) - oy*m.rc(3,0))*ax + (m.rc(1,1) - oy*m.rc(3,1))*ay +
++               (m.rc(1,3) - oy*m.rc(3,3));
++
+     // Cross product of adjacent vertices provides homogenous lines for the 4 sides of the quad
+     auto lA = may*skvx::shuffle<1,2,3,0>(maw) - maw*skvx::shuffle<1,2,3,0>(may);
+     auto lB = maw*skvx::shuffle<1,2,3,0>(max) - max*skvx::shuffle<1,2,3,0>(maw);
+@@ -346,8 +384,8 @@ skvx::int4 SkRectPriv::QuadContainsRectMask(const SkM44& m,
+     float sign = (lA[0]*lB[1] - lB[0]*lA[1]) < 0 ? -1.f : 1.f;
+ 
+     // Calculate distance from 'b' to each edge. Since 'b' has presumably been transformed by 'm'
+-    // *and* projected, this assumes W = 1.
+-    SkRect bInset = b.makeInset(tol, tol);
++    // *and* projected, this assumes W = 1. 'b' is recentered to match the edge equations.
++    SkRect bInset = b.makeOffset(-ox, -oy).makeInset(tol, tol);
+     auto d0 = sign * (lA*bInset.fLeft  + lB*bInset.fTop    + lC);
+     auto d1 = sign * (lA*bInset.fRight + lB*bInset.fTop    + lC);
+     auto d2 = sign * (lA*bInset.fRight + lB*bInset.fBottom + lC);
+diff --git a/src/core/SkRectPriv.h b/src/core/SkRectPriv.h
+index 6eb518c84b75e14c59acabbc5dfc5f313f51ee9c..de0c1d6aff358c5049823fe3ac9e608d97568c78 100644
+--- a/src/core/SkRectPriv.h
++++ b/src/core/SkRectPriv.h
+@@ -88,6 +88,11 @@ public:
+ 
+     // Returns true if the quadrilateral formed by transforming the four corners of 'a' contains 'b'
+     // 'tol' is in the same coordinate space as 'b', to treat 'b' as 'tol' units inset.
++    //
++    // The test is evaluated relative to an integer origin near the center of 'b', so it stays
++    // precise when 'b' and the mapped 'a' are far from the origin but near each other. To benefit
++    // from this, apply any sub-pixel inset of 'b' via 'tol' instead of before calling. If 'b' is
++    // not finite, 'b' is never considered contained.
+     static bool QuadContainsRect(const SkMatrix& m,
+                                  const SkIRect& a,
+                                  const SkIRect& b,
+diff --git a/tests/ImageFilterTest.cpp b/tests/ImageFilterTest.cpp
+index 90631fca1a8f03da8a5d144f530307948d576d67..2b1736a0bb81a6928ce40c09fa9a5e92e3424e72 100644
+--- a/tests/ImageFilterTest.cpp
++++ b/tests/ImageFilterTest.cpp
+@@ -1305,6 +1305,221 @@ DEF_GANESH_TEST_FOR_RENDERING_CONTEXTS(ImageFilterMatrixConvolutionBigKernel_Gpu
+ }
+ #endif
+ 
++namespace {
++
++// b/580868051: When the layer-space coordinates of a filter DAG are near INT32_MAX, the
++// MatrixConvolution's sample bounds saturate and, since float32 can't represent pixel centers at
++// that magnitude, FilterResult::analyzeBounds() concluded that the child's image covered all
++// sampled coordinates. The child's image was then exposed as a non-strict shader over its entire
++// approx-fit backing texture and the kernel read stale texels from a recycled scratch texture.
++constexpr SkColor kLeakMarkerColor = SK_ColorRED;
++
++void seed_scratch_textures(const std::function<sk_sp<SkSurface>(int, int)>& makeSurface,
++                           const std::function<void()>& flush) {
++    // Fill render targets with the marker color and then release them so that their textures are
++    // returned to the GPU resource cache for reuse as scratch textures by the image filter DAG.
++    // Cover all of the approx-fit sizes the DAG might request.
++    for (int w = 256; w <= 1024; w *= 2) {
++        for (int h = 256; h <= 2048; h *= 2) {
++            sk_sp<SkSurface> surface = makeSurface(w, h);
++            if (surface) {
++                surface->getCanvas()->clear(kLeakMarkerColor);
++            }
++        }
++    }
++    flush();
++}
++
++void test_matrix_convolution_saturated_bounds(
++        skiatest::Reporter* reporter,
++        const std::function<sk_sp<SkSurface>(int, int)>& makeSurface,
++        const std::function<void()>& flush) {
++    constexpr int kSize = 256;
++    // T = 2^31 - 384 is exactly representable in float, but the convolution's kernel reach
++    // (255px to the right) extends past INT32_MAX.
++    constexpr float kT = 2147483264.f;
++
++    std::array<SkScalar, 256> kernel{};
++    kernel[255] = 1.f;
++
++    sk_sp<SkImageFilter> filter = SkImageFilters::Offset(kT, 0.f, nullptr);
++    filter = SkImageFilters::Blur(1.f, 0.f, SkTileMode::kDecal, std::move(filter));
++    filter = SkImageFilters::MatrixConvolution({256, 1},
++                                               kernel.data(),
++                                               /*gain=*/1.f,
++                                               /*bias=*/0.f,
++                                               /*kernelOffset=*/{0, 0},
++                                               SkTileMode::kDecal,
++                                               /*convolveAlpha=*/true,
++                                               std::move(filter));
++    REPORTER_ASSERT(reporter, filter);
++    filter = SkImageFilters::Offset(-kT, 0.f, std::move(filter));
++
++    seed_scratch_textures(makeSurface, flush);
++
++    sk_sp<SkSurface> surface = makeSurface(kSize, kSize);
++    if (!surface) {
++        ERRORF(reporter, "Could not create target surface");
++        return;
++    }
++    SkCanvas* canvas = surface->getCanvas();
++    canvas->clear(SK_ColorTRANSPARENT);
++
++    SkPaint paint;
++    paint.setColor(SK_ColorGREEN);
++    paint.setImageFilter(std::move(filter));
++    canvas->drawRect(SkRect::MakeWH(2 * kSize, kSize), paint);
++
++    SkBitmap bm;
++    bm.allocPixels(SkImageInfo::Make(kSize, kSize, kRGBA_8888_SkColorType, kPremul_SkAlphaType));
++    if (!surface->readPixels(bm, 0, 0)) {
++        ERRORF(reporter, "Could not read back target surface");
++        return;
++    }
++
++    // The source content is only ever green (with a blurred alpha), so any pixel with a non-zero
++    // red or blue channel must have come from texels that the filter DAG never wrote.
++    int leakedPixels = 0;
++    for (int y = 0; y < kSize; ++y) {
++        for (int x = 0; x < kSize; ++x) {
++            SkColor c = bm.getColor(x, y);
++            if (SkColorGetR(c) != 0 || SkColorGetB(c) != 0) {
++                ++leakedPixels;
++            }
++        }
++    }
++    REPORTER_ASSERT(reporter, leakedPixels == 0, "%d pixels sampled stale texture data",
++                    leakedPixels);
++}
++
++// b/587060387: Similar to the above, but the desync comes from morphology_pass() deriving its
++// intermediate pass bounds from a saturated outset, so the final pass samples beyond what the
++// previous pass rendered.
++void test_morphology_saturated_bounds(
++        skiatest::Reporter* reporter,
++        const std::function<sk_sp<SkSurface>(int, int)>& makeSurface,
++        const std::function<void()>& flush) {
++    constexpr int kWidth = 650;
++    constexpr int kHeight = 2048;
++    constexpr float kDX = 2147483008.f;
++    constexpr float kDY = 67108864.f;
++
++    sk_sp<SkImageFilter> filter = SkImageFilters::Offset(kDX, kDY, nullptr);
++    // Blink crops every primitive; a huge crop rounds out to SK_MaxS32FitsInFloat in layer space.
++    const SkRect hugeCrop = SkRect::MakeLTRB(-1e10f, -1e10f, 1e10f, 1e10f);
++    filter = SkImageFilters::Dilate(256.f, 0.f, std::move(filter), hugeCrop);
++    REPORTER_ASSERT(reporter, filter);
++    filter = SkImageFilters::Offset(-kDX, -kDY, std::move(filter));
++
++    seed_scratch_textures(makeSurface, flush);
++
++    sk_sp<SkSurface> surface = makeSurface(kWidth, kHeight);
++    if (!surface) {
++        ERRORF(reporter, "Could not create target surface");
++        return;
++    }
++    SkCanvas* canvas = surface->getCanvas();
++    canvas->clear(SK_ColorTRANSPARENT);
++    canvas->clipIRect(SkIRect::MakeXYWH(94, 1, 543, 2045));
++
++    // Like Blink's ctx.filter, apply the filter with a layer (drawing with the filter on the paint
++    // would quick-reject the 1px rect since its fast bounds collapse at these coordinates).
++    SkPaint layerPaint;
++    layerPaint.setImageFilter(std::move(filter));
++    canvas->saveLayer(nullptr, &layerPaint);
++    SkPaint paint;
++    paint.setColor(SK_ColorBLACK);
++    canvas->drawRect(SkRect::MakeXYWH(94, 1, 1, 1), paint);
++    canvas->restore();
++
++    SkBitmap bm;
++    bm.allocPixels(SkImageInfo::Make(kWidth, kHeight, kRGBA_8888_SkColorType,
++                                     kPremul_SkAlphaType));
++    if (!surface->readPixels(bm, 0, 0)) {
++        ERRORF(reporter, "Could not read back target surface");
++        return;
++    }
++
++    // Only black (or transparent) can be produced by dilating a black pixel.
++    int leakedPixels = 0;
++    for (int y = 0; y < kHeight; ++y) {
++        for (int x = 0; x < kWidth; ++x) {
++            SkColor c = bm.getColor(x, y);
++            if (SkColorGetR(c) != 0 || SkColorGetG(c) != 0 || SkColorGetB(c) != 0) {
++                ++leakedPixels;
++            }
++        }
++    }
++    REPORTER_ASSERT(reporter, leakedPixels == 0, "%d pixels sampled stale texture data",
++                    leakedPixels);
++}
++
++void run_saturated_bounds_tests(
++        skiatest::Reporter* reporter,
++        const std::function<sk_sp<SkSurface>(int, int)>& makeSurface,
++        const std::function<void()>& flush) {
++    {
++        skiatest::ReporterContext subtest(reporter, SkString("MatrixConvolution"));
++        test_matrix_convolution_saturated_bounds(reporter, makeSurface, flush);
++    }
++    {
++        skiatest::ReporterContext subtest(reporter, SkString("Morphology"));
++        test_morphology_saturated_bounds(reporter, makeSurface, flush);
++    }
++}
++
++} // anonymous namespace
++
++#if defined(SK_GANESH)
++DEF_GANESH_TEST_FOR_RENDERING_CONTEXTS(ImageFilterSaturatedBounds_Ganesh,
++                                       reporter,
++                                       ctxInfo,
++                                       CtsEnforcement::kNever) {
++    auto dContext = ctxInfo.directContext();
++    if (dContext->supportsProtectedContent()) {
++        return;
++    }
++    auto makeSurface = [dContext](int w, int h) {
++        return SkSurfaces::RenderTarget(dContext,
++                                        skgpu::Budgeted::kYes,
++                                        SkImageInfo::MakeN32Premul(w, h),
++                                        /*sampleCount=*/1,
++                                        kTestSurfaceOrigin,
++                                        /*surfaceProps=*/nullptr);
++    };
++    auto flush = [dContext]() { dContext->flushAndSubmit(GrSyncCpu::kYes); };
++
++    run_saturated_bounds_tests(reporter, makeSurface, flush);
++}
++#endif
++
++#if defined(SK_GRAPHITE)
++DEF_GRAPHITE_TEST_FOR_RENDERING_CONTEXTS(ImageFilterSaturatedBounds_Graphite,
++                                         reporter,
++                                         context,
++                                         CtsEnforcement::kNever) {
++    if (context->supportsProtectedContent()) {
++        return;
++    }
++    std::unique_ptr<skgpu::graphite::Recorder> recorder =
++            context->makeRecorder(ToolUtils::CreateTestingRecorderOptions());
++    auto makeSurface = [r = recorder.get()](int w, int h) {
++        return SkSurfaces::RenderTarget(r, SkImageInfo::MakeN32Premul(w, h));
++    };
++    auto flush = [r = recorder.get(), context]() {
++        std::unique_ptr<skgpu::graphite::Recording> recording = r->snap();
++        if (recording) {
++            skgpu::graphite::InsertRecordingInfo insertInfo;
++            insertInfo.fRecording = recording.get();
++            context->insertRecording(insertInfo);
++            context->submit(skgpu::graphite::SyncToCpu::kYes);
++        }
++    };
++
++    run_saturated_bounds_tests(reporter, makeSurface, flush);
++}
++#endif
++
+ DEF_TEST(ImageFilterCropRect, reporter) {
+     test_cropRects(reporter, nullptr);
+ }
+diff --git a/tests/RectTest.cpp b/tests/RectTest.cpp
+index f2efd1a7462d2eb5727cc627945c538fcc23087c..78fa4df36d0feea3b8542f0dc57fcb5c862187f5 100644
+--- a/tests/RectTest.cpp
++++ b/tests/RectTest.cpp
+@@ -19,6 +19,7 @@
+ #include "include/core/SkScalar.h"
+ #include "include/core/SkSurface.h"
+ #include "include/core/SkTypes.h"
++#include "include/private/SkFloatingPoint.h"
+ #include "src/core/SkRectPriv.h"
+ #include "tests/Test.h"
+ 
+@@ -325,13 +326,13 @@ DEF_TEST(Rect_QuadContainsRect, reporter) {
+         { "Unsorted rect is contained", /*expect=*/true,
+           /*m=*/SkMatrix::I(), /*a=*/{0,0,10,10}, /*b=*/{8,8,2,2}},
+ 
+-        // NOTE: preTranslate(65.f, 0.f) gives enough of a different matrix that the contains()
+-        // passes even without the epsilon allowance.
++        // b's top-left corner lies ~0.0005px outside the transformed top edge of 'a', so it fails
++        // without tolerance and passes with tol=0.001f.
+         { "Epsilon not contained", /*expect=*/true,
+           /*m=*/SkMatrix::MakeAll( 0.984808f, 0.173648f, -98.4808f,
+                                   -0.173648f, 0.984808f,  17.3648f,
+                                    0.000000f, 0.000000f,   1.0000f)
+-                         .preTranslate(65.f, 0.f),
++                         .preTranslate(65.f, 0.0005f),
+           /*a=*/{0, 0, 134, 215}, /*b=*/{0, 0, 100, 200}, /*tol=*/0.001f},
+     };
+ 
+@@ -395,6 +396,150 @@ DEF_TEST(Rect_QuadContainsRect, reporter) {
+     }
+ }
+ 
++// The edge equations in QuadContainsRectMask() are formed from products of mapped coordinates. When
++// both x and y are large (but still exactly representable) this used to lose enough precision to
++// report sub-pixel or even whole-pixel overreach as contained (see b/580868051). This mirrors how
++// FilterResult::analyzeBounds() uses it: 'a' is the image inset by 1/2px, 'b' is the integer dst
++// bounds, and the 1/2px pixel-center inset is passed as part of 'tol'.
++DEF_TEST(Rect_QuadContainsRect_LargeCoords, reporter) {
++    static constexpr float kTol = 0.5f + 1e-3f;
++    static constexpr int kBases[] = {1 << 14, 1 << 18, 1 << 22, (1 << 24) - 1024};
++    // NOTE: Heights are at least 2 so that 'a' is not empty after the 1/2px inset.
++    static constexpr int kHeights[] = {2, 7};
++    static constexpr int kWidth = 256;
++
++    int numWrong = 0;
++    for (int base : kBases) {
++        for (int dy = 0; dy < 16; ++dy) {
++            for (int dx = 0; dx < 16; ++dx) {
++                for (int h : kHeights) {
++                    const int tx = base + 3 * dx;
++                    const int ty = base + 5 * dy;
++                    const SkM44 m = SkM44::Translate(tx, ty);
++                    const SkRect a = SkRect::MakeWH(kWidth, h).makeInset(0.5f, 0.5f);
++
++                    // The dst exactly matching the image is contained on all edges.
++                    const SkRect exact = SkRect::Make(SkIRect::MakeXYWH(tx, ty, kWidth, h));
++                    skvx::int4 mask = SkRectPriv::QuadContainsRectMask(m, a, exact, kTol);
++                    if (!all(mask == skvx::int4{~0, ~0, ~0, ~0})) {
++                        ++numWrong;
++                    }
++
++                    // A dst extending 1px past the image's right edge would sample outside it.
++                    const SkRect over = SkRect::Make(SkIRect::MakeXYWH(tx, ty, kWidth + 1, h));
++                    mask = SkRectPriv::QuadContainsRectMask(m, a, over, kTol);
++                    if (!all(mask == skvx::int4{~0, 0, ~0, ~0})) {
++                        ++numWrong;
++                    }
++                }
++            }
++        }
++    }
++    REPORTER_ASSERT(reporter, numWrong == 0, "%d incorrect containment results", numWrong);
++
++    // Huge origin-centered 'b' (such as MakeILarge() or a saturated crop) with a small 'a' near
++    // the origin must not collapse 'a' to a degenerate quad and falsely report containment.
++    {
++        const SkM44 id;
++        const SkRect hugeRects[] = {
++            SkRectPriv::MakeLargeS32(),
++            SkRect::MakeLTRB(-SK_MaxS32FitsInFloat, -SK_MaxS32FitsInFloat,
++                              SK_MaxS32FitsInFloat,  SK_MaxS32FitsInFloat),
++            SkRectPriv::MakeLargest(),
++        };
++        const SkRect smallRects[] = {
++            SkRect::MakeXYWH(0.f, 0.f, 1.f, 1.f),
++            SkRect::MakeXYWH(94.f, 1.f, 1.f, 1.f),
++            SkRect::MakeXYWH(0.f, 0.f, 30.f, 30.f),
++            SkRect::MakeXYWH(128.f, 128.f, 128.f, 128.f),
++        };
++        for (const SkRect& huge : hugeRects) {
++            for (const SkRect& small : smallRects) {
++                REPORTER_ASSERT(reporter, !SkRectPriv::QuadContainsRect(id, small, huge, 1e-3f));
++            }
++        }
++    }
++
++    // Large origin-straddling 'b' within (-2^22, 2^22) keeps its recentered coordinates within
++    // (-2^22, 2^22) rather than doubling them toward 2^23, preserving sub-pixel overreach tests.
++    {
++        const SkM44 id;
++        const SkRect b = SkRect::MakeLTRB(-4187197.f, -4136872.f, 4182304.f, 4154604.f);
++        const SkRect aTightRight = SkRect::MakeLTRB(b.fLeft  + 0.5f, b.fTop    + 0.5f,
++                                                    b.fRight - 1.0f, b.fBottom - 0.5f);
++        const skvx::int4 mask = SkRectPriv::QuadContainsRectMask(id, aTightRight, b, kTol);
++        REPORTER_ASSERT(reporter, all(mask == skvx::int4{~0, 0, ~0, ~0}));
++    }
++
++    // Large odd-width integer 'b' straddling 0 must still recenter exactly (an unrounded center
++    // of 0.5 would round both shifted edges inward by 0.5px in [2^23, 2^24)).
++    {
++        const SkM44 id;
++        const SkRect a = SkRect::MakeLTRB(-10000000.f, 0.f, 10000000.f, 10.f);
++        const SkRect bOver = SkRect::MakeLTRB(-10000000.f, 0.f, 10000001.f, 10.f);
++        const skvx::int4 mask = SkRectPriv::QuadContainsRectMask(id, a, bOver, 0.f);
++        REPORTER_ASSERT(reporter, all(mask == skvx::int4{~0, 0, ~0, ~0}));
++    }
++
++    // Tiny sub-pixel 'b' with a slightly negative center must recenter to 0 rather than -1
++    // (which std::floor would produce, collapsing a tiny 'a' near 0).
++    {
++        const SkM44 id;
++        const SkRect a = SkRect::MakeLTRB(-1e-8f, -1e-8f, 1e-8f, 1e-8f);
++        const SkRect b = SkRect::MakeLTRB(-2e-7f, -2e-7f, 1e-7f, 1e-7f);
++        REPORTER_ASSERT(reporter, !SkRectPriv::QuadContainsRect(id, a, b));
++    }
++
++    // Distant or huge one-sided 'b' (and far-translated 'a' vs. MakeLargeS32()) must not pull the
++    // recentering origin far from mapped 'a' and collapse its corners to a degenerate quad.
++    {
++        const SkM44 id;
++        const float kLarge = static_cast<float>(1 << 29);
++
++        // Huge one-sided 'b' in both positive and negative quadrants vs. small 'a'.
++        const SkRect smallA = SkRect::MakeXYWH(0.f, 0.f, 8.f, 8.f);
++        REPORTER_ASSERT(reporter,
++                        all(SkRectPriv::QuadContainsRectMask(id, smallA,
++                                                             SkRect::MakeLTRB(0.f, 0.f,
++                                                                              kLarge, kLarge)) ==
++                            skvx::int4{~0, 0, 0, ~0}));
++        REPORTER_ASSERT(reporter,
++                        all(SkRectPriv::QuadContainsRectMask(id, smallA,
++                                                             SkRect::MakeLTRB(-kLarge, -kLarge,
++                                                                              0.f, 0.f)) ==
++                            skvx::int4{0, ~0, ~0, 0}));
++
++        // Small disjoint 'a' and 'b' far apart (both identity and reflected 'm').
++        const SkRect farB = SkRect::MakeXYWH(1e9f, 1e9f, 10.f, 10.f);
++        REPORTER_ASSERT(reporter,
++                        all(SkRectPriv::QuadContainsRectMask(id, smallA, farB) ==
++                            skvx::int4{~0, 0, 0, ~0}));
++        const SkM44 flipX = SkM44::Scale(-1.f, 1.f);
++        // After flipping X, 'a' spans [-8, 0]x[0, 8] with left/right edges swapped (L at 0, R at -8),
++        // so farB at x=1e9 is outside the mapped L edge (lane 3) and mapped B edge (lane 2).
++        REPORTER_ASSERT(reporter,
++                        all(SkRectPriv::QuadContainsRectMask(flipX, smallA, farB) ==
++                            skvx::int4{~0, ~0, 0, 0}));
++
++        // Small 'a' translated far away via 'm' vs. huge origin-centered 'b'.
++        const SkM44 farTranslate = SkM44::Translate(kLarge, kLarge);
++        REPORTER_ASSERT(reporter,
++                        !SkRectPriv::QuadContainsRect(farTranslate, smallA,
++                                                       SkRectPriv::MakeLargeS32()));
++
++        // Disjoint in X by 1e9, aligned in Y: Y edges must keep full precision.
++        const SkRect aAlignedY = SkRect::MakeXYWH(0.f, 1e6f, 10.f, 100.f);
++        const SkRect bExactY = SkRect::MakeXYWH(1e9f, 1e6f, 10.f, 100.f);
++        const SkRect bOverY = SkRect::MakeXYWH(1e9f, 1e6f, 10.f, 101.f);
++        REPORTER_ASSERT(reporter,
++                        all(SkRectPriv::QuadContainsRectMask(id, aAlignedY, bExactY) ==
++                            skvx::int4{~0, 0, ~0, ~0}));
++        REPORTER_ASSERT(reporter,
++                        all(SkRectPriv::QuadContainsRectMask(id, aAlignedY, bOverY) ==
++                            skvx::int4{~0, 0, 0, ~0}));
++    }
++}
++
+ DEF_TEST(Rect_ClosestDisjointEdge, r) {
+     struct TestCase {
+         std::string label;

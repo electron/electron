@@ -1,0 +1,242 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Jeremy Roman <jbroman@chromium.org>
+Date: Tue, 15 Dec 2026 14:09:11 -0800
+Subject: [blink] Enter microtasks scope in ObservableEventListener and aborts
+
+When an Observable event listener or iterable abort algorithm runs in
+response to a synchronous cross-agent trigger (such as a cross-origin
+focus change dispatching blur or a parent removing a data: iframe), the
+target agent's microtask queue may have scope depth zero. Synchronously
+accessing JavaScript properties such as an iterator's return getter in
+that state trips V8's CallDepthScope DCHECK in debug builds and leaves
+microtasks queued by those getters uncheckpointed.
+
+Enter a microtasks scope for the target agent in ObservableEventListener
+and in the sync and async iterable abort runners. Construct it inside
+the backup incumbent scope (matching JSEventListener and
+CallbackInvokeHelper) so that a cross-agent microtask checkpoint cannot
+walk past JSRunMicrotasksEntry into an outer caller's JS frame until V8
+isolates incumbent lookups across microtask checkpoints.
+
+Bug: 589392161, 595561293, 580858212, 596059056
+Change-Id: I2625fe0e3599b97dd97a2bae75d6417d8d406c21
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8957976
+Reviewed-by: Dominic Farolino <dom@chromium.org>
+Commit-Queue: Jeremy Roman <jbroman@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#1773832}
+
+Electron adaptation notes (45-x-y):
+observable.cc: the synchronous-iterable abort runner on this branch
+predates the TryCatch/ReportException restructuring in the upstream
+context (crbug.com/589323183), so the V8RunMicrotasksScope was inserted
+directly after the BackupIncumbentScope in the branch's shorter Run();
+the CloseAsync() and ObservableEventListener hunks applied unchanged.
+
+diff --git a/third_party/blink/renderer/core/dom/events/event_target.cc b/third_party/blink/renderer/core/dom/events/event_target.cc
+index 4b282c1065630d6adee86bce032014936e3fa0d2..f0dba469e50fa9ee399f47e494a6b2c35647baa1 100644
+--- a/third_party/blink/renderer/core/dom/events/event_target.cc
++++ b/third_party/blink/renderer/core/dom/events/event_target.cc
+@@ -40,6 +40,7 @@
+ #include "third_party/blink/renderer/bindings/core/v8/js_event_listener.h"
+ #include "third_party/blink/renderer/bindings/core/v8/to_v8_traits.h"
+ #include "third_party/blink/renderer/bindings/core/v8/v8_add_event_listener_options.h"
++#include "third_party/blink/renderer/bindings/core/v8/v8_microtasks_scope.h"
+ #include "third_party/blink/renderer/bindings/core/v8/v8_observable_event_listener_options.h"
+ #include "third_party/blink/renderer/bindings/core/v8/v8_union_addeventlisteneroptions_boolean.h"
+ #include "third_party/blink/renderer/bindings/core/v8/v8_union_boolean_eventlisteneroptions.h"
+@@ -325,6 +326,14 @@ void ObservableEventListener::Invoke(ExecutionContext* execution_context,
+   // built-ins that push no JS frame onto the stack).
+   v8::Context::BackupIncumbentScope backup_incumbent_scope(
+       incumbent_script_state_->GetContext());
++  // Enter a microtasks scope for the subscriber's agent before invoking
++  // `subscriber_->next()`, which may synchronously run script (such as getters
++  // accessed by promise resolution or iterator close) when dispatched from
++  // another agent or outside script.
++  // TODO(crbug.com/580858212): Constructed inside `BackupIncumbentScope`
++  // (diverging from spec cleanup order, matching `JSEventListener`) until V8
++  // isolates incumbent lookups across microtask checkpoints.
++  V8RunMicrotasksScope microtasks_scope(script_state_);
+   ScriptValue script_value = ScriptValue::From(script_state_, event);
+ 
+   subscriber_->next(script_value);
+diff --git a/third_party/blink/renderer/core/dom/observable.cc b/third_party/blink/renderer/core/dom/observable.cc
+index 422679b0d18469c7796fb51d0d55e71f45fb06f9..b7ac863611308243dd3b39f1d6e243d80cb06afc 100644
+--- a/third_party/blink/renderer/core/dom/observable.cc
++++ b/third_party/blink/renderer/core/dom/observable.cc
+@@ -10,6 +10,7 @@
+ #include "third_party/blink/renderer/bindings/core/v8/script_promise_resolver.h"
+ #include "third_party/blink/renderer/bindings/core/v8/v8_catch_callback.h"
+ #include "third_party/blink/renderer/bindings/core/v8/v8_mapper.h"
++#include "third_party/blink/renderer/bindings/core/v8/v8_microtasks_scope.h"
+ #include "third_party/blink/renderer/bindings/core/v8/v8_observable_inspector.h"
+ #include "third_party/blink/renderer/bindings/core/v8/v8_observable_inspector_abort_handler.h"
+ #include "third_party/blink/renderer/bindings/core/v8/v8_observer.h"
+@@ -1796,6 +1797,13 @@ class OperatorFromAsyncIterableSubscribeDelegate final
+       // abort steps that may have been triggered from another realm.
+       v8::Context::BackupIncumbentScope backup_incumbent_scope(
+           incumbent_script_state_->GetContext());
++      // Enter a microtasks scope for the observable's agent before calling
++      // `CloseAsync()`, which synchronously accesses `return` (potentially
++      // invoking a getter) during aborts triggered from another agent.
++      // TODO(crbug.com/580858212): Constructed inside `BackupIncumbentScope`
++      // (diverging from spec cleanup order, matching `JSEventListener`) until
++      // V8 isolates incumbent lookups across microtask checkpoints.
++      V8RunMicrotasksScope microtasks_scope(script_state_);
+       iterator_.CloseAsync(
+           script_state_,
+           ExceptionContext(v8::ExceptionContext::kOperation, "Observable",
+@@ -2115,6 +2123,13 @@ class OperatorFromIterableSubscribeDelegate final
+       // abort steps that may have been triggered from another realm.
+       v8::Context::BackupIncumbentScope backup_incumbent_scope(
+           incumbent_script_state_->GetContext());
++      // Enter a microtasks scope for the observable's agent before calling
++      // `CloseSync()`, which synchronously accesses `return` (potentially
++      // invoking a getter) during aborts triggered from another agent.
++      // TODO(crbug.com/580858212): Constructed inside `BackupIncumbentScope`
++      // (diverging from spec cleanup order, matching `JSEventListener`) until
++      // V8 isolates incumbent lookups across microtask checkpoints.
++      V8RunMicrotasksScope microtasks_scope(script_state_);
+       // Don't ApplyContextToException(), because CloseSync() might return
+       // a user-defined exception, which we shouldn't modify.
+       iterator_.CloseSync(script_state_,
+diff --git a/third_party/blink/web_tests/external/wpt/dom/observable/tentative/observable-event-target-incumbent.html b/third_party/blink/web_tests/external/wpt/dom/observable/tentative/observable-event-target-incumbent.html
+index 3ea32443dc12fd76fc549fbcbe92a6e13f4dfb1a..275be78ba2919dad16f77362b6f3647af566c86d 100644
+--- a/third_party/blink/web_tests/external/wpt/dom/observable/tentative/observable-event-target-incumbent.html
++++ b/third_party/blink/web_tests/external/wpt/dom/observable/tentative/observable-event-target-incumbent.html
+@@ -173,5 +173,91 @@ promise_test(async (t) => {
+   assert_not_equals(observedSource, window);
+   assert_not_equals(observedSource, targetWin);
+ }, "Detached subscribing incumbent does not fall back to dispatching or target frame");
++
++promise_test(async (t) => {
++  const dataHtml = `<!DOCTYPE html><script>
++    const asyncIterable = {
++      [Symbol.asyncIterator]() {
++        const iterator = { next: () => new Promise(() => {}) };
++        Object.defineProperty(iterator, "return", {
++          get() {
++            Promise.resolve().then(
++              parent.postMessage.bind(parent, "takeuntil-microtask", "*")
++            );
++          },
++        });
++        return iterator;
++      },
++    };
++    Observable.from(asyncIterable).takeUntil(window.when("pagehide")).subscribe({});
++  <\/script>`;
++
++  const dataFrame = await loadIframe(
++    t,
++    "data:text/html;charset=utf-8," + encodeURIComponent(dataHtml)
++  );
++
++  const received = [];
++  let microtaskEvent = null;
++  const donePromise = new Promise((resolve) => {
++    function onMessage(event) {
++      if (
++        event.data === "takeuntil-microtask" ||
++        event.data === "after-remove"
++      ) {
++        if (event.data === "takeuntil-microtask") {
++          microtaskEvent = event;
++        }
++        received.push(event.data);
++        if (received.length === 2) {
++          window.removeEventListener("message", onMessage);
++          resolve();
++        }
++      }
++    }
++    window.addEventListener("message", onMessage);
++    t.add_cleanup(() => window.removeEventListener("message", onMessage));
++  });
++
++  // Removing the data: iframe synchronously dispatches `pagehide` in its own
++  // agent while this parent frame is on the JS stack. A microtask checkpoint
++  // must run for the iframe's agent before `remove()` returns, and a bound
++  // built-in promise reaction running in that checkpoint must not inherit this
++  // parent frame as its incumbent settings object.
++  dataFrame.remove();
++  window.postMessage("after-remove", "*");
++
++  await donePromise;
++  assert_array_equals(received, ["takeuntil-microtask", "after-remove"]);
++  assert_equals(microtaskEvent.origin, "null");
++  assert_not_equals(microtaskEvent.source, window);
++}, "Cross-agent EventTarget.when() performs a microtask checkpoint after dispatch without leaking outer incumbent");
++
++promise_test(async (t) => {
++  const dataHtml = `<!DOCTYPE html><script>
++    window.when("pagehide").first().then(
++      parent.postMessage.bind(parent, "data-pagehide-reaction", "*", [])
++    );
++  <\/script>`;
++
++  const dataFrame = await loadIframe(
++    t,
++    "data:text/html;charset=utf-8," + encodeURIComponent(dataHtml)
++  );
++
++  const messagePromise = waitForMessage(
++    t,
++    (e) => e.data === "data-pagehide-reaction"
++  );
++  // Removing the data: iframe synchronously dispatches `pagehide` and runs the
++  // iframe agent's microtask checkpoint while this parent frame is still on the
++  // JS stack. The bound built-in promise reaction must not inherit this parent
++  // frame as its incumbent settings object.
++  dataFrame.remove();
++
++  const event = await messagePromise;
++  assert_equals(event.origin, "null");
++  assert_not_equals(event.source, window);
++}, "Removing a data: iframe does not leak parent incumbent into EventTarget.when().first() promise reaction");
+ </script>
+ </body>
+diff --git a/third_party/blink/web_tests/external/wpt/dom/observable/tentative/observable-from-iterable-abort-incumbent.html b/third_party/blink/web_tests/external/wpt/dom/observable/tentative/observable-from-iterable-abort-incumbent.html
+index ec2287e869e773bb5cdc5b3c82c65205f21b572a..8be8cb94ef7fb728d41db7056cb5d592a1a6a821 100644
+--- a/third_party/blink/web_tests/external/wpt/dom/observable/tentative/observable-from-iterable-abort-incumbent.html
++++ b/third_party/blink/web_tests/external/wpt/dom/observable/tentative/observable-from-iterable-abort-incumbent.html
+@@ -173,5 +173,40 @@ promise_test(async (t) => {
+   assert_not_equals(observedSource, window);
+   assert_not_equals(observedSource, targetWin);
+ }, "Detached subscribing incumbent does not fall back to aborting or target frame on iterable abort");
++
++promise_test(async (t) => {
++  const signal = AbortSignal.timeout(0);
++  const log = [];
++  const asyncIterable = {
++    [Symbol.asyncIterator]() {
++      const iterator = { next: () => new Promise(() => {}) };
++      Object.defineProperty(iterator, "return", {
++        get() {
++          log.push("getter");
++          Promise.resolve().then(() => log.push("microtask"));
++        },
++      });
++      return iterator;
++    },
++  };
++
++  Observable.from(asyncIterable).subscribe({}, { signal });
++
++  // `AbortSignal.timeout(0)` aborts from a timer task with no JS on the stack,
++  // running the iterable abort algorithm before dispatching the `abort` event.
++  // A microtask checkpoint must run after the abort algorithm completes.
++  await new Promise((resolve) => {
++    signal.addEventListener(
++      "abort",
++      () => {
++        log.push("abort-listener");
++        resolve();
++      },
++      { once: true }
++    );
++  });
++
++  assert_array_equals(log, ["getter", "microtask", "abort-listener"]);
++}, "Timer-driven Observable.from(asyncIterable) abort performs a microtask checkpoint");
+ </script>
+ </body>

@@ -1,0 +1,496 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Kevin McNee <mcnee@chromium.org>
+Date: Tue, 8 Dec 2026 13:42:03 -0800
+Subject: [M156] [MimeHandlerView] Clear frame containers on navigation
+
+Original change's description:
+> [MimeHandlerView] Clear frame containers on navigation
+>
+> MimeHandlerViewContainerManager persists across cross-document
+> navigations that reuse the same RenderFrame (such as the first same-site
+> navigation away from an initial empty document). Previously,
+> ReadyToCommitNavigation() only reset full-page MimeHandlerView state and
+> left frame_containers_ intact, allowing stale per-element containers,
+> queued postMessage payloads, and retained embed.postMessage bindings to
+> survive into the newly committed document and execute in its main-world
+> context. In addition, MimeHandlerViewFrameContainer::AreFramesAlive()
+> did not verify that the plugin element still belonged to the source
+> frame's current document and frame hierarchy, so DidLoad() could match
+> and activate a reparented element by resource URL alone.
+>
+> Clear frame_containers_ and call SelfDeleteIfNecessary() in
+> ReadyToCommitNavigation(). Update AreFramesAlive() to verify that the
+> plugin element's document matches the source frame's current document
+> and that its content frame is still parented by the source frame. Make
+> AreFramesAlive() side-effect-free so DidLoad() can erase stale
+> containers and continue scanning for a valid match without risking
+> mid-loop self-deletion, while preserving removal on failure in
+> AreFramesValid().
+>
+> Add browser tests covering retained postMessage calls across
+> same-RenderFrame navigation, queued messages across same-RenderFrame
+> navigation, and reparented elements during DidLoad().
+>
+> Fixed: 589215599, 586382780
+> Change-Id: If07d44f4fc98430ca39f3d891e313ee2da389eb8
+> Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8891600
+> Reviewed-by: Andy Phan <andyphan@chromium.org>
+> Commit-Queue: Kevin McNee <mcnee@chromium.org>
+> Cr-Commit-Position: refs/heads/main@{#1764507}
+
+(cherry picked from commit c7042e6eeeab0af42b85b86f1cfdf8f33000731e)
+
+Bug: 594607230,589215599,586382780
+Change-Id: If07d44f4fc98430ca39f3d891e313ee2da389eb8
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8935010
+Commit-Queue: rubber-stamper@appspot.gserviceaccount.com <rubber-stamper@appspot.gserviceaccount.com>
+Auto-Submit: chrome-cherry-picker@chops-service-accounts.iam.gserviceaccount.com <chrome-cherry-picker@chops-service-accounts.iam.gserviceaccount.com>
+Pure-Cherry-Pick: rubber-stamper@appspot.gserviceaccount.com <rubber-stamper@appspot.gserviceaccount.com>
+Cr-Commit-Position: refs/branch-heads/8078@{#2658}
+Cr-Branched-From: c50edc4214d81e4f944c3415d55104a49e46d214-refs/heads/main@{#1706539}
+
+diff --git a/chrome/browser/guest_view/mime_handler_view/chrome_mime_handler_view_browsertest.cc b/chrome/browser/guest_view/mime_handler_view/chrome_mime_handler_view_browsertest.cc
+index 27792a7e6968158d9c9bcf261e7af815664f8657..dc82f2e4f2e79ffd1157af0ebbca6cb00d88fe6f 100644
+--- a/chrome/browser/guest_view/mime_handler_view/chrome_mime_handler_view_browsertest.cc
++++ b/chrome/browser/guest_view/mime_handler_view/chrome_mime_handler_view_browsertest.cc
+@@ -11,6 +11,7 @@
+ #include "base/test/bind.h"
+ #include "base/test/scoped_feature_list.h"
+ #include "base/test/test_timeouts.h"
++#include "base/values.h"
+ #include "build/build_config.h"
+ #include "build/buildflag.h"
+ #include "chrome/browser/content_settings/host_content_settings_map_factory.h"
+@@ -31,6 +32,7 @@
+ #include "content/public/browser/devtools_agent_host.h"
+ #include "content/public/browser/navigation_controller.h"
+ #include "content/public/browser/navigation_handle.h"
++#include "content/public/browser/render_frame_host.h"
+ #include "content/public/browser/render_widget_host_view.h"
+ #include "content/public/browser/web_contents.h"
+ #include "content/public/browser/web_contents_observer.h"
+@@ -68,6 +70,7 @@
+ #include "ui/base/page_transition_types.h"
+ #include "ui/views/accessibility/view_accessibility.h"
+ #include "ui/views/view.h"
++#include "url/origin.h"
+ #include "url/url_constants.h"
+ 
+ #if BUILDFLAG(ENABLE_PRINT_PREVIEW)
+@@ -1001,6 +1004,268 @@ IN_PROC_BROWSER_TEST_P(ChromeMimeHandlerViewTest, PostMessageGetterOverwrite) {
+   ASSERT_TRUE(content::ExecJs(web_contents, kReproScript));
+ }
+ 
++namespace {
++
++// Creates an empty `<iframe>` (`nav_target_frame`) on `main_rfh`, appends an
++// `<embed>` for `csv_url` to capture `window.savedPostMessage` (optionally
++// queueing a message before removing the element), and reparents that `<embed>`
++// into `main_rfh` as an HTML frame hosting `location.href` with a child
++// `<iframe>` recording any received messages into `window.receivedOrigins`.
++bool SetUpReparentedEmbed(content::RenderFrameHost* main_rfh,
++                          const GURL& csv_url,
++                          bool queue_message_before_reparent) {
++  const std::string script = content::JsReplace(
++      R"(
++        (async () => {
++          const frame = document.createElement('iframe');
++          frame.name = 'nav_target_frame';
++          document.body.appendChild(frame);
++
++          const firstEmbed = frame.contentDocument.createElement('embed');
++          firstEmbed.type = 'text/csv';
++          firstEmbed.src = $1;
++          frame.contentDocument.body.appendChild(firstEmbed);
++          while (typeof firstEmbed.postMessage !== 'function') {
++            await new Promise(r => requestAnimationFrame(r));
++          }
++          window.savedPostMessage = firstEmbed.postMessage;
++          if ($2) {
++            window.savedPostMessage('queued_before_reparent');
++          }
++
++          firstEmbed.remove();
++          firstEmbed.type = 'text/html';
++          firstEmbed.src = location.href;
++          const holderLoaded = new Promise(resolve => {
++            firstEmbed.onload = resolve;
++          });
++          document.body.appendChild(firstEmbed);
++          await holderLoaded;
++
++          const innerFrame = window[1].document.createElement('iframe');
++          window[1].document.body.appendChild(innerFrame);
++          window.holderInnerWindow = innerFrame.contentWindow;
++          window.receivedOrigins = [];
++          window.holderInnerWindow.addEventListener('message', event => {
++            if (event.data !== 'flush_sentinel') {
++              window.receivedOrigins.push(event.origin);
++            }
++          });
++          window.invokeAndFlushSavedPostMessage = async () => {
++            window.savedPostMessage(() => {});
++            window.savedPostMessage('sample_data');
++            await new Promise(resolve => {
++              window.holderInnerWindow.addEventListener(
++                  'message', function onFlush(event) {
++                    if (event.data === 'flush_sentinel') {
++                      window.holderInnerWindow.removeEventListener(
++                          'message', onFlush);
++                      resolve();
++                    }
++                  });
++              window.holderInnerWindow.postMessage('flush_sentinel', '*');
++            });
++            return window.receivedOrigins;
++          };
++          return true;
++        })();
++      )",
++      csv_url, queue_message_before_reparent);
++  return content::EvalJs(main_rfh, script) == true;
++}
++
++}  // namespace
++
++// Regression test for crbug.com/589215599: verifies that a retained
++// `embed.postMessage` function from an initial empty document cannot be invoked
++// in the newly committed document's realm across a same-site cross-origin
++// navigation that reuses the `RenderFrame`.
++IN_PROC_BROWSER_TEST_P(ChromeMimeHandlerViewTest,
++                       RetainedPostMessageClearedAcrossSameSiteNavigation) {
++  TestGuestViewManager* manager = GetGuestViewManager();
++  TestMimeHandlerViewGuest::RegisterTestGuestViewType(manager);
++  ASSERT_TRUE(LoadTestExtension());
++
++  const GURL origin_a_url =
++      embedded_test_server()->GetURL("a.example.com", "/basic_page.html");
++  const GURL csv_url =
++      embedded_test_server()->GetURL("a.example.com", "/testEmbedded.csv");
++  const GURL origin_b_url =
++      embedded_test_server()->GetURL("b.example.com", "/basic_page.html");
++
++  ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), origin_a_url));
++  content::WebContents* web_contents = GetEmbedderWebContents();
++  content::RenderFrameHost* main_rfh = web_contents->GetPrimaryMainFrame();
++
++  ASSERT_TRUE(SetUpReparentedEmbed(main_rfh, csv_url,
++                                   /*queue_message_before_reparent=*/false));
++  ASSERT_TRUE(content::ExecJs(main_rfh, content::JsReplace(
++                                            R"(
++            const frame = document.getElementsByName('nav_target_frame')[0];
++            const secondEmbed = frame.contentDocument.createElement('embed');
++            secondEmbed.type = 'text/csv';
++            secondEmbed.src = $1;
++            frame.contentDocument.body.appendChild(secondEmbed);
++          )",
++                                            csv_url)));
++
++  guest_view::GuestViewBase* guest = manager->WaitForNextGuestViewCreated();
++  ASSERT_TRUE(guest);
++  ASSERT_TRUE(manager->WaitUntilAttachedAndLoaded(guest));
++
++  content::RenderFrameHost* frame_rfh_before =
++      content::ChildFrameAt(main_rfh, 0);
++  ASSERT_TRUE(frame_rfh_before);
++  ASSERT_EQ("nav_target_frame", frame_rfh_before->GetFrameName());
++  // Flush the channel-associated interface so `DidLoad()` runs in the renderer
++  // before navigating the iframe.
++  ASSERT_TRUE(content::ExecJs(frame_rfh_before, "true"));
++
++  const std::string kNavigateAndCheckScript = content::JsReplace(
++      R"(
++        new Promise(resolve => {
++          const frame = document.getElementsByName('nav_target_frame')[0];
++          const {port1, port2} = new MessageChannel();
++          port1.onmessage = () => {
++            resolve(window.invokeAndFlushSavedPostMessage());
++          };
++          frame.contentWindow.onpagehide = () => port2.postMessage(0);
++          frame.src = $1;
++        });
++      )",
++      origin_b_url);
++
++  content::TestNavigationObserver nav_observer(web_contents);
++  content::EvalJsResult eval_result =
++      content::EvalJs(main_rfh, kNavigateAndCheckScript);
++  nav_observer.Wait();
++
++  content::RenderFrameHost* frame_rfh_after =
++      content::ChildFrameAt(main_rfh, 0);
++  ASSERT_TRUE(frame_rfh_after);
++  // First navigation from the initial empty document reuses the RenderFrame.
++  ASSERT_EQ(frame_rfh_before, frame_rfh_after);
++  ASSERT_EQ(url::Origin::Create(origin_b_url),
++            frame_rfh_after->GetLastCommittedOrigin());
++
++  EXPECT_EQ(base::ListValue(), eval_result);
++}
++
++// Regression test for crbug.com/586382780: verifies that a queued `postMessage`
++// on a reparented `<embed>` from an initial empty document is not activated and
++// flushed with the victim's origin when the iframe performs a same-site
++// cross-origin navigation (reusing the `RenderFrame`) to a page embedding the
++// same resource URL.
++IN_PROC_BROWSER_TEST_P(ChromeMimeHandlerViewTest,
++                       QueuedPostMessageClearedAcrossSameSiteNavigation) {
++  TestGuestViewManager* manager = GetGuestViewManager();
++  TestMimeHandlerViewGuest::RegisterTestGuestViewType(manager);
++  ASSERT_TRUE(LoadTestExtension());
++
++  const GURL origin_a_url =
++      embedded_test_server()->GetURL("a.example.com", "/basic_page.html");
++  const GURL post_message_csv_url =
++      embedded_test_server()->GetURL("b.example.com", "/testPostMessage.csv");
++  const GURL post_message_page_url =
++      embedded_test_server()->GetURL("b.example.com", "/test_postmessage.html");
++
++  ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), origin_a_url));
++  content::WebContents* web_contents = GetEmbedderWebContents();
++  content::RenderFrameHost* main_rfh = web_contents->GetPrimaryMainFrame();
++
++  ASSERT_TRUE(SetUpReparentedEmbed(main_rfh, post_message_csv_url,
++                                   /*queue_message_before_reparent=*/true));
++
++  content::RenderFrameHost* frame_rfh_before =
++      content::ChildFrameAt(main_rfh, 0);
++  ASSERT_TRUE(frame_rfh_before);
++
++  extensions::ResultCatcher catcher;
++  content::TestNavigationObserver nav_observer(web_contents);
++  ASSERT_TRUE(content::ExecJs(
++      main_rfh,
++      content::JsReplace(
++          "document.getElementsByName('nav_target_frame')[0].src = $1;",
++          post_message_page_url)));
++
++  guest_view::GuestViewBase* guest = manager->WaitForNextGuestViewCreated();
++  ASSERT_TRUE(guest);
++  ASSERT_TRUE(manager->WaitUntilAttachedAndLoaded(guest));
++  nav_observer.Wait();
++
++  content::RenderFrameHost* frame_rfh_after =
++      content::ChildFrameAt(main_rfh, 0);
++  ASSERT_TRUE(frame_rfh_after);
++  ASSERT_EQ(frame_rfh_before, frame_rfh_after);
++  ASSERT_EQ(url::Origin::Create(post_message_page_url),
++            frame_rfh_after->GetLastCommittedOrigin());
++  // Flush the channel-associated interface so `DidLoad()` has been processed.
++  ASSERT_TRUE(content::ExecJs(frame_rfh_after, "true"));
++
++  EXPECT_EQ(
++      base::ListValue(),
++      content::EvalJs(main_rfh, "window.invokeAndFlushSavedPostMessage()"));
++
++  // The newly committed document's own `MimeHandlerView` should still activate
++  // and complete its `postMessage` exchange.
++  EXPECT_TRUE(catcher.GetNextResult()) << catcher.message();
++}
++
++// Verifies that reparenting an `<embed>` out of its source frame causes
++// `DidLoad()` to discard its stale `MimeHandlerViewFrameContainer` and still
++// activate a subsequent `<embed>` with the same resource URL in the same
++// document.
++IN_PROC_BROWSER_TEST_P(ChromeMimeHandlerViewTest,
++                       ReparentedEmbedDoesNotHijackDidLoad) {
++  TestGuestViewManager* manager = GetGuestViewManager();
++  TestMimeHandlerViewGuest::RegisterTestGuestViewType(manager);
++  ASSERT_TRUE(LoadTestExtension());
++
++  const GURL page_url =
++      embedded_test_server()->GetURL("a.example.com", "/basic_page.html");
++  const GURL csv_url =
++      embedded_test_server()->GetURL("a.example.com", "/testPostMessage.csv");
++
++  ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), page_url));
++  content::RenderFrameHost* main_rfh =
++      GetEmbedderWebContents()->GetPrimaryMainFrame();
++
++  ASSERT_TRUE(SetUpReparentedEmbed(main_rfh, csv_url,
++                                   /*queue_message_before_reparent=*/true));
++  ASSERT_TRUE(content::ExecJs(main_rfh, content::JsReplace(
++                                            R"(
++            const frame = document.getElementsByName('nav_target_frame')[0];
++            const secondEmbed = frame.contentDocument.createElement('embed');
++            secondEmbed.type = 'text/csv';
++            secondEmbed.src = $1;
++            frame.contentDocument.body.appendChild(secondEmbed);
++          )",
++                                            csv_url)));
++
++  guest_view::GuestViewBase* guest = manager->WaitForNextGuestViewCreated();
++  ASSERT_TRUE(guest);
++  ASSERT_TRUE(manager->WaitUntilAttachedAndLoaded(guest));
++
++  content::RenderFrameHost* child_rfh = content::ChildFrameAt(main_rfh, 0);
++  ASSERT_TRUE(child_rfh);
++  ASSERT_TRUE(content::ExecJs(child_rfh, "true"));
++
++  EXPECT_EQ(
++      base::ListValue(),
++      content::EvalJs(main_rfh, "window.invokeAndFlushSavedPostMessage()"));
++
++  const char kEchoScript[] = R"(
++    new Promise(resolve => {
++      const frame = document.getElementsByName('nav_target_frame')[0];
++      const secondEmbed = frame.contentDocument.querySelector('embed');
++      window.addEventListener('message', event => resolve(event.data),
++                              {once: true});
++      secondEmbed.postMessage('hey');
++    });
++  )";
++  EXPECT_EQ("hey", content::EvalJs(main_rfh, kEchoScript));
++}
++
+ // Verifies that synchronous destruction of `extensions::PostMessageSupport` via
+ // JavaScript setters triggered during lazy V8 context initialization inside
+ // `blink::WebFrame::GlobalProxy()` in
+diff --git a/extensions/renderer/guest_view/mime_handler_view/mime_handler_view_container_manager.cc b/extensions/renderer/guest_view/mime_handler_view/mime_handler_view_container_manager.cc
+index def9a888c6d791d8b699ecfcc59d177bc8ca3d47..433bbcdfeb1a535002269367c07bc3bf822255ca 100644
+--- a/extensions/renderer/guest_view/mime_handler_view/mime_handler_view_container_manager.cc
++++ b/extensions/renderer/guest_view/mime_handler_view/mime_handler_view_container_manager.cc
+@@ -141,12 +141,15 @@ MimeHandlerViewContainerManager::~MimeHandlerViewContainerManager() = default;
+ void MimeHandlerViewContainerManager::ReadyToCommitNavigation(
+     blink::WebDocumentLoader* document_loader) {
+   // At this point the <embed> element is not yet attached to the DOM and the
+-  // |post_message_support_|, if any, had been created for a previous page. Note
+-  // that this scenario comes up when a same-process navigation between two PDF
+-  // files happens in the same RenderFrame (e.g., some of
++  // `post_message_support_` and `frame_containers_`, if any, had been created
++  // for a previous page. Note that this scenario comes up when a same-process
++  // navigation reuses the same RenderFrame (e.g., navigating away from an
++  // initial empty document, or between two PDF files in some
+   // PDFExtensionLoadTest tests).
+   post_message_support_.reset();
+   plugin_element_ = blink::WebElement();
++  frame_containers_.clear();
++  SelfDeleteIfNecessary();
+ }
+ 
+ void MimeHandlerViewContainerManager::OnDestruct() {
+@@ -199,27 +202,34 @@ void MimeHandlerViewContainerManager::DidLoad(int32_t element_instance_id,
+     post_message_support_->SetActive();
+     return;
+   }
+-  for (auto& frame_container : frame_containers_) {
+-    if (frame_container->post_message_support()->is_active())
++  for (auto it = frame_containers_.begin(); it != frame_containers_.end();) {
++    MimeHandlerViewFrameContainer* frame_container = it->get();
++    if (frame_container->post_message_support()->is_active()) {
++      ++it;
+       continue;
+-    if (frame_container->resource_url() != resource_url)
++    }
++    if (frame_container->resource_url() != resource_url) {
++      ++it;
+       continue;
++    }
+     // To ensure the postMessages will be sent to the right target frame, we
+     // double check with the browser if the target frame's Routing ID makes
+     // sense.
+     if (!frame_container->AreFramesAlive()) {
+-      // At this point we expect a content frame inside the |plugin_element|
++      // At this point we expect a content frame inside the `plugin_element`
+       // as well as a first child corresponding to the <iframe> used to attach
+-      // MimeHandlerViewGuest.
+-      return;
++      // MimeHandlerViewGuest, still owned by this frame's current document.
++      // Remove the stale container and continue searching so a subsequent
++      // valid container with the same URL can still be activated.
++      it = frame_containers_.erase(it);
++      continue;
+     }
+ 
+     frame_container->set_element_instance_id(element_instance_id);
+     auto* content_frame = frame_container->GetContentFrame();
+     blink::FrameToken content_frame_token = content_frame->GetFrameToken();
+-    blink::FrameToken guest_frame_token;
+-    if (content_frame->FirstChild())
+-      guest_frame_token = content_frame->FirstChild()->GetFrameToken();
++    blink::FrameToken guest_frame_token =
++        content_frame->FirstChild()->GetFrameToken();
+     // TODO(ekaramad); The FrameTokens here might have changed since the plugin
+     // has been navigated to load MimeHandlerView. We should double check these
+     // with the browser first (https://crbug.com/40624996).
+@@ -230,6 +240,7 @@ void MimeHandlerViewContainerManager::DidLoad(int32_t element_instance_id,
+ 
+     return;
+   }
++  SelfDeleteIfNecessary();
+ }
+ 
+ MimeHandlerViewFrameContainer*
+diff --git a/extensions/renderer/guest_view/mime_handler_view/mime_handler_view_container_manager.h b/extensions/renderer/guest_view/mime_handler_view/mime_handler_view_container_manager.h
+index 65311f90c6f72570163486248c54b676b5e4b3a1..0324726141ce1f752d270701f1b15deb69ade23a 100644
+--- a/extensions/renderer/guest_view/mime_handler_view/mime_handler_view_container_manager.h
++++ b/extensions/renderer/guest_view/mime_handler_view/mime_handler_view_container_manager.h
+@@ -97,6 +97,8 @@ class MimeHandlerViewContainerManager
+   PostMessageSupport* GetPostMessageSupport();
+ 
+   // content::RenderFrameObserver.
++  // Note: Calling this function may delete `this` if not serving a full-page
++  // MimeHandlerView.
+   void ReadyToCommitNavigation(
+       blink::WebDocumentLoader* document_loader) override;
+   void OnDestruct() override;
+@@ -141,7 +143,8 @@ class MimeHandlerViewContainerManager
+   // is no web-accessible scriptable object exposed.
+   std::unique_ptr<PostMessageSupport> post_message_support_;
+ 
+-  // Contains all the MimeHandlerViewFrameContainers under |render-frame()|.
++  // Contains all the MimeHandlerViewFrameContainers under `render_frame()`'s
++  // current document. Cleared when a new document commits in `render_frame()`.
+   std::vector<std::unique_ptr<MimeHandlerViewFrameContainer>> frame_containers_;
+ 
+   // Used to match against plugin elements that request a scriptable object. The
+diff --git a/extensions/renderer/guest_view/mime_handler_view/mime_handler_view_frame_container.cc b/extensions/renderer/guest_view/mime_handler_view/mime_handler_view_frame_container.cc
+index 8a9e50b9febf84b6ce40a5244d5f250798026a8b..f5dbd60e61580a87d049ab34049d1b523a1782f7 100644
+--- a/extensions/renderer/guest_view/mime_handler_view/mime_handler_view_frame_container.cc
++++ b/extensions/renderer/guest_view/mime_handler_view/mime_handler_view_frame_container.cc
+@@ -55,11 +55,13 @@ blink::WebFrame* MimeHandlerViewFrameContainer::GetContentFrame() const {
+ }
+ 
+ bool MimeHandlerViewFrameContainer::AreFramesAlive() {
+-  if (!GetContentFrame() || !GetContentFrame()->FirstChild()) {
+-    container_manager_->RemoveFrameContainer(this, false /* retain_manager */);
++  blink::WebFrame* content_frame = GetContentFrame();
++  if (!content_frame || !content_frame->FirstChild()) {
+     return false;
+   }
+-  return true;
++  blink::WebLocalFrame* source_frame = GetSourceFrame();
++  return plugin_element_.GetDocument() == source_frame->GetDocument() &&
++         content_frame->Parent() == source_frame;
+ }
+ 
+ void MimeHandlerViewFrameContainer::SetFrameTokens(
+@@ -74,9 +76,8 @@ void MimeHandlerViewFrameContainer::SetFrameTokens(
+ }
+ 
+ bool MimeHandlerViewFrameContainer::AreFramesValid() {
+-  if (!AreFramesAlive())
+-    return false;
+-  if (content_frame_token_ == GetContentFrame()->GetFrameToken() &&
++  if (AreFramesAlive() &&
++      content_frame_token_ == GetContentFrame()->GetFrameToken() &&
+       guest_frame_token_ == GetContentFrame()->FirstChild()->GetFrameToken()) {
+     return true;
+   }
+diff --git a/extensions/renderer/guest_view/mime_handler_view/mime_handler_view_frame_container.h b/extensions/renderer/guest_view/mime_handler_view/mime_handler_view_frame_container.h
+index 177086e60f85916fe0e86ea33292b9098bca9137..8c11cf5b947f10962186040d926d5ba46a5b74b3 100644
+--- a/extensions/renderer/guest_view/mime_handler_view/mime_handler_view_frame_container.h
++++ b/extensions/renderer/guest_view/mime_handler_view/mime_handler_view_frame_container.h
+@@ -62,9 +62,9 @@ class MimeHandlerViewFrameContainer : public PostMessageSupport::Delegate {
+ 
+   blink::WebFrame* GetContentFrame() const;
+ 
+-  // Verifies if the frames are valid and if so, the proxy IDs match the
+-  // expected values. Note: calling this method might lead to the destruction of
+-  // MimeHandlerViewFrameContainer (if the frames are not alive).
++  // Verifies that `plugin_element_` still belongs to `GetSourceFrame()`'s
++  // current document and that its content frame (parented by
++  // `GetSourceFrame()`) and first child (guest) frame are alive.
+   bool AreFramesAlive();
+ 
+   // Establishes the expected FrameTokens for the content frame and its first

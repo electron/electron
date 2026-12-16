@@ -1,0 +1,184 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Noam Rosenthal <nrosenthal@chromium.org>
+Date: Wed, 2 Dec 2026 21:05:23 -0800
+Subject: Disallow fast-path parser in Range::createContextualFragment
+
+ParseHTMLFragmentInternal() marks fast-path DocumentFragments with
+SetHoldsUnnotifiedChildren(true) and skips InsertedInto notifications,
+assuming the fragment is internal temporary storage whose children will
+be immediately adopted and discarded.
+
+However, Range::createContextualFragment() returns its DocumentFragment
+to script and could hit the fast path when a Trusted Types default
+policy's createParserOptions() sets runScripts to false. A
+script-exposed fragment holding unnotified children skips DOM tree
+version updates, Range updates, NodeList invalidations, and
+MutationObserver notifications on subsequent mutations.
+
+Add FragmentParserConfig::AllowFastPath and set it to kDisallow in
+CreateContextualFragment() so Range::createContextualFragment() always
+uses the full HTML fragment parser.
+
+Fixed: 589812277
+Change-Id: I748975f11f78adfdefef22b54d1cb55726be0c08
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8894999
+Reviewed-by: Joey Arhar <jarhar@chromium.org>
+Commit-Queue: Noam Rosenthal <nrosenthal@google.com>
+Cr-Commit-Position: refs/heads/main@{#1761156}
+
+Electron adaptation notes (45-x-y):
+fragment_parser.cc: this branch's ParseHTMLFragmentInternal() has an
+extra ForceInertTemplate parameter (Electron/sanitizer-era signature);
+the new AllowFastPath parameter was inserted after it and the call site
+updated accordingly.
+
+diff --git a/third_party/blink/renderer/core/html/parser/fragment_parser.cc b/third_party/blink/renderer/core/html/parser/fragment_parser.cc
+index 0c351f0d13390732a28489bc1957925bf5d2caf2..40e35755bf58da9ef0a5d8724c6bdc6949346f2d 100644
+--- a/third_party/blink/renderer/core/html/parser/fragment_parser.cc
++++ b/third_party/blink/renderer/core/html/parser/fragment_parser.cc
+@@ -54,6 +54,7 @@ DocumentFragment* ParseHTMLFragmentInternal(
+     FragmentParserConfig::ParseDeclarativeShadowRoots parse_declarative_shadows,
+     FragmentParserConfig::ForceHtml force_html,
+     ForceInertTemplate force_inert,
++    FragmentParserConfig::AllowFastPath allow_fast_path,
+     CustomElementRegistry* registry,
+     ExceptionState& exception_state,
+     StreamingSanitizer* sanitizer) {
+@@ -92,6 +93,7 @@ DocumentFragment* ParseHTMLFragmentInternal(
+     }
+     const bool parsed_fast_path =
+         !sanitizer &&
++        allow_fast_path == FragmentParserConfig::AllowFastPath::kAllow &&
+         TryParsingHTMLFragment(markup, document, *fragment, *context_element,
+                                parser_content_policy, parser_behavior,
+                                &log_tag_stats);
+@@ -268,14 +270,8 @@ DocumentFragment* ParseHTMLFragment(const String& markup,
+       config.parse_declarative_shadows, config.force_html,
+       should_sanitize ? ForceInertTemplate::kForce
+                       : ForceInertTemplate::kDontForce,
+-      config.registry, exception_state, streaming_sanitizer);
+-
+-  if (fragment && should_sanitize &&
+-      (!streaming_sanitizer || !fragment->GetDocument().IsHTMLDocument())) {
+-    SanitizerAPI::SanitizeInternal(config.sanitizer_mode,
+-                                   config.context_element, fragment, options,
+-                                   exception_state);
+-  }
++      config.allow_fast_path, config.registry, exception_state,
++      streaming_sanitizer);
+ 
+   if (exception_state.HadException()) {
+     return nullptr;
+@@ -301,6 +297,7 @@ DocumentFragment* CreateContextualFragment(const String& html,
+   DocumentFragment* fragment = blink::ParseHTMLFragment(
+       html,
+       {
++          .allow_fast_path = FragmentParserConfig::AllowFastPath::kDisallow,
+           .interface_name = trusted_types_names::kRange,
+           .property_name = trusted_types_names::kCreateContextualFragment,
+           .context_element = element,
+diff --git a/third_party/blink/renderer/core/html/parser/fragment_parser.h b/third_party/blink/renderer/core/html/parser/fragment_parser.h
+index 2883a18d47edff20580fa508ea33fee7f9708627..b03cb0796c7c5668c3401793b04876699f75aeaf 100644
+--- a/third_party/blink/renderer/core/html/parser/fragment_parser.h
++++ b/third_party/blink/renderer/core/html/parser/fragment_parser.h
+@@ -39,6 +39,10 @@ class CORE_EXPORT FragmentParserConfig {
+     kDontForce = 0,
+     kForce = 1,
+   };
++  enum class AllowFastPath {
++    kAllow = 0,
++    kDisallow = 1,
++  };
+ 
+   static FragmentParserConfig ForContainer(ContainerNode* context,
+                                            Sanitizer::Mode mode,
+@@ -49,6 +53,7 @@ class CORE_EXPORT FragmentParserConfig {
+   ParseDeclarativeShadowRoots parse_declarative_shadows =
+       ParseDeclarativeShadowRoots::kDontParse;
+   ForceHtml force_html = ForceHtml::kDontForce;
++  AllowFastPath allow_fast_path = AllowFastPath::kAllow;
+   AtomicString interface_name = g_empty_atom;
+   AtomicString property_name = g_empty_atom;
+   Element* context_element = nullptr;
+diff --git a/third_party/blink/web_tests/external/wpt/trusted-types/Range-createContextualFragment-createParserOptions-dom-mutations.html b/third_party/blink/web_tests/external/wpt/trusted-types/Range-createContextualFragment-createParserOptions-dom-mutations.html
+new file mode 100644
+index 0000000000000000000000000000000000000000..9c172b5cbee1c7a73642c68eea14626d7a10b9d1
+--- /dev/null
++++ b/third_party/blink/web_tests/external/wpt/trusted-types/Range-createContextualFragment-createParserOptions-dom-mutations.html
+@@ -0,0 +1,76 @@
++<!DOCTYPE html>
++<meta charset="utf-8">
++<meta http-equiv="Content-Security-Policy" content="require-trusted-types-for 'script';">
++<script src="/resources/testharness.js"></script>
++<script src="/resources/testharnessreport.js"></script>
++<body>
++<div id="target"></div>
++<script>
++  trustedTypes.createPolicy("default", {
++    createHTML(s) { return s; },
++    createParserOptions() { return { runScripts: false }; }
++  });
++
++  function createFragment(html) {
++    const range = document.createRange();
++    range.selectNodeContents(document.body);
++    return range.createContextualFragment(html);
++  }
++
++  test(t => {
++    const frag = createFragment("<div>a</div><span>b</span>");
++    const childNodes = frag.childNodes;
++    assert_equals(childNodes.length, 2);
++
++    const target = document.getElementById("target");
++    t.add_cleanup(() => { target.textContent = ""; });
++    target.appendChild(frag);
++
++    assert_equals(childNodes.length, 0, "live childNodes should update after adoption");
++    assert_equals(target.children.length, 2);
++  }, "createContextualFragment with createParserOptions({runScripts: false}) updates live childNodes on adoption");
++
++  test(t => {
++    const frag = createFragment("<div>a</div><span>b</span>");
++    const fragRange = document.createRange();
++    fragRange.selectNodeContents(frag);
++    assert_false(fragRange.collapsed);
++    assert_equals(fragRange.endOffset, 2);
++
++    const target = document.getElementById("target");
++    t.add_cleanup(() => { target.textContent = ""; });
++    target.appendChild(frag);
++
++    assert_true(fragRange.collapsed, "Range on fragment should collapse after adoption");
++    assert_equals(fragRange.endOffset, 0);
++  }, "createContextualFragment with createParserOptions({runScripts: false}) notifies Ranges on adoption");
++
++  promise_test(async t => {
++    const frag = createFragment("<div>a</div><span>b</span>");
++    let records = [];
++    const observer = new MutationObserver(r => { records.push(...r); });
++    observer.observe(frag, { childList: true });
++
++    const target = document.getElementById("target");
++    t.add_cleanup(() => { target.textContent = ""; observer.disconnect(); });
++    target.appendChild(frag);
++
++    await Promise.resolve();
++    assert_equals(records.length, 1);
++    assert_equals(records[0].removedNodes.length, 2);
++  }, "createContextualFragment with createParserOptions({runScripts: false}) notifies MutationObserver on adoption");
++
++  test(t => {
++    const frag = createFragment("<html><body><div>a</div><span>b</span></body></html>");
++    const childNodes = frag.childNodes;
++    assert_equals(childNodes.length, 2);
++
++    const target = document.getElementById("target");
++    t.add_cleanup(() => { target.textContent = ""; });
++    target.appendChild(frag);
++
++    assert_equals(childNodes.length, 0, "live childNodes should update after adoption");
++    assert_equals(target.children.length, 2);
++  }, "createContextualFragment with createParserOptions({runScripts: false}) and html/body wrapper updates live childNodes on adoption");
++</script>
++</body>

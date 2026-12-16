@@ -1,0 +1,427 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Rakina Zata Amni <rakina@chromium.org>
+Date: Mon, 7 Dec 2026 17:52:13 -0800
+Subject: [M156] Validate BFCache commit params in CommitPageActivation()
+
+Original change's description:
+> Validate BFCache commit params in CommitPageActivation()
+>
+> When restoring a page from the back/forward cache,
+> RenderFrameHostManager::RestorePage() moves the page's main
+> RenderFrameHost into `speculative_render_frame_host_` before
+> DidCommitPageActivation() validates the synthesized commit parameters.
+> If ValidateDidCommitParams() rejects the commit, it terminates the
+> renderer process asynchronously via ReceivedBadMessage(). Until
+> RenderProcessGone() runs in a later task, the restored page previously
+> remained in `speculative_render_frame_host_` with its documents,
+> subframes, and proxies, violating invariants assuming speculative
+> RenderFrameHosts never hosted a document.
+>
+> Synthesize and pre-validate a copy of the commit parameters at the start
+> of NavigationRequest::CommitPageActivation() for back/forward cache
+> restores, before RestoreEntry() and RestorePage() run. When validation
+> fails, reset the NavigationRequest immediately with
+> kFailedSecurityCheck while the page is still in the back/forward cache,
+> and evict the cached entry with kRendererProcessKilled before
+> DidFinishNavigation() runs, so it is destroyed cleanly without ever
+> entering `speculative_render_frame_host_`.
+>
+> Fixed: 590071824, 590106544
+> Change-Id: I0e8264e196494a957ad9ed189ae41abc88b73998
+> Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8854290
+> Reviewed-by: Charlie Reis <creis@chromium.org>
+> Commit-Queue: Rakina Zata Amni <rakina@chromium.org>
+> Cr-Commit-Position: refs/heads/main@{#1757537}
+
+(cherry picked from commit 604cada33e090317a09d4cf35e50d5ed73b412bb)
+
+Bug: 592051955,590071824,590106544
+Fixed: 592051955, 592051917
+Change-Id: I0e8264e196494a957ad9ed189ae41abc88b73998
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8894108
+Commit-Queue: Rakina Zata Amni <rakina@chromium.org>
+Reviewed-by: Charlie Reis <creis@chromium.org>
+Reviewed-by: Rakina Zata Amni <rakina@chromium.org>
+Cr-Commit-Position: refs/branch-heads/8078@{#2639}
+Cr-Branched-From: c50edc4214d81e4f944c3415d55104a49e46d214-refs/heads/main@{#1706539}
+
+diff --git a/content/browser/back_forward_cache_internal_browsertest.cc b/content/browser/back_forward_cache_internal_browsertest.cc
+index 5dbf8631cd19e547712642e858cc2e9a14fe539e..b80c2b8645953762205e4d8ca40b3952b792343a 100644
+--- a/content/browser/back_forward_cache_internal_browsertest.cc
++++ b/content/browser/back_forward_cache_internal_browsertest.cc
+@@ -9,6 +9,7 @@
+ #include "base/task/common/task_annotator.h"
+ #include "base/task/single_thread_task_runner.h"
+ #include "base/test/bind.h"
++#include "base/test/metrics/histogram_tester.h"
+ #include "base/test/test_mock_time_task_runner.h"
+ #include "base/test/test_timeouts.h"
+ #include "base/types/expected.h"
+@@ -16,6 +17,9 @@
+ #include "content/browser/back_forward_cache/back_forward_cache_disable.h"
+ #include "content/browser/back_forward_cache/back_forward_cache_impl.h"
+ #include "content/browser/back_forward_cache_browsertest.h"
++#include "content/browser/bad_message.h"
++#include "content/browser/renderer_host/frame_navigation_entry.h"
++#include "content/browser/renderer_host/navigation_entry_impl.h"
+ #include "content/browser/renderer_host/navigation_request.h"
+ #include "content/browser/renderer_host/render_frame_host_impl.h"
+ #include "content/browser/renderer_host/render_process_host_impl.h"
+@@ -49,6 +53,8 @@
+ #include "net/test/embedded_test_server/controllable_http_response.h"
+ #include "net/test/embedded_test_server/expectation_handler.h"
+ #include "third_party/blink/public/common/features.h"
++#include "third_party/blink/public/common/page_state/page_state.h"
++#include "third_party/blink/public/common/page_state/page_state_serialization.h"
+ #include "ui/accessibility/ax_action_data.h"
+ #include "ui/accessibility/ax_location_and_scroll_updates.h"
+ #include "ui/accessibility/ax_node_id_forward.h"
+@@ -4130,6 +4136,225 @@ IN_PROC_BROWSER_TEST_F(BackForwardCacheBrowserTest,
+   EXPECT_EQ(waiter_start_rfhi, rfh_a.get());
+ }
+ 
++namespace {
++
++// Injects an ungranted file path into `frame_entry`'s `PageState` so that
++// `ValidateDidCommitParams()` rejects the commit with
++// `RFH_CAN_ACCESS_FILES_OF_PAGE_STATE_AT_COMMIT`, while keeping the entry
++// eligible for back/forward cache restore until commit validation runs.
++void CorruptFrameEntryPageStateWithUngrantedFile(
++    FrameNavigationEntry* frame_entry) {
++  blink::ExplodedPageState exploded_state;
++  ASSERT_TRUE(blink::DecodePageState(frame_entry->page_state().ToEncodedData(),
++                                     &exploded_state));
++  exploded_state.referenced_files.push_back(u"/tmp/not_granted.txt");
++  std::string encoded_state;
++  blink::EncodePageState(exploded_state, &encoded_state);
++  frame_entry->SetPageState(
++      blink::PageState::CreateFromEncodedData(encoded_state));
++}
++
++// Runs `on_failed_finish` the first time an uncommitted navigation to
++// `target_url` finishes in `DidFinishNavigation()`.
++class OnFailedNavigationFinishObserver : public WebContentsObserver {
++ public:
++  OnFailedNavigationFinishObserver(WebContents* web_contents,
++                                   const GURL& target_url,
++                                   base::OnceClosure on_failed_finish)
++      : WebContentsObserver(web_contents),
++        target_url_(target_url),
++        on_failed_finish_(std::move(on_failed_finish)) {}
++
++  bool triggered() const { return !on_failed_finish_; }
++
++  void DidFinishNavigation(NavigationHandle* navigation_handle) override {
++    if (on_failed_finish_ && navigation_handle->GetURL() == target_url_ &&
++        !navigation_handle->HasCommitted()) {
++      std::move(on_failed_finish_).Run();
++    }
++  }
++
++ private:
++  const GURL target_url_;
++  base::OnceClosure on_failed_finish_;
++};
++
++}  // namespace
++
++// Tests that if validating commit params for a back/forward cache restore fails
++// in `NavigationRequest::CommitPageActivation()` (here, because the restored
++// page state references a file that the renderer process can't access), the
++// navigation is aborted before `RestorePage()` moves the cached page into
++// `speculative_render_frame_host_`. Other code assumes that speculative
++// RenderFrameHosts never hosted a document. See https://crbug.com/590071824.
++IN_PROC_BROWSER_TEST_F(BackForwardCacheBrowserTest,
++                       FailedRestoreCommitDoesNotLeaveSpeculativeRFH) {
++  ASSERT_TRUE(embedded_test_server()->Start());
++  GURL url_a(embedded_test_server()->GetURL("a.com", "/title1.html"));
++  GURL url_b(embedded_test_server()->GetURL("b.com", "/title1.html"));
++
++  // 1) Navigate to A, then B, so that A is stored in the back/forward cache.
++  EXPECT_TRUE(NavigateToURL(shell(), url_a));
++  RenderFrameHostImplWrapper rfh_a(current_frame_host());
++  EXPECT_TRUE(NavigateToURL(shell(), url_b));
++  RenderFrameHostImplWrapper rfh_b(current_frame_host());
++  ASSERT_TRUE(rfh_a->IsInBackForwardCache());
++
++  // 2) Make A's page state reference a file that A's process can't access, so
++  // that committing the restore fails validation while A remains in the
++  // back/forward cache.
++  CorruptFrameEntryPageStateWithUngrantedFile(web_contents()
++                                                  ->GetController()
++                                                  .GetEntryAtIndex(0)
++                                                  ->root_node()
++                                                  ->frame_entry.get());
++
++  // 3) Go back to A. The restore commit is rejected, and A's renderer process
++  // is terminated for the bad IPC message. Check `HistogramTester` +
++  // `RenderProcessHostWatcher` directly rather than
++  // `RenderProcessHostBadIpcMessageWaiter`, because evicting and destroying
++  // `rfh_a` drops the last frame in `rfh_a->GetProcess()` and triggers
++  // `RenderProcessHostImpl::Cleanup()` (which reports
++  // `TERMINATION_STATUS_NORMAL_TERMINATION`) before the asynchronous kill is
++  // reaped.
++  base::HistogramTester histogram_tester;
++  RenderProcessHostWatcher exit_watcher(
++      rfh_a->GetProcess(), RenderProcessHostWatcher::WATCH_FOR_PROCESS_EXIT);
++  web_contents()->GetController().GoBack();
++  exit_watcher.Wait();
++  histogram_tester.ExpectUniqueSample(
++      "Stability.BadMessageTerminated.Content",
++      bad_message::RFH_CAN_ACCESS_FILES_OF_PAGE_STATE_AT_COMMIT, 1);
++
++  // 4) A must not stay around as the speculative RenderFrameHost, loading must
++  // have stopped, and A is destroyed.
++  FrameTreeNode* root = web_contents()->GetPrimaryFrameTree().root();
++  EXPECT_FALSE(root->render_manager()->speculative_frame_host());
++  EXPECT_FALSE(web_contents()->IsLoading());
++  EXPECT_TRUE(rfh_a.WaitUntilRenderFrameDeleted());
++  EXPECT_EQ(rfh_b.get(), current_frame_host());
++
++  // 5) Navigating to A's site again works, in a new RenderFrameHost.
++  EXPECT_TRUE(NavigateToURL(shell(), url_a));
++  EXPECT_EQ(url_a, web_contents()->GetLastCommittedURL());
++}
++
++// Verifies that when a back/forward cache restore fails commit validation in
++// `NavigationRequest::CommitPageActivation()`, the cached page (including
++// cross-site subframes and proxies) is evicted and never placed into
++// `speculative_render_frame_host_` before `~NavigationRequest()` runs
++// `DidFinishNavigation()` observers, so an observer starting a cross-site or
++// same-site fallback navigation does not discard or reuse the dying cached
++// page.
++IN_PROC_BROWSER_TEST_F(
++    BackForwardCacheBrowserTest,
++    FailedRestoreCommitCleansUpBeforeDidFinishNavigationObserver) {
++  ASSERT_TRUE(embedded_test_server()->Start());
++  GURL url_a(embedded_test_server()->GetURL(
++      "a.com", "/cross_site_iframe_factory.html?a(c)"));
++  GURL url_a2(embedded_test_server()->GetURL("a.com", "/title2.html"));
++  GURL url_b(embedded_test_server()->GetURL("b.com", "/title1.html"));
++  GURL url_d(embedded_test_server()->GetURL("d.com", "/title1.html"));
++
++  // Test two fallback navigations started from `DidFinishNavigation()` while
++  // the current page is on `b.com` (both are cross-site to `b.com`, so
++  // `LoadURL(fallback_url)` creates a speculative RenderFrameHost):
++  // - `url_d` navigates to a third site `d.com`, verifying `rfh_a` is not
++  //   sitting in `speculative_render_frame_host_` to be discarded.
++  // - `url_a2` navigates to the same site `a.com` as the failed BFCache entry,
++  //   verifying the dying `rfh_a` is not reused via
++  //   `speculative_render_frame_host_`.
++  for (const GURL& fallback_url : {url_d, url_a2}) {
++    SCOPED_TRACE(fallback_url);
++    EXPECT_TRUE(NavigateToURL(shell(), url_a));
++    RenderFrameHostImplWrapper rfh_a(current_frame_host());
++    EXPECT_TRUE(NavigateToURL(shell(), url_b));
++    ASSERT_TRUE(rfh_a->IsInBackForwardCache());
++
++    NavigationControllerImpl& controller = web_contents()->GetController();
++    CorruptFrameEntryPageStateWithUngrantedFile(
++        controller.GetEntryAtIndex(controller.GetLastCommittedEntryIndex() - 1)
++            ->root_node()
++            ->frame_entry.get());
++
++    FrameTreeNode* root = web_contents()->GetPrimaryFrameTree().root();
++    OnFailedNavigationFinishObserver observer(
++        web_contents(), url_a, base::BindLambdaForTesting([&]() {
++          EXPECT_TRUE(rfh_a->is_evicted_from_back_forward_cache());
++          EXPECT_FALSE(root->render_manager()->speculative_frame_host());
++          shell()->LoadURL(fallback_url);
++          EXPECT_TRUE(root->render_manager()->speculative_frame_host());
++          EXPECT_NE(rfh_a.get(),
++                    root->render_manager()->speculative_frame_host());
++        }));
++
++    RenderProcessHostWatcher exit_watcher(
++        rfh_a->GetProcess(), RenderProcessHostWatcher::WATCH_FOR_PROCESS_EXIT);
++    controller.GoBack();
++    exit_watcher.Wait();
++    EXPECT_TRUE(observer.triggered());
++    EXPECT_TRUE(rfh_a.WaitUntilRenderFrameDeleted());
++    EXPECT_TRUE(WaitForLoadStop(web_contents()));
++    EXPECT_EQ(fallback_url, web_contents()->GetLastCommittedURL());
++    EXPECT_FALSE(root->render_manager()->speculative_frame_host());
++  }
++}
++
++// Verifies that when a back/forward cache restore fails commit validation,
++// evicting another back/forward cached entry during `DidFinishNavigation()` and
++// finishing with a fallback navigation leaves no stranded speculative
++// RenderFrameHost.
++IN_PROC_BROWSER_TEST_F(HighCacheSizeBackForwardCacheBrowserTest,
++                       FailedRestoreValidationWithEvictionOfOtherCachedPage) {
++  ASSERT_TRUE(embedded_test_server()->Start());
++  GURL url_a(embedded_test_server()->GetURL(
++      "a.com", "/cross_site_iframe_factory.html?a(c)"));
++  GURL url_d(embedded_test_server()->GetURL("d.com", "/title1.html"));
++  GURL url_b(embedded_test_server()->GetURL("b.com", "/title1.html"));
++
++  // 1) Navigate A -> D -> B so both A and D are stored in BackForwardCache.
++  EXPECT_TRUE(NavigateToURL(shell(), url_a));
++  RenderFrameHostImplWrapper rfh_a(current_frame_host());
++  EXPECT_TRUE(NavigateToURL(shell(), url_d));
++  RenderFrameHostImplWrapper rfh_d(current_frame_host());
++  EXPECT_TRUE(NavigateToURL(shell(), url_b));
++  ASSERT_TRUE(rfh_a->IsInBackForwardCache());
++  ASSERT_TRUE(rfh_d->IsInBackForwardCache());
++
++  // 2) Corrupt A's PageState so restoring A fails `ValidateDidCommitParams()`.
++  NavigationControllerImpl& controller = web_contents()->GetController();
++  CorruptFrameEntryPageStateWithUngrantedFile(
++      controller.GetEntryAtIndex(0)->root_node()->frame_entry.get());
++
++  FrameTreeNode* root = web_contents()->GetPrimaryFrameTree().root();
++  OnFailedNavigationFinishObserver observer(
++      web_contents(), url_a, base::BindLambdaForTesting([&]() {
++        EXPECT_TRUE(rfh_a->is_evicted_from_back_forward_cache());
++        EXPECT_FALSE(root->render_manager()->speculative_frame_host());
++        rfh_d->EvictFromBackForwardCacheWithReason(
++            BackForwardCacheMetrics::NotRestoredReason::kForwardCacheDisabled);
++        EXPECT_FALSE(root->render_manager()->speculative_frame_host());
++      }));
++
++  // 3) Attempt to restore A; validation rejects it, evicts D in the finish
++  // observer, and leaves no stranded speculative RenderFrameHost.
++  RenderProcessHostWatcher exit_watcher(
++      rfh_a->GetProcess(), RenderProcessHostWatcher::WATCH_FOR_PROCESS_EXIT);
++  controller.GoToIndex(0);
++  exit_watcher.Wait();
++  EXPECT_TRUE(observer.triggered());
++  EXPECT_FALSE(root->render_manager()->speculative_frame_host());
++  EXPECT_FALSE(web_contents()->IsLoading());
++  EXPECT_TRUE(rfh_a.WaitUntilRenderFrameDeleted());
++  EXPECT_TRUE(rfh_d.WaitUntilRenderFrameDeleted());
++
++  // 4) Navigating back to D now performs a fresh load cleanly.
++  controller.GoBack();
++  EXPECT_TRUE(WaitForLoadStop(web_contents()));
++  EXPECT_EQ(url_d, web_contents()->GetLastCommittedURL());
++  EXPECT_FALSE(root->render_manager()->speculative_frame_host());
++}
++
+ class BackForwardCacheBrowserTestWithFlagForAXLocationChange
+     : public BackForwardCacheBrowserTest,
+       public ::testing::WithParamInterface<bool> {
+diff --git a/content/browser/renderer_host/navigation_request.cc b/content/browser/renderer_host/navigation_request.cc
+index 7efeb379cc2cbfebd7c9f8a2469b3f4f45a9140c..dbef01b01ba3192789773c08bce2fb1b8b216306 100644
+--- a/content/browser/renderer_host/navigation_request.cc
++++ b/content/browser/renderer_host/navigation_request.cc
+@@ -2436,6 +2436,29 @@ NavigationRequest::~NavigationRequest() {
+   RecordEarlyRenderFrameHostSwapMetrics();
+ 
+   if (IsNavigationStarted()) {
++    if (!HasCommitted() && IsServedFromBackForwardCache() &&
++        navigation_discard_reason_ ==
++            NavigationDiscardReason::kFailedSecurityCheck) {
++      // When a back/forward cache restore fails `ValidateDidCommitParams()` in
++      // `CommitPageActivation()`, `ReceivedBadMessage()` terminates the
++      // renderer process asynchronously. Evict the cached entry with
++      // `kRendererProcessKilled` before running `DidFinishNavigation()` so
++      // observers retrying history navigation do not attempt to restore the
++      // dying entry again, and metrics record `kRendererProcessKilled` instead
++      // of `kNavigationCancelledWhileRestoring`.
++      //
++      // This is done here rather than in `CommitPageActivation()` because the
++      // FrameTreeNode no longer points to this NavigationRequest at this
++      // point: evicting while it still did would synchronously restart the
++      // navigation and delete `this`. Evicted frames are destroyed
++      // asynchronously, so `bfcached_rfh` stays valid here.
++      RenderFrameHostImpl* bfcached_rfh =
++          GetRenderFrameHostRestoredFromBackForwardCache();
++      if (bfcached_rfh && bfcached_rfh->IsInBackForwardCache()) {
++        bfcached_rfh->EvictFromBackForwardCacheWithReason(
++            BackForwardCacheMetrics::NotRestoredReason::kRendererProcessKilled);
++      }
++    }
+     GetDelegate()->DidFinishNavigation(this);
+     ProcessOriginAgentClusterEndResult();
+     if (IsInMainFrame()) {
+@@ -7587,8 +7610,39 @@ void NavigationRequest::CommitPageActivation() {
+   CHECK_NE(IsServedFromBackForwardCache(), IsPrerenderedPageActivation());
+ 
+   NavigationControllerImpl* controller = GetNavigationController();
++  mojom::DidCommitProvisionalLoadParamsPtr params;
+ 
+   if (IsServedFromBackForwardCache()) {
++    // `commit_params_->origin_to_commit` is normally populated in
++    // `ReadyToCommitNavigation()`, which runs below. Populate it early here so
++    // `ValidateDidCommitParams()` can verify `params->origin` against it.
++    // Calling `GetOriginToCommit()` here is safe because `state_` is already
++    // `WILL_PROCESS_RESPONSE`, and for page activations it simply returns
++    // `GetRenderFrameHost()->GetLastCommittedOrigin()`.
++    commit_params_->origin_to_commit = GetOriginToCommit().value();
++
++    // Validate a copy of the commit params before `RestoreEntry()` and
++    // `RestorePage()` remove the entry from the back/forward cache and move its
++    // main RenderFrameHost into `speculative_render_frame_host_`. Validating a
++    // clone avoids applying any in-place mutations (such as `FilterURL()`)
++    // twice when `DidCommitPageActivation()` -> `DidCommitNavigationInternal()`
++    // validates `params` again at commit time. If validation fails (which
++    // asynchronously terminates the renderer process), abort the navigation
++    // cleanly while the page is still in the back/forward cache so it is never
++    // left stranded in `speculative_render_frame_host_`.
++    // TODO(crbug.com/591015477): Remove this pre-validation once page
++    // activations stop using `speculative_render_frame_host_`.
++    params = MakeDidCommitProvisionalLoadParamsForBFCacheRestore();
++    mojom::DidCommitProvisionalLoadParamsPtr params_for_validation =
++        params->Clone();
++    if (!GetRenderFrameHost()->ValidateDidCommitParams(
++            this, params_for_validation.get(),
++            /*is_same_document_navigation=*/false)) {
++      frame_tree_node_->ResetNavigationRequest(
++          NavigationDiscardReason::kFailedSecurityCheck);
++      return;
++    }
++
+     std::unique_ptr<BackForwardCacheImpl::Entry> activated_entry;
+     // Navigations served from the back-forward cache must be a history
+     // navigation, and thus should have a valid |pending_history_list_index|
+@@ -7758,10 +7812,13 @@ void NavigationRequest::CommitPageActivation() {
+   // Commit the page activation. This includes committing the RenderFrameHost
+   // and restoring extra state, such as proxies, etc.
+   // Note that this will delete the NavigationRequest.
++  // For back/forward cache restores, reuse the `params` built (and
++  // pre-validated) above: they can't be built again because
++  // `TakeLastCommitParams()` hands over the page's saved params.
+   GetRenderFrameHost()->DidCommitPageActivation(
+       this, IsPrerenderedPageActivation()
+                 ? MakeDidCommitProvisionalLoadParamsForPrerenderActivation()
+-                : MakeDidCommitProvisionalLoadParamsForBFCacheRestore());
++                : std::move(params));
+ 
+   // DO NOT ADD CODE AFTER THIS, as the NavigationRequest might have been
+   // deleted by the previous call.
+diff --git a/content/browser/renderer_host/render_frame_host_impl.h b/content/browser/renderer_host/render_frame_host_impl.h
+index 95adb9ad693d3d5659f32e5bda4a6effda07ad68..51789d71e02fcc784fdc40fd63b0bfb7c60c76ba 100644
+--- a/content/browser/renderer_host/render_frame_host_impl.h
++++ b/content/browser/renderer_host/render_frame_host_impl.h
+@@ -2213,6 +2213,16 @@ class CONTENT_EXPORT RenderFrameHostImpl
+   void DidCommitPageActivation(NavigationRequest* committing_navigation_request,
+                                mojom::DidCommitProvisionalLoadParamsPtr params);
+ 
++  // Utility function used to validate potentially harmful parameters sent by
++  // the renderer during the commit notification (or synthesized for a page
++  // activation). A return value of true means that the commit should proceed.
++  // TODO(crbug.com/591015477): Make this private again (or restrict via
++  // `base::PassKey<NavigationRequest>`) once page activations no longer use
++  // `speculative_render_frame_host_`.
++  bool ValidateDidCommitParams(NavigationRequest* navigation_request,
++                               mojom::DidCommitProvisionalLoadParams* params,
++                               bool is_same_document_navigation);
++
+   bool has_unload_handler() const { return has_unload_handler_; }
+ 
+   // See member declaration for details.
+@@ -3851,12 +3861,6 @@ class CONTENT_EXPORT RenderFrameHostImpl
+   // renderer exists (i.e. RenderFrameCreated() is true).
+   mojom::Frame* GetMojomFrameInRenderer();
+ 
+-  // Utility function used to validate potentially harmful parameters sent by
+-  // the renderer during the commit notification.
+-  // A return value of true means that the commit should proceed.
+-  bool ValidateDidCommitParams(NavigationRequest* navigation_request,
+-                               mojom::DidCommitProvisionalLoadParams* params,
+-                               bool is_same_document_navigation);
+   // Validates whether we can commit |url| and |origin| for a navigation or a
+   // document.open() URL update.
+   // A return value of true means that the URL & origin can be committed.

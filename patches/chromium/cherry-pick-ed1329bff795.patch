@@ -1,0 +1,91 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Colin Blundell <blundell@chromium.org>
+Date: Tue, 8 Dec 2026 01:52:04 -0800
+Subject: [Blink] Drop backing on same-size reshape of tainted canvas
+
+When a tainted 2D canvas is reshaped to the same dimensions (e.g.
+canvas.width = canvas.width), HTMLCanvasElement restores origin_clean_
+to true. Currently, CanvasRenderingContext2D::Reshape() takes the
+`old_size == new_size` fast path and calls ResetInternal(). [1] updated
+ResetInternal() to flush the clear immediately for tainted canvases so
+it is not left deferred in the paint recorder, but the existing
+SharedImage backing is still reused and the flushed GPU clear remains
+asynchronous. Preventing subsequent origin-clean reads from seeing the
+pre-clear cross-origin pixels then depends solely on cross-stream
+SyncToken ordering, which can fail under manual SyncToken management
+when UseAutomaticSyncTokenManagement is disabled.
+
+UseAutomaticSyncTokenManagement is on path to replace manual client-side
+SyncToken tracking (including the single-token limitation in MailboxRef,
+which point fixes at individual consumers would not fully address).
+Rather than reworking MailboxRef in the interim, this CL gates the
+`old_size == new_size` fast path in CanvasRenderingContext2D::Reshape()
+on OriginClean(). Tainted canvases now fall through to ResetBacking()
+and ResetLayer(), matching OffscreenCanvasRenderingContext2D::Reshape()
+[2] (ResetInternal()'s immediate flush for tainted canvases remains in
+place for ctx.reset()). Dropping the backing ensures the tainted
+ClientSharedImage is not reused, and any newly allocated SharedImage
+starts uncleared so GPU reads fail until the initial clear completes. We
+restrict this to tainted canvases to limit blast radius and keep the
+same-size fast path for untainted canvases (where manual SyncToken
+issues are same-origin only and will be resolved by
+UseAutomaticSyncTokenManagement).
+
+In HTMLCanvasElement::OnWidthOrHeightAssigned(), we also save
+OriginClean() before setting `origin_clean_ = true` and only take the
+`old_size == new_size` early return when the canvas was already
+origin-clean. That early return was previously safe because Reshape()
+kept the backing and cc::Layer; now that reshaping a tainted canvas
+calls ResetLayer(), falling through is needed so
+SetShouldDoFullPaintInvalidation() runs.
+
+[1] https://chromium-review.googlesource.com/c/chromium/src/+/8722196
+[2] https://source.chromium.org/chromium/chromium/src/+/main:third_party/blink/renderer/modules/canvas/offscreencanvas2d/offscreen_canvas_rendering_context_2d.cc;l=262-273;drc=be8f5c13885041e6ab659977bd5d4e34f8270240
+
+Bug: 592798710, 593151090
+Change-Id: I7bccb1769520c2c5fbf3cfe230b8a64323a09650
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8901516
+Reviewed-by: Vasiliy Telezhnikov <vasilyt@chromium.org>
+Commit-Queue: Colin Blundell <blundell@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#1765559}
+
+Electron adaptation notes (45-x-y):
+Hand-ported: this branch has no
+CanvasRenderingContext2D::Reshape(old_size, new_size); the same-size 2D
+fast path lives in HTMLCanvasElement::OnWidthOrHeightAssigned() ('if
+(IsRenderingContext2D() && old_size == new_size) return;'). The fix's
+gate was applied there: OriginClean() is captured before
+context_->Reset()/origin_clean_ = true, and the early return now also
+requires was_origin_clean, so a tainted canvas falls through to the
+normal size-change path (SizeChanged() -> ResetResourceProvider(),
+DiscardResources(), full paint invalidation), dropping the backing
+exactly as upstream's fall-through to ResetBacking() does.
+canvas_rendering_context_2d.cc is unchanged (no Reshape() here) and the
+test-only hunk (which edits a test from an upstream predecessor CL not
+on this branch) was left out.
+
+diff --git a/third_party/blink/renderer/core/html/canvas/html_canvas_element.cc b/third_party/blink/renderer/core/html/canvas/html_canvas_element.cc
+index 888fcb235c4e404f50d5ead7cb674967d81e7c3d..a51367199418b21461a3c1822b90a727c6227930 100644
+--- a/third_party/blink/renderer/core/html/canvas/html_canvas_element.cc
++++ b/third_party/blink/renderer/core/html/canvas/html_canvas_element.cc
+@@ -903,6 +903,7 @@ void HTMLCanvasElement::OnWidthOrHeightAssigned() {
+     h = kDefaultCanvasHeight;
+   }
+ 
++  const bool was_origin_clean = OriginClean();
+   if (IsRenderingContext2D()) {
+     context_->Reset();
+     origin_clean_ = true;
+@@ -916,7 +917,11 @@ void HTMLCanvasElement::OnWidthOrHeightAssigned() {
+   // recreating it. Doing this optimization for WebGL and WebGPU would require
+   // investigation to make sure that it's spec-compliant (including adding any
+   // operations as necessary to get it compliant).
+-  if (IsRenderingContext2D() && old_size == new_size) {
++  // Only reuse the backing when the canvas was already origin-clean. When
++  // resetting a tainted canvas (which restores `origin_clean_ = true` above),
++  // fall through so the backing and CcLayer are dropped and cross-origin
++  // pixel data cannot survive in a reused SharedImage backing.
++  if (IsRenderingContext2D() && old_size == new_size && was_origin_clean) {
+     return;
+   }
+ 

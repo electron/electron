@@ -1,0 +1,68 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Leszek Swirski <leszeks@chromium.org>
+Date: Fri, 4 Dec 2026 12:35:50 +0100
+Subject: [maglev] Remove unused BasicBlock::is_inline()
+
+BasicBlock::is_inline() and MergePointInterpreterFrameState::is_inline()
+were added in https://crrev.com/c/6994738 solely for the receiver
+ExceptionPhi special case in StraightForwardRegisterAllocator. Now that
+https://crrev.com/c/8891459 removed that special case, they have no
+remaining callers.
+
+TAG=agy
+CONV=67d60908-d1ae-401e-b5d5-8977856afb1e
+
+Bug: 592533078
+Change-Id: I5c6b643f8623af18659d42d81b73870f92aa82aa
+Reviewed-on: https://chromium-review.googlesource.com/c/v8/v8/+/8900609
+Commit-Queue: Leszek Swirski <leszeks@chromium.org>
+Reviewed-by: Victor Gomes <victorgomes@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#113173}
+
+diff --git a/src/maglev/maglev-basic-block.h b/src/maglev/maglev-basic-block.h
+index 785b22f2a72ab262840bc221bd1c6c3224b4bea4..d271bc8994dcc5ae01ea48e2afea10e2b7a5e8ce 100644
+--- a/src/maglev/maglev-basic-block.h
++++ b/src/maglev/maglev-basic-block.h
+@@ -296,7 +296,6 @@ class BasicBlock {
+   bool is_exception_handler_block() const {
+     return has_state() && state_->is_exception_handler();
+   }
+-  bool is_inline() const { return has_state() && state_->is_inline(); }
+ 
+   // If the basic block is an empty (unnecessary) block containing only an
+   // unconditional jump to the successor block, return the successor block.
+diff --git a/src/maglev/maglev-interpreter-frame-state.cc b/src/maglev/maglev-interpreter-frame-state.cc
+index 804228bd8a141cbf035d23c58fe6910d8e572eb2..9909138832ce15086f7e7f94fa4082e6425b6357 100644
+--- a/src/maglev/maglev-interpreter-frame-state.cc
++++ b/src/maglev/maglev-interpreter-frame-state.cc
+@@ -246,8 +246,7 @@ MergePointInterpreterFrameState::MergePointInterpreterFrameState(
+     : unit_(&info),
+       predecessor_count_(predecessor_count),
+       predecessors_so_far_(predecessors_so_far),
+-      bitfield_(kBasicBlockTypeBits::encode(type) |
+-                kIsInline::encode(info.is_inline())),
++      bitfield_(kBasicBlockTypeBits::encode(type)),
+       merge_offset_(merge_offset),
+       predecessors_(predecessors),
+       frame_state_(info, liveness),
+diff --git a/src/maglev/maglev-interpreter-frame-state.h b/src/maglev/maglev-interpreter-frame-state.h
+index 195569e6d7015d2659701851c3a0548de10b7af2..09ab977959ad9e39e28a96b9661745099af9cf3c 100644
+--- a/src/maglev/maglev-interpreter-frame-state.h
++++ b/src/maglev/maglev-interpreter-frame-state.h
+@@ -564,8 +564,6 @@ class MergePointInterpreterFrameState {
+            basic_block_type() == BasicBlockType::kUnusedExceptionHandlerStart;
+   }
+ 
+-  bool is_inline() const { return kIsInline::decode(bitfield_); }
+-
+   bool is_unmerged_loop() const {
+     // If this is a loop and not all predecessors are set, then the loop isn't
+     // merged yet.
+@@ -607,7 +605,6 @@ class MergePointInterpreterFrameState {
+   using kBasicBlockTypeBits = base::BitField<BasicBlockType, 0, 2>;
+   using kIsResumableLoopBit = kBasicBlockTypeBits::Next<bool, 1>;
+   using kIsLoopWithPeeledIterationBit = kIsResumableLoopBit::Next<bool, 1>;
+-  using kIsInline = kIsLoopWithPeeledIterationBit::Next<bool, 1>;
+ 
+   // For each non-Phi value in the frame state, store its alternative
+   // representations to avoid re-converting on Phi creation.

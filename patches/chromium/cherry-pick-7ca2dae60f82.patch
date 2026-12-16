@@ -1,0 +1,379 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andres Ricardo Perez <andresrperez@chromium.org>
+Date: Fri, 11 Dec 2026 13:16:01 -0800
+Subject: [canvas2d] Shape text once upfront in DrawTextInternal()
+
+Before this CL, BaseRenderingContext2D::DrawTextInternal() measured text
+via ComputeInlineSize() or ComputeSubInlineSize(), and then looked up or
+shaped the text again inside the Draw() callback via
+PlainTextPainter::DrawWithBidiReorder() while Draw() holds a raw
+PaintCanvas pointer.
+
+This CL shapes text once upfront into a PlainTextNode via
+PlainTextPainter::SegmentAndShape(), measures from that node, and draws
+unconditionally via PlainTextPainter::DrawNode() inside the Draw()
+callback. Because DrawNode() is const and performs no shaping or font
+loading, this eliminates the duplicate lookup/shaping inside Draw().
+
+To support all DrawTextInternal() callers, this CL also removes the
+stale DirectionalOverride DCHECK from
+PlainTextPainter::SegmentAndShape() (PlainTextNode already supports
+directional overrides) and replaces
+PlainTextPainter::ComputeSubInlineSize()'s TextRun parameter with a
+PlainTextNode parameter.
+
+Bug: 590196548
+Change-Id: Idb67ba7b86c04b0f66c1369a0581df16641fff37
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8899938
+Reviewed-by: Jean-Philippe Gravel <jpgravel@chromium.org>
+Reviewed-by: Stefan Zager <szager@chromium.org>
+Commit-Queue: Andres Ricardo Perez Rojas <andresrperez@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#1770397}
+
+Electron adaptation notes (45-x-y):
+Hand-ported. Upstream relies on PlainTextPainter::DrawNode() from
+https://crrev.com/c/09dc0beee3b04 ('[fonts] Add
+PlainTextPainter::DrawNode() and same-direction run bloberizing'), which
+in turn sits on a ShapeResultBloberizer factory refactor; neither exists
+on this branch (the bloberizer here still exposes the
+FillGlyphs/FillGlyphsNG struct constructors). DrawNode() was therefore
+implemented on this branch's primitives with the same contract as
+upstream (const, draws an already-shaped PlainTextNode, never shapes or
+loads fonts): it mirrors the branch's DrawWithBidiReorder() loop but
+takes the pre-shaped node, and the sub-run positioning that
+DrawWithBidiReorder() obtained by re-shaping a single-item node now
+comes from a new const PlainTextItem::ComputeCharacterRange(from, to),
+which runs the existing CharacterRangeContext over the item's own
+ShapeResult (plain_text_node.{h,cc}). DrawTextInternal() shapes once via
+SegmentAndShape() (a local shaped_node, since this branch has no
+shaped_text path), measures from that node, and draws via DrawNode();
+ComputeSubInlineSize() takes the PlainTextNode as upstream.
+DrawWithBidiReorder() is left in place for its other callers.
+
+diff --git a/third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc b/third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc
+index 89084bb3eddfd2aec5e321bfff75556fdd776104..5d02ae195e22b19a7eb7a39ae4928ccba6f033cf 100644
+--- a/third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc
++++ b/third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc
+@@ -75,6 +75,7 @@
+ #include "third_party/blink/renderer/platform/fonts/font.h"
+ #include "third_party/blink/renderer/platform/fonts/font_selection_types.h"
+ #include "third_party/blink/renderer/platform/fonts/font_selector.h"
++#include "third_party/blink/renderer/platform/fonts/plain_text_node.h"
+ #include "third_party/blink/renderer/platform/fonts/plain_text_painter.h"
+ #include "third_party/blink/renderer/platform/fonts/simple_font_data.h"
+ #include "third_party/blink/renderer/platform/geometry/path.h"
+@@ -1121,11 +1122,13 @@ void BaseRenderingContext2D::DrawTextInternal(
+   gfx::PointF location(ClampTo<float>(x), ClampTo<float>(y));
+   gfx::RectF bounds;
+   double font_width = 0;
++  const PlainTextNode* shaped_node =
++      &text_painter.SegmentAndShape(text_run, *font);
+   if (run_start == 0 && run_end == text.length()) [[likely]] {
+-    font_width = text_painter.ComputeInlineSize(text_run, *font, &bounds);
++    font_width = shaped_node->AccumulateInlineSize(&bounds);
+   } else {
+-    font_width = text_painter.ComputeSubInlineSize(text_run, run_start, run_end,
+-                                                   *font, &bounds);
++    font_width = text_painter.ComputeSubInlineSize(*shaped_node, run_start,
++                                                   run_end, *font, &bounds);
+   }
+ 
+   // Text measurement can trigger font loading and re-entrancy that resets the
+@@ -1204,10 +1207,8 @@ void BaseRenderingContext2D::DrawTextInternal(
+ 
+   Draw<OverdrawOp::kNone>(
+       /*draw_func=*/
+-      [font, text = std::move(text), direction, bidi_override, location,
+-       run_start, run_end, canvas, &text_painter](MemoryManagedPaintCanvas* c,
+-                                                  const cc::PaintFlags* flags) {
+-        TextRun text_run(text, direction, bidi_override);
++      [font, shaped_node, location, run_start, run_end, canvas, &text_painter](
++          MemoryManagedPaintCanvas* c, const cc::PaintFlags* flags) {
+         // Font::DrawType::kGlyphsAndClusters is required for printing to PDF,
+         // otherwise the character to glyph mapping will not be reversible,
+         // which prevents text data from being extracted from PDF files or
+@@ -1220,9 +1221,8 @@ void BaseRenderingContext2D::DrawTextInternal(
+         Font::DrawType draw_type = (canvas && canvas->IsPrinting())
+                                        ? Font::DrawType::kGlyphsAndClusters
+                                        : Font::DrawType::kGlyphsOnly;
+-        text_painter.DrawWithBidiReorder(text_run, run_start, run_end, *font,
+-                                         Font::kUseFallbackIfFontNotReady, *c,
+-                                         location, *flags, draw_type);
++        text_painter.DrawNode(*shaped_node, run_start, run_end, *font, *c,
++                              location, *flags, draw_type);
+       },
+       NoOverdraw, bounds, paint_type, CanvasRenderingContext2DState::kNoImage,
+       CanvasPerformanceMonitor::DrawType::kText);
+diff --git a/third_party/blink/renderer/modules/canvas/canvas2d/canvas_rendering_context_2d_test.cc b/third_party/blink/renderer/modules/canvas/canvas2d/canvas_rendering_context_2d_test.cc
+index b82f6dba7828ab6f3eb16aaefd89afd3404a3334..eeaa0001f7bf769f807b6db124137682c3540c0b 100644
+--- a/third_party/blink/renderer/modules/canvas/canvas2d/canvas_rendering_context_2d_test.cc
++++ b/third_party/blink/renderer/modules/canvas/canvas2d/canvas_rendering_context_2d_test.cc
+@@ -4285,7 +4285,7 @@ class CanvasRenderingContext2DFontReentrancyTest
+     CanvasRenderingContext2DTest::SetUp();
+     CreateContext();
+     // Register a remote 'TestFont' face that only loads when shaping 'a'.
+-    AddRemoteFontFace();
++    AddRemoteFontFace("url('https://example.test/font1.woff2')");
+     Context2D()->setFont("10px TestFont, sans-serif");
+     UpdateAllLifecyclePhasesForTest();
+   }
+@@ -4297,12 +4297,12 @@ class CanvasRenderingContext2DFontReentrancyTest
+ 
+   // Adds a remote 'TestFont' face restricted to 'a' (U+0061) so `PrimaryFont()`
+   // resolves to the fallback font and loading starts during text shaping.
+-  void AddRemoteFontFace() {
++  void AddRemoteFontFace(const String& source_css) {
+     ScriptState* script_state = GetScriptState();
+     ScriptState::Scope scope(script_state);
+     auto* source =
+         MakeGarbageCollected<V8UnionArrayBufferOrArrayBufferViewOrString>(
+-            String("url('https://example.test/font1.woff2')"));
++            source_css);
+     auto* descriptors = FontFaceDescriptors::Create();
+     descriptors->setUnicodeRange("U+0061");
+     FontFace* face = FontFace::Create(
+@@ -4399,5 +4399,38 @@ TEST_P(CanvasRenderingContext2DFontReentrancyTest,
+   EXPECT_TRUE(manager->CanvasAnnotation().empty());
+ }
+ 
++TEST_P(CanvasRenderingContext2DFontReentrancyTest,
++       SecondFontFaceAddedDuringMeasurementDoesNotTriggerSecondLoad) {
++  // Add a second face mid-shaping to verify `DrawTextInternal()` shapes only
++  // once and does not shape again inside `Draw()`.
++  SetOnFontLoad(base::BindLambdaForTesting([this] {
++    if (FontLoadCount() == 1u) {
++      AddRemoteFontFace("url('https://example.test/font2.woff2')");
++    }
++  }));
++
++  Context2D()->fillText("aaaa", 0, 20, /*max_width=*/4);
++
++  EXPECT_EQ(FontLoadCount(), 1u);
++
++  // Verify the second face is live and loads on a subsequent `fillText()`.
++  Context2D()->fillText("aaaa", 0, 20, /*max_width=*/4);
++  EXPECT_EQ(FontLoadCount(), 2u);
++}
++
++TEST_P(CanvasRenderingContext2DTest, FillTextWithBidiOverride) {
++  CreateContext();
++  CanvasElement().setAttribute(
++      html_names::kStyleAttr,
++      AtomicString("unicode-bidi: bidi-override; direction: rtl"));
++  UpdateAllLifecyclePhasesForTest();
++
++  // Use x = 100 so RTL right-aligned text stays inside the canvas clip bounds.
++  Context2D()->fillText("abc", 100, 20);
++
++  EXPECT_THAT(Context2D()->FlushCanvas(FlushReason::kOther),
++              Optional(RecordedOpsAre(PaintOpIs<DrawTextBlobOp>())));
++}
++
+ }  // namespace
+ }  // namespace blink
+diff --git a/third_party/blink/renderer/platform/fonts/plain_text_node.cc b/third_party/blink/renderer/platform/fonts/plain_text_node.cc
+index 38c9350a3e6d9951a61de13af74641edf48b23fa..bebe0099ea30b42e1817d5a3a51df376df8cc480 100644
+--- a/third_party/blink/renderer/platform/fonts/plain_text_node.cc
++++ b/third_party/blink/renderer/platform/fonts/plain_text_node.cc
+@@ -231,6 +231,42 @@ void PlainTextItem::Trace(Visitor* visitor) const {
+   visitor->Trace(shape_result_view_);
+ }
+ 
++CharacterRange PlainTextItem::ComputeCharacterRange(unsigned from,
++                                                    unsigned to) const {
++  const ShapeResult* result = GetShapeResult();
++  if (!result) {
++    return CharacterRange(0, 0, 0, 0);
++  }
++  const bool is_rtl = IsRtl(direction_);
++  const float total_width = result->Width();
++  int from_offset = from;
++  int to_offset = to;
++  CharacterRangeContext context{text_, is_rtl, from_offset, to_offset,
++                                is_rtl ? total_width : 0};
++  context.ComputeRangeIn(*result, ink_bounds_);
++
++  // The position in question might be just after the text.
++  if (!context.from_x && from == context.total_num_characters) {
++    context.from_x = is_rtl ? 0 : total_width;
++  }
++  if (!context.to_x && to == context.total_num_characters) {
++    context.to_x = is_rtl ? 0 : total_width;
++  }
++  if (!context.from_x) {
++    context.from_x = 0;
++  }
++  if (!context.to_x) {
++    context.to_x = is_rtl ? 0 : total_width;
++  }
++
++  if (*context.from_x < *context.to_x) {
++    return CharacterRange(*context.from_x, *context.to_x, -context.min_y,
++                          context.max_y);
++  }
++  return CharacterRange(*context.to_x, *context.from_x, -context.min_y,
++                        context.max_y);
++}
++
+ const ShapeResultView* PlainTextItem::EnsureView() const {
+   if (shape_result_ && !shape_result_view_) {
+     shape_result_view_ = ShapeResultView::Create(shape_result_);
+diff --git a/third_party/blink/renderer/platform/fonts/plain_text_node.h b/third_party/blink/renderer/platform/fonts/plain_text_node.h
+index 06f96e591c08283939e14b2b7c0ef1cd48685422..2cc59debb90f7294efc7e539bc1df00ef983e051 100644
+--- a/third_party/blink/renderer/platform/fonts/plain_text_node.h
++++ b/third_party/blink/renderer/platform/fonts/plain_text_node.h
+@@ -50,6 +50,9 @@ class PLATFORM_EXPORT PlainTextItem {
+   const ShapeResultView* EnsureView() const;
+   const String& Text() const { return text_; }
+   const gfx::RectF& InkBounds() const { return ink_bounds_; }
++  // Computes the range of [from, to) (offsets relative to this item) from this
++  // item's own ShapeResult, without shaping anything.
++  CharacterRange ComputeCharacterRange(unsigned from, unsigned to) const;
+ 
+  private:
+   friend class PlainTextNode;
+diff --git a/third_party/blink/renderer/platform/fonts/plain_text_painter.cc b/third_party/blink/renderer/platform/fonts/plain_text_painter.cc
+index 37bb4dd40e7dac72dfd344ffdcdbf64a53e45475..39fbeaae7457c08e37e063a1a8891a94313e58a6 100644
+--- a/third_party/blink/renderer/platform/fonts/plain_text_painter.cc
++++ b/third_party/blink/renderer/platform/fonts/plain_text_painter.cc
+@@ -68,9 +68,6 @@ PlainTextPainter& PlainTextPainter::Shared() {
+ 
+ const PlainTextNode& PlainTextPainter::SegmentAndShape(const TextRun& run,
+                                                        const Font& font) {
+-  // This function doesn't support DirectionOverride because there are no such
+-  // callers.
+-  DCHECK(!run.DirectionalOverride());
+   return CreateNode(run, font);
+ }
+ 
+@@ -176,22 +173,88 @@ bool PlainTextPainter::DrawWithBidiReorder(
+   return true;
+ }
+ 
++void PlainTextPainter::DrawNode(const PlainTextNode& node,
++                                wtf_size_t from_index,
++                                wtf_size_t to_index,
++                                const Font& font,
++                                cc::PaintCanvas& canvas,
++                                const gfx::PointF& location,
++                                const cc::PaintFlags& flags,
++                                Font::DrawType draw_type) const {
++  const wtf_size_t text_length = node.TextContent().length();
++  CHECK_LE(from_index, to_index);
++  CHECK_LE(to_index, text_length);
++  if (from_index == to_index) {
++    return;
++  }
++
++  const bool is_sub_run = (from_index != 0 || to_index != text_length);
++  const ShapeResultBloberizer::Type blob_type =
++      draw_type == Font::DrawType::kGlyphsOnly
++          ? ShapeResultBloberizer::Type::kNormal
++          : ShapeResultBloberizer::Type::kEmitText;
++  const FontDescription& font_desc = font.GetFontDescription();
++
++  if (!is_sub_run && !node.ContainsRtlItems()) [[likely]] {
++    STACK_UNINITIALIZED ShapeResultBloberizer::FillGlyphs bloberizer(
++        font_desc, node, blob_type);
++    DrawTextBlobs(bloberizer.Blobs(), canvas, location, flags);
++    return;
++  }
++
++  gfx::PointF curr_point = location;
++  for (const PlainTextItem& item : node.ItemList()) {
++    if (item.EndOffset() <= from_index || to_index <= item.StartOffset()) {
++      continue;
++    }
++
++    wtf_size_t subrun_from = 0;
++    wtf_size_t subrun_to = item.Length();
++    CharacterRange range(0, 0, 0, 0);
++    if (is_sub_run) [[unlikely]] {
++      // Calculate the required indexes for this specific run.
++      subrun_from = std::max(0u, from_index - item.StartOffset());
++      subrun_to = std::min(item.Length(), to_index - item.StartOffset());
++      // The range provides information required for positioning the subrun.
++      // It is computed from the item's already-shaped result; nothing is
++      // shaped (and no font load can be triggered) here.
++      range = item.ComputeCharacterRange(subrun_from, subrun_to);
++    }
++
++    // STACK_UNINITIALIZED fixes regression with
++    // -ftrivial-auto-var-init=pattern. See crbug.com/1055652.
++    STACK_UNINITIALIZED ShapeResultBloberizer::FillGlyphsNG bloberizer(
++        font_desc, item.Text(), subrun_from, subrun_to, item.EnsureView(),
++        blob_type);
++    if (is_sub_run) [[unlikely]] {
++      // Align the subrun with the point given.
++      curr_point.Offset(-range.start, 0);
++    }
++    DrawTextBlobs(bloberizer.Blobs(), canvas, curr_point, flags);
++
++    if (is_sub_run) [[unlikely]] {
++      curr_point.Offset(range.Width(), 0);
++    } else {
++      curr_point.Offset(bloberizer.Advance(), 0);
++    }
++  }
++}
++
+ float PlainTextPainter::ComputeInlineSize(const TextRun& run,
+                                           const Font& font,
+                                           gfx::RectF* glyph_bounds) {
+   return CreateNode(run, font).AccumulateInlineSize(glyph_bounds);
+ }
+ 
+-float PlainTextPainter::ComputeSubInlineSize(const TextRun& run,
+-                                             unsigned from_index,
+-                                             unsigned to_index,
++float PlainTextPainter::ComputeSubInlineSize(const PlainTextNode& node,
++                                             wtf_size_t from_index,
++                                             wtf_size_t to_index,
+                                              const Font& font,
+                                              gfx::RectF* glyph_bounds) {
+-  if (run.length() == 0) {
++  if (node.TextContent().empty()) {
+     return 0;
+   }
+ 
+-  const PlainTextNode& node = CreateNode(run, font);
+   float x_pos = 0;
+   for (const auto& item : node.ItemList()) {
+     wtf_size_t start_offset = item.StartOffset();
+diff --git a/third_party/blink/renderer/platform/fonts/plain_text_painter.h b/third_party/blink/renderer/platform/fonts/plain_text_painter.h
+index d4010518c4196aa9ca24de94684785fa4300d16d..d0adcf8d1fc36de9da88fbe1e2d365cf0821d963 100644
+--- a/third_party/blink/renderer/platform/fonts/plain_text_painter.h
++++ b/third_party/blink/renderer/platform/fonts/plain_text_painter.h
+@@ -83,6 +83,18 @@ class PLATFORM_EXPORT PlainTextPainter
+                            const cc::PaintFlags& flags,
+                            Font::DrawType = Font::DrawType::kGlyphsOnly);
+ 
++  // Draws the logical range [from_index, to_index) of an already-shaped node
++  // at location, coalescing contiguous same-direction items. Must not shape or
++  // trigger font loads.
++  void DrawNode(const PlainTextNode& node,
++                wtf_size_t from_index,
++                wtf_size_t to_index,
++                const Font& font,
++                cc::PaintCanvas& canvas,
++                const gfx::PointF& location,
++                const cc::PaintFlags& flags,
++                Font::DrawType = Font::DrawType::kGlyphsOnly) const;
++
+   // Glyph bounds will be the minimum rect containing all glyph strokes, in
+   // coordinates using (<text run x position>, <baseline position>) as the
+   // origin. If the pointer is not null, glyph_bounds is expected to be
+@@ -90,9 +102,10 @@ class PLATFORM_EXPORT PlainTextPainter
+   float ComputeInlineSize(const TextRun& run,
+                           const Font& font,
+                           gfx::RectF* glyph_bounds = nullptr);
+-  float ComputeSubInlineSize(const TextRun&,
+-                             unsigned from_index,
+-                             unsigned to_index,
++  // `font` must be the same `Font` that was used to shape `node`.
++  float ComputeSubInlineSize(const PlainTextNode& node,
++                             wtf_size_t from_index,
++                             wtf_size_t to_index,
+                              const Font& font,
+                              gfx::RectF* glyph_bounds = nullptr);
+   // This doesn't apply BiDi reorder for compatibility.

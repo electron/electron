@@ -1,0 +1,355 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Leszek Swirski <leszeks@chromium.org>
+Date: Thu, 3 Dec 2026 15:00:12 +0100
+Subject: [turboshaft] Tighten CanCover to prevent duplicate evaluation
+
+InstructionSelector::CanCover previously relied on is_exclusive_user_of,
+which was both insufficient and too complex. It was insufficient because
+it only compared static graph use counts: it allowed covering a node
+already marked as used in a register by an earlier instruction (e.g. x64
+address matching peering through an add), and it allowed `use_count > 1`
+when the same user referenced the node on multiple input edges (e.g.
+`Select(load, a, load)`). In both cases, a single LoadOp could be
+materialized into a register and also folded as a memory operand,
+emitting two reads. Its 1-hop indirect path also skipped block,
+effect-level, and already-used checks on the intermediate op.
+
+It was also unnecessarily complex because it counted matching inputs
+specifically to allow `use_count > 1`, and duplicated that counting loop
+for 1-hop intermediates. Requiring `saturated_use_count.Is(1)` and
+`!IsReallyUsed(node)` upfront (including for pure nodes, which can
+transitively cover effectful inputs) removes the need for
+is_exclusive_user_of altogether: we only need to check whether node is a
+direct input of user, or recurse into CanCover for a 1-hop intermediate.
+
+TAG=agy
+CONV=f26db08e-8184-46e8-acfb-eceff7352e44
+
+Fixed: 585625637
+Change-Id: Ibe2fe15c5f97cba91ab76d60ac7e7f489d85e29f
+Reviewed-on: https://chromium-review.googlesource.com/c/v8/v8/+/8889993
+Commit-Queue: Leszek Swirski <leszeks@chromium.org>
+Reviewed-by: Jakob Kummerow <jkummerow@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#113119}
+
+Electron adaptation notes (45-x-y):
+This branch predates https://crrev.com/c/8422299 ([turboshaft] Exclude
+MakeTupleOp from saturated_use_count), so a ProjectionOp still carries
+the use edge of its synthetic MakeTupleOp. The rewritten CanCover()
+keeps that accommodation (the removed is_exclusive_user_of() used
+use_count++ for projections): check 2 requires saturated_use_count.Is(2)
+for ProjectionOp nodes and Is(1) otherwise.
+docs/compiler/turboshaft/compiler-turboshaft.md (documentation only)
+conflicted on unrelated sections and was left as on the branch.
+
+diff --git a/src/compiler/backend/instruction-selector.cc b/src/compiler/backend/instruction-selector.cc
+index f5a6ffe1661c87f564eb7113a07d5610ee05f428..dace50e7442af99950915a5aeba3e2482e52b2d2 100644
+--- a/src/compiler/backend/instruction-selector.cc
++++ b/src/compiler/backend/instruction-selector.cc
+@@ -8,6 +8,7 @@
+ #include <optional>
+ 
+ #include "include/v8-internal.h"
++#include "src/base/container-utils.h"
+ #include "src/base/iterator.h"
+ #include "src/base/logging.h"
+ #include "src/base/strong-alias.h"
+@@ -305,79 +306,52 @@ Instruction* InstructionSelector::Emit(Instruction* instr) {
+   return instr;
+ }
+ 
+-namespace {
+-bool is_exclusive_user_of(const Graph* graph, OpIndex user, OpIndex value) {
+-  DCHECK(user.valid());
+-  DCHECK(value.valid());
+-  const Operation& value_op = graph->Get(value);
+-  const Operation& user_op = graph->Get(user);
+-  size_t use_count = base::count_if(
+-      user_op.inputs(), [value](OpIndex input) { return input == value; });
+-  if (V8_UNLIKELY(use_count == 0)) {
+-    // We have a special case here:
+-    //
+-    //         value
+-    //           |
+-    // TruncateWord64ToWord32
+-    //           |
+-    //         user
+-    //
+-    // If emitting user performs the truncation implicitly, we end up calling
+-    // CanCover with value and user such that user might have no (direct) uses
+-    // of value. There are cases of other unnecessary operations that can lead
+-    // to the same situation (e.g. bitwise and, ...). In this case, we still
+-    // cover if value has only a single use and this is one of the direct
+-    // inputs of user, which also only has a single use (in user).
+-    // TODO(nicohartmann@): We might generalize this further if we see use
+-    // cases.
+-    if (!value_op.saturated_use_count.Is(1)) return false;
+-    for (auto input : user_op.inputs()) {
+-      const Operation& input_op = graph->Get(input);
+-      const size_t indirect_use_count = base::count_if(
+-          input_op.inputs(), [value](OpIndex input) { return input == value; });
+-      if (indirect_use_count > 0) {
+-        return input_op.saturated_use_count.Is(1);
+-      }
+-    }
+-    return false;
+-  }
+-  if (value_op.Is<ProjectionOp>()) {
+-    // Projections always have a Tuple use, but it shouldn't count as a use as
+-    // far as is_exclusive_user_of is concerned, since no instructions are
+-    // emitted for the MakeTupleOp, which is just a Turboshaft "meta operation".
+-    // We thus increase the use_count by 1, to attribute the MakeTupleOp use to
+-    // the current operation.
+-    use_count++;
+-  }
+-  DCHECK_LE(use_count,
+-            graph->Get(value).saturated_use_count.GetMaybeSaturated());
+-  return value_op.saturated_use_count.Is(static_cast<int>(use_count));
+-}
+-}  // namespace
+-
+ bool InstructionSelector::InCurrentBlock(OpIndex node) const {
+   return block(schedule(), node) == current_block_;
+ }
+ 
+ bool InstructionSelector::CanCover(OpIndex user, OpIndex node) const {
++  DCHECK(user.valid());
++  DCHECK(node.valid());
++
+   // 1. Both {user} and {node} must be in the same basic block.
+   if (!InCurrentBlock(node)) {
+     return false;
+   }
+ 
++  // 2. {node} must have a single static use edge in the graph and must not
++  // already be marked as used by a previously selected instruction (e.g. via
++  // address reassociation peeking through an intermediate operation). Check
++  // this even for pure nodes, since covering a pure node can in turn cover an
++  // effectful input such as a load.
+   const Operation& op = Get(node);
+-  // 2. If node does not produce anything, it can be covered.
+-  if (op.Effects().produces.bits() == 0) {
+-    return is_exclusive_user_of(schedule(), user, node);
++  // On this branch a ProjectionOp still carries the use edge of its synthetic
++  // MakeTupleOp (no instructions are emitted for it), so attribute that extra
++  // use to the tuple rather than to a real user.
++  const int expected_use_count = op.Is<ProjectionOp>() ? 2 : 1;
++  if (!op.saturated_use_count.Is(expected_use_count) || IsReallyUsed(node)) {
++    return false;
+   }
+ 
+-  // 3. Otherwise, the {node}'s effect level must match the {user}'s.
+-  if (GetEffectLevel(node) != current_effect_level_) {
++  // 3. If {node} produces effects, its effect level must match {user}'s.
++  if (op.Effects().produces.bits() != 0 &&
++      GetEffectLevel(node) != current_effect_level_) {
+     return false;
+   }
+ 
+-  // 4. Only {node} must have value edges pointing to {user}.
+-  return is_exclusive_user_of(schedule(), user, node);
++  // 4. {user} must hold that single use edge, either directly or through an
++  // implicitly folded intermediate operation (e.g. TruncateWord64ToWord32,
++  // bitwise and) that {user} can also cover.
++  const Operation& user_op = Get(user);
++  if (V8_LIKELY(base::contains(user_op.inputs(), node))) {
++    return true;
++  }
++  for (OpIndex input : user_op.inputs()) {
++    if (base::contains(Get(input).inputs(), node)) {
++      return CanCover(user, input);
++    }
++  }
++  return false;
+ }
+ 
+ bool InstructionSelector::CanCoverTrappingLoad(OpIndex user,
+diff --git a/src/compiler/backend/instruction-selector.h b/src/compiler/backend/instruction-selector.h
+index 2d9c7e5e36f13ac6c9c69615d2cd8040d4d784ff..c3aa7b24c79cced125621cd8a86af23a46ee685b 100644
+--- a/src/compiler/backend/instruction-selector.h
++++ b/src/compiler/backend/instruction-selector.h
+@@ -537,12 +537,13 @@ class V8_EXPORT_PRIVATE InstructionSelector final
+ 
+   // Used in pattern matching during code generation.
+   // Check if {node} can be covered while generating code for the current
+-  // instruction. A node can be covered if the {user} of the node has the only
+-  // edge, the two are in the same basic block, and there are no side-effects
+-  // in-between. The last check is crucial for soundness.
+-  // For pure nodes, CanCover(a,b) is checked to avoid duplicated execution:
+-  // If this is not the case, code for b must still be generated for other
+-  // users, and fusing is unlikely to improve performance.
++  // instruction. A node can be covered if {user} holds its single use edge
++  // (directly or via an implicitly covered intermediate input), no previously
++  // selected instruction already requires {node}'s value in a register, the
++  // two are in the same basic block, and there are no side-effects in-between.
++  // The single-use, unused-register, and effect checks are crucial for
++  // soundness, even for pure nodes (since covering a pure node can in turn
++  // cover an effectful input).
+   bool CanCover(turboshaft::OpIndex user, turboshaft::OpIndex node) const;
+ 
+   bool CanCoverTrappingLoad(turboshaft::OpIndex user,
+diff --git a/test/unittests/compiler/x64/turboshaft-instruction-selector-x64-unittest.cc b/test/unittests/compiler/x64/turboshaft-instruction-selector-x64-unittest.cc
+index 40f43ba878bebc7ff3b7993fd0dfcb5830f3b95a..f827f4c27de511679e2b5e1071ac522d6bfa7bf5 100644
+--- a/test/unittests/compiler/x64/turboshaft-instruction-selector-x64-unittest.cc
++++ b/test/unittests/compiler/x64/turboshaft-instruction-selector-x64-unittest.cc
+@@ -1470,6 +1470,131 @@ TEST_F(TurboshaftInstructionSelectorTest, LoadAdd64) {
+   EXPECT_EQ(kX64Lea, s[1]->arch_opcode());
+ }
+ 
++namespace {
++
++// For graphs without stores, every non-LEA instruction with a memory addressing
++// mode performs a memory read.
++size_t CountMemoryReads(const TurboshaftInstructionSelectorTest::Stream& s) {
++  size_t memory_reads = 0;
++  for (size_t i = 0; i < s.size(); ++i) {
++    if (s[i]->arch_opcode() != kX64Lea && s[i]->arch_opcode() != kX64Lea32 &&
++        s[i]->addressing_mode() != kMode_None) {
++      ++memory_reads;
++    }
++  }
++  return memory_reads;
++}
++
++}  // namespace
++
++TEST_F(TurboshaftInstructionSelectorTest, LoadUsedByLeaAndBranchOnAdd) {
++  StreamBuilder m(this, MachineType::Int64(), MachineType::Pointer(),
++                  MachineType::Int64());
++  OpIndex const load = m.Load(MachineType::Int64(), m.Parameter(0));
++  OpIndex const scaled = m.Word64ShiftLeft(m.Parameter(1), m.Int32Constant(2));
++  OpIndex const sum = m.Word64Add(scaled, load);
++  Block* zero = m.NewBlock();
++  Block* nonzero = m.NewBlock();
++  m.Branch(m.Word64Equal(sum, m.Int64Constant(0)), zero, nonzero);
++  m.Bind(zero);
++  m.Return(m.Int64Constant(0));
++  m.Bind(nonzero);
++  m.Return(m.Word64Add(sum, m.Int64Constant(4096)));
++
++  // Selecting the final add as an LEA peers into {sum} and marks {load} as
++  // used in a register. The add setting branch flags must reuse that register
++  // instead of folding {load} into a second memory read.
++  EXPECT_EQ(1u, CountMemoryReads(m.Build()));
++}
++
++TEST_F(TurboshaftInstructionSelectorTest, LoadUsedAsSelectConditionAndValue) {
++  StreamBuilder m(this, MachineType::Int32(), MachineType::Pointer(),
++                  MachineType::Int32());
++  OpIndex load = m.Load(MachineType::Int32(), m.Parameter(0));
++  m.Return(m.Word32CMove(load, m.Parameter(1), load));
++
++  EXPECT_EQ(1u, CountMemoryReads(m.Build()));
++}
++
++TEST_F(TurboshaftInstructionSelectorTest,
++       LoadComparedForSelectConditionAndValue) {
++  StreamBuilder m(this, MachineType::Int32(), MachineType::Pointer(),
++                  MachineType::Int32());
++  OpIndex load = m.Load(MachineType::Int64(), m.Parameter(0));
++  OpIndex cond = m.Word64Equal(load, m.Int64Constant(0));
++  m.Return(m.Word32CMove(cond, m.Parameter(1), cond));
++
++  EXPECT_EQ(1u, CountMemoryReads(m.Build()));
++}
++
++TEST_F(TurboshaftInstructionSelectorTest, LoadUsedOnBothSidesOfComparison) {
++  StreamBuilder m(this, MachineType::Int32(), MachineType::Pointer());
++  OpIndex load = m.Load(MachineType::Uint64(), m.Parameter(0));
++  m.Return(m.Uint64LessThan(load, load));
++
++  EXPECT_EQ(1u, CountMemoryReads(m.Build()));
++}
++
++TEST_F(TurboshaftInstructionSelectorTest,
++       SingleUseLoadMemoryOperandFoldingPreserved) {
++  // Single-use load in a compare-zero branch (without LEA peering into load)
++  // still folds into kX64Add.
++  {
++    StreamBuilder m(this, MachineType::Int64(), MachineType::Pointer(),
++                    MachineType::Int64());
++    Block* zero = m.NewBlock();
++    Block* nonzero = m.NewBlock();
++    OpIndex load = m.Load(MachineType::Int64(), m.Parameter(0));
++    OpIndex sum = m.Word64Add(
++        m.Word64ShiftLeft(m.Parameter(1), m.Int32Constant(2)), load);
++    m.Branch(m.Word64Equal(sum, m.Int64Constant(0)), zero, nonzero);
++    m.Bind(zero);
++    m.Return(m.Int64Constant(0));
++    m.Bind(nonzero);
++    m.Return(sum);
++
++    Stream s = m.Build();
++    EXPECT_EQ(1u, CountMemoryReads(s));
++    size_t memory_adds = 0;
++    for (size_t i = 0; i < s.size(); ++i) {
++      if (s[i]->arch_opcode() == kX64Add &&
++          s[i]->addressing_mode() != kMode_None) {
++        ++memory_adds;
++        EXPECT_EQ(kFlags_branch, s[i]->flags_mode());
++      }
++    }
++    EXPECT_EQ(1u, memory_adds);
++  }
++
++  // Single-use Word32Equal(load, 0) feeding only Select's condition still folds
++  // load into kX64Cmp32.
++  {
++    StreamBuilder m(this, MachineType::Int32(), MachineType::Pointer(),
++                    MachineType::Int32(), MachineType::Int32());
++    OpIndex load = m.Load(MachineType::Int32(), m.Parameter(0));
++    OpIndex cond = m.Word32Equal(load, m.Int32Constant(0));
++    m.Return(m.Word32CMove(cond, m.Parameter(1), m.Parameter(2)));
++    Stream s = m.Build();
++    ASSERT_EQ(1u, s.size());
++    EXPECT_EQ(kX64Cmp32, s[0]->arch_opcode());
++    EXPECT_NE(kMode_None, s[0]->addressing_mode());
++    EXPECT_EQ(kFlags_select, s[0]->flags_mode());
++  }
++
++  // Single-use 1-hop Word32BitwiseAnd(load8, 0xff) still folds load8 into
++  // kX64Cmp8.
++  {
++    StreamBuilder m(this, MachineType::Int32(), MachineType::Pointer());
++    OpIndex load = m.Load(MachineType::Uint8(), m.Parameter(0));
++    OpIndex masked = m.Word32BitwiseAnd(load, m.Int32Constant(0xff));
++    m.Return(m.Uint32LessThanOrEqual(masked, m.Int32Constant(42)));
++    Stream s = m.Build();
++    ASSERT_EQ(1u, s.size());
++    EXPECT_EQ(kX64Cmp8, s[0]->arch_opcode());
++    EXPECT_NE(kMode_None, s[0]->addressing_mode());
++  }
++}
++
+ TEST_F(TurboshaftInstructionSelectorTest, LoadSub64) {
+   StreamBuilder m(this, MachineType::Int64(), MachineType::Int64(),
+                   MachineType::Int64());
+@@ -2286,6 +2411,28 @@ TEST_P(TurboshaftInstructionSelectorAddSub128Test,
+   EXPECT_EQ(kMode_MR1, mode);
+ }
+ 
++TEST_P(TurboshaftInstructionSelectorAddSub128Test,
++       Word64AddSub128UsesSameLoadForBothHalves) {
++  const AddOrSub128 param = GetParam();
++  StreamBuilder m(this, MachineType::Uint64(), MachineType::Uint64(),
++                  MachineType::Uint64(), MachineType::Pointer());
++  V<Word64> low = m.Parameter<Word64>(0);
++  V<Word64> high = m.Parameter<Word64>(1);
++  V<Word64> load = m.Load(MachineType::Uint64(), m.Parameter(2));
++  V<Word64Pair> res = m.Word64AddSub128Binop(low, high, load, load, param.kind);
++  m.Return(m.Projection(res, 1));
++
++  Stream s = m.Build();
++  ASSERT_EQ(2U, s.size());
++  EXPECT_EQ(kX64Movq, s[0]->arch_opcode());
++  EXPECT_EQ(param.expected, s[1]->arch_opcode());
++  EXPECT_EQ(kMode_None, s[1]->addressing_mode());
++  AddressingMode high_mode =
++      static_cast<AddressingMode>(MiscField::decode(s[1]->opcode()));
++  EXPECT_EQ(kMode_None, high_mode);
++  EXPECT_EQ(s.ToVreg(s[1]->InputAt(1)), s.ToVreg(s[1]->InputAt(3)));
++}
++
+ INSTANTIATE_TEST_SUITE_P(TurboshaftInstructionSelectorTest,
+                          TurboshaftInstructionSelectorAddSub128Test,
+                          ::testing::ValuesIn(kAddOrSub128));

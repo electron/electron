@@ -1,0 +1,417 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Benjamin Keen <bkeen@google.com>
+Date: Wed, 9 Dec 2026 15:00:35 -0800
+Subject: [M156] Prevent stale Video PiP state from closing PiP for another tab
+
+Original change's description:
+> Prevent stale Video PiP state from closing PiP for another tab
+>
+> Previously, VideoPictureInPictureWindowControllerImpl::Close() returned
+> early whenever the overlay window was not visible. If Video PiP ended
+> while the window was hidden, Close() skipped tearing down the active
+> session and left HasPictureInPictureVideo() set to true on WebContents.
+> OnServiceDeleted() also left HasPictureInPictureVideo() set if
+> WebContentsDelegate::ExitPictureInPicture() did not call Close().
+>
+> If the renderer for that tab later exited, WebContents would call
+> ExitPictureInPicture() and close the active PiP window for another tab.
+>
+> Update Close() to return early for a hidden window only when
+> HasPictureInPictureVideo() is already false, so calling Close() while
+> the window is hidden still tears down the session and clears
+> HasPictureInPictureVideo(). Close() also returns early if WebContents is
+> null or being destroyed, avoiding null dereferences and leaving window
+> teardown to WebContentsDestroyed().
+>
+> Finally, OnServiceDeleted() clears HasPictureInPictureVideo() on live
+> WebContents in case the delegate does not call Close().
+>
+> Bug: 590106548
+> Change-Id: Ice275d4186eb95552073a18800d5337634e3cf3a
+> Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8870624
+> Reviewed-by: Frank Liberato <liberato@chromium.org>
+> Commit-Queue: Benjamin Keen <bkeen@google.com>
+> Cr-Commit-Position: refs/heads/main@{#1759192}
+
+(cherry picked from commit 41a9ad3b0df2b87f41585a3fbb767991f575b4d0)
+
+Bug: 592451945,590106548
+Change-Id: Ice275d4186eb95552073a18800d5337634e3cf3a
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8889730
+Reviewed-by: Frank Liberato <liberato@chromium.org>
+Commit-Queue: Benjamin Keen <bkeen@google.com>
+Cr-Commit-Position: refs/branch-heads/8078@{#2691}
+Cr-Branched-From: c50edc4214d81e4f944c3415d55104a49e46d214-refs/heads/main@{#1706539}
+
+diff --git a/chrome/browser/picture_in_picture/video_picture_in_picture_window_controller_browsertest.cc b/chrome/browser/picture_in_picture/video_picture_in_picture_window_controller_browsertest.cc
+index 9f7434812e067e9d8ac8fe8813225dcccdb1ce2e..21baba8f09460d83349a298fe72b0a70c52a6e7a 100644
+--- a/chrome/browser/picture_in_picture/video_picture_in_picture_window_controller_browsertest.cc
++++ b/chrome/browser/picture_in_picture/video_picture_in_picture_window_controller_browsertest.cc
+@@ -6,6 +6,7 @@
+ #include "base/feature_list.h"
+ #include "base/files/file_util.h"
+ #include "base/functional/bind.h"
++#include "base/functional/callback_helpers.h"
+ #include "base/memory/raw_ptr.h"
+ #include "base/path_service.h"
+ #include "base/scoped_observation.h"
+@@ -42,17 +43,22 @@
+ #include "content/public/browser/overlay_window.h"
+ #include "content/public/browser/picture_in_picture_window_controller.h"
+ #include "content/public/browser/render_frame_host.h"
++#include "content/public/browser/render_process_host.h"
+ #include "content/public/browser/render_view_host.h"
+ #include "content/public/browser/web_contents.h"
+ #include "content/public/common/content_client.h"
+ #include "content/public/common/content_switches.h"
++#include "content/public/common/result_codes.h"
+ #include "content/public/test/browser_test.h"
+ #include "content/public/test/browser_test_utils.h"
+ #include "content/public/test/media_start_stop_observer.h"
++#include "content/public/test/no_renderer_crashes_assertion.h"
+ #include "content/public/test/prerender_test_util.h"
+ #include "content/public/test/test_navigation_observer.h"
+ #include "media/base/media_switches.h"
+ #include "net/dns/mock_host_resolver.h"
++#include "net/http/http_status_code.h"
++#include "net/test/embedded_test_server/controllable_http_response.h"
+ #include "net/test/embedded_test_server/embedded_test_server.h"
+ #include "services/media_session/public/cpp/features.h"
+ #include "skia/ext/image_operations.h"
+@@ -2873,3 +2879,123 @@ INSTANTIATE_TEST_SUITE_P(
+                     InteractionTestParam{ui::EventType::kMousePressed, false},
+                     InteractionTestParam{ui::EventType::kGestureTap, false},
+                     InteractionTestParam{ui::EventType::kMouseMoved, true}));
++
++class VideoPictureInPictureCrossTabUafBrowserTest
++    : public VideoPictureInPictureWindowControllerBrowserTest {
++ public:
++  void SetUpOnMainThread() override {
++    pending_subframe_response_ =
++        std::make_unique<net::test_server::ControllableHttpResponse>(
++            embedded_test_server(), "/pending-subframe");
++    VideoPictureInPictureWindowControllerBrowserTest::SetUpOnMainThread();
++  }
++
++  net::test_server::ControllableHttpResponse* pending_subframe_response() {
++    return pending_subframe_response_.get();
++  }
++
++ private:
++  std::unique_ptr<net::test_server::ControllableHttpResponse>
++      pending_subframe_response_;
++};
++
++// Regression test for crbug.com/590106548: Exiting Video PiP while the window
++// is hidden must clear `HasPictureInPictureVideo()`. Otherwise, a later exit
++// of that tab's renderer could close another tab's Document PiP window.
++IN_PROC_BROWSER_TEST_F(VideoPictureInPictureCrossTabUafBrowserTest,
++                       HiddenVideoPipRendererExitDoesNotCloseDocumentPip) {
++  content::ScopedAllowRendererCrashes allow_renderer_crashes;
++  // Cap the renderer process count to ensure cross-site `a.localhost`
++  // subframes share the `a.localhost` process across BrowsingInstances.
++  content::RenderProcessHost::SetMaxRendererProcessCount(1);
++  base::ScopedClosureRunner reset_max_renderer_process_count(base::BindOnce(
++      &content::RenderProcessHost::SetMaxRendererProcessCount, 0u));
++
++  // Enter Video Picture-in-Picture in Tab 0 (`a.localhost`).
++  ASSERT_TRUE(ui_test_utils::NavigateToURL(
++      browser(),
++      embedded_test_server()->GetURL(
++          "a.localhost", "/media/picture-in-picture/window-size.html")));
++  content::WebContents* video_tab =
++      browser()->GetTabStripModel()->GetActiveWebContents();
++  SetUpWindowController(video_tab);
++  ASSERT_EQ(true, EvalJs(video_tab, "enterPictureInPicture();"));
++  content::RenderProcessHost* process_a =
++      video_tab->GetPrimaryMainFrame()->GetProcess();
++
++  // Open Tab 1 (`127.0.0.1`) and attach an `a.localhost` subframe sharing
++  // `process_a`.
++  ASSERT_TRUE(ui_test_utils::NavigateToURLWithDisposition(
++      browser(), embedded_test_server()->GetURL("127.0.0.1", "/title1.html"),
++      WindowOpenDisposition::NEW_FOREGROUND_TAB,
++      ui_test_utils::BROWSER_TEST_WAIT_FOR_LOAD_STOP));
++  content::WebContents* doc_opener_tab =
++      browser()->GetTabStripModel()->GetActiveWebContents();
++
++  {
++    content::TestNavigationObserver subframe_nav_observer(doc_opener_tab);
++    ASSERT_TRUE(ExecJs(
++        doc_opener_tab,
++        content::JsReplace(
++            "const shared_process_subframe = "
++            "document.createElement('iframe'); "
++            "shared_process_subframe.src = $1; "
++            "document.body.appendChild(shared_process_subframe);",
++            embedded_test_server()->GetURL("a.localhost", "/title1.html"))));
++    subframe_nav_observer.Wait();
++  }
++  ASSERT_EQ(
++      process_a,
++      ChildFrameAt(doc_opener_tab->GetPrimaryMainFrame(), 0)->GetProcess());
++
++  // Hide the Video PiP window and terminate `process_a`.
++  GetOverlayWindow()->Hide();
++  {
++    content::RenderProcessHostWatcher crash_observer(
++        process_a, content::RenderProcessHostWatcher::WATCH_FOR_PROCESS_EXIT);
++    process_a->Shutdown(content::RESULT_CODE_KILLED);
++    crash_observer.Wait();
++  }
++  EXPECT_FALSE(video_tab->HasPictureInPictureVideo());
++
++  // Open a Document PiP window from Tab 1 and start an iframe navigation that
++  // redirects to `a.localhost/pending-subframe`, keeping a SiteInstance
++  // reference to `process_a` on the NavigationRequest.
++  ASSERT_EQ(true, EvalJs(doc_opener_tab,
++                         "documentPictureInPicture.requestWindow()"
++                         ".then(() => true)"));
++  content::WebContents* doc_pip_contents =
++      PictureInPictureWindowManager::GetInstance()->GetChildWebContents();
++  ASSERT_TRUE(WaitForLoadStop(doc_pip_contents));
++
++  const GURL pending_subframe_url =
++      embedded_test_server()->GetURL("a.localhost", "/pending-subframe");
++  ASSERT_TRUE(ExecJs(
++      doc_pip_contents,
++      content::JsReplace(
++          "const pip_subframe = document.createElement('iframe'); "
++          "pip_subframe.src = $1; document.body.appendChild(pip_subframe);",
++          embedded_test_server()->GetURL(
++              "127.0.0.1",
++              "/server-redirect?" + pending_subframe_url.spec()))));
++  pending_subframe_response()->WaitForRequest();
++
++  // Detach the opener subframe so the NavigationRequest holds the last
++  // reference to the `a.localhost` SiteInstance in Tab 1, relaunch `process_a`
++  // while `video_tab` remains non-live, and reply 204 No Content to abort the
++  // navigation in-place.
++  ASSERT_TRUE(
++      ExecJs(doc_opener_tab, "document.querySelector('iframe').remove();"));
++
++  ASSERT_TRUE(process_a->Init());
++
++  content::RenderProcessHostWatcher fast_shutdown_observer(
++      process_a, content::RenderProcessHostWatcher::WATCH_FOR_PROCESS_EXIT);
++  pending_subframe_response()->Send(net::HTTP_NO_CONTENT);
++  pending_subframe_response()->Done();
++  fast_shutdown_observer.Wait();
++
++  ASSERT_EQ(
++      doc_pip_contents,
++      PictureInPictureWindowManager::GetInstance()->GetChildWebContents());
++}
+diff --git a/content/browser/picture_in_picture/picture_in_picture_service_impl_unittest.cc b/content/browser/picture_in_picture/picture_in_picture_service_impl_unittest.cc
+index 1a008f2a1d678e648c73177ef020148a8ddeef7b..74af65a28b49023449b210994c05b76b99094f4c 100644
+--- a/content/browser/picture_in_picture/picture_in_picture_service_impl_unittest.cc
++++ b/content/browser/picture_in_picture/picture_in_picture_service_impl_unittest.cc
+@@ -69,6 +69,7 @@ class PictureInPictureDelegate : public WebContentsDelegate {
+               EnterPictureInPicture,
+               (WebContents*),
+               (override));
++  MOCK_METHOD(void, ExitPictureInPicture, (), (override));
+   MOCK_METHOD(bool, IsPictureInPictureEnabled, (), (const, override));
+   MOCK_METHOD(bool, IsImmersivePlaybackEnabled, (), (const, override));
+   MOCK_METHOD(void,
+@@ -355,7 +356,7 @@ class PictureInPictureServiceImplTest : public RenderViewHostImplTestHarness {
+ 
+  private:
+   PictureInPictureTestBrowserClient browser_client_;
+-  PictureInPictureDelegate delegate_;
++  testing::NiceMock<PictureInPictureDelegate> delegate_;
+   // Will be deleted when the frame is destroyed.
+   raw_ptr<PictureInPictureServiceImpl> service_impl_;
+   // Required to pass a valid PendingRemote to StartSession() in the tests.
+@@ -1014,4 +1015,145 @@ TEST_F(PictureInPictureServiceImplTest, Bind_BlockedByPermissionsPolicy) {
+       1);
+ }
+ 
++// Regression test for crbug.com/590106548: Closing a Video Picture-in-Picture
++// controller while `window_->IsVisible()` is false must still end the session
++// and clear `HasPictureInPictureVideo()`, including when `ExitPictureInPicture`
++// triggers a re-entrant `Close()` call.
++TEST_F(PictureInPictureServiceImplTest,
++       CloseWhenWindowHiddenClearsPictureInPictureState) {
++  auto* controller = GetController();
++
++  DummyPictureInPictureSessionObserver observer;
++  mojo::Receiver<blink::mojom::PictureInPictureSessionObserver>
++      observer_receiver(&observer);
++  mojo::PendingRemote<blink::mojom::PictureInPictureSessionObserver>
++      observer_remote;
++  observer_receiver.Bind(observer_remote.InitWithNewPipeAndPassReceiver());
++
++  EXPECT_CALL(delegate(), IsPictureInPictureEnabled())
++      .WillRepeatedly(testing::Return(true));
++  EXPECT_CALL(delegate(), EnterPictureInPicture(contents()))
++      .WillRepeatedly(testing::Return(PictureInPictureResult::kSuccess));
++
++  mojo::Remote<blink::mojom::PictureInPictureSession> session_remote;
++  gfx::Size window_size_out;
++  service().StartSession(player_id(), BindMediaPlayerReceiverAndPassRemote(),
++                         surface_id(), window_size(), show_play_pause_button(),
++                         std::move(observer_remote), source_bounds(),
++                         /*request_immersive=*/false, spatial_format(),
++                         BindSession(session_remote, window_size_out));
++
++  ASSERT_TRUE(session_remote);
++  ASSERT_NE(nullptr, controller->active_session_for_testing());
++  ASSERT_TRUE(contents()->HasPictureInPictureVideo());
++  ASSERT_NE(nullptr, controller->GetWindowForTesting());
++  ASSERT_FALSE(controller->GetWindowForTesting()->IsVisible());
++
++  EXPECT_CALL(delegate(), ExitPictureInPicture()).WillOnce([controller]() {
++    controller->Close(/*should_pause_video=*/false);
++  });
++  controller->Close(/*should_pause_video=*/false);
++
++  EXPECT_FALSE(contents()->HasPictureInPictureVideo());
++  EXPECT_EQ(nullptr, controller->active_session_for_testing());
++}
++
++// Regression test for crbug.com/590106548: Destroying
++// `PictureInPictureServiceImpl` (e.g. on subframe detach) must clear
++// `HasPictureInPictureVideo()` even when `WebContentsDelegate` does not close
++// the window.
++TEST_F(PictureInPictureServiceImplTest,
++       ServiceDeletedClearsPictureInPictureState) {
++  auto* controller = GetController();
++
++  TestRenderFrameHost* child_rfh = main_test_rfh()->AppendChild("subframe");
++  NavigationSimulator::CreateRendererInitiated(GURL("https://example.com"),
++                                               child_rfh)
++      ->Commit();
++
++  mojo::Remote<blink::mojom::PictureInPictureService> child_service_remote;
++  PictureInPictureServiceImpl* child_service =
++      PictureInPictureServiceImpl::CreateForTesting(
++          child_rfh, child_service_remote.BindNewPipeAndPassReceiver());
++
++  DummyPictureInPictureSessionObserver observer;
++  mojo::Receiver<blink::mojom::PictureInPictureSessionObserver>
++      observer_receiver(&observer);
++  mojo::PendingRemote<blink::mojom::PictureInPictureSessionObserver>
++      observer_remote;
++  observer_receiver.Bind(observer_remote.InitWithNewPipeAndPassReceiver());
++
++  EXPECT_CALL(delegate(), IsPictureInPictureEnabled())
++      .WillRepeatedly(testing::Return(true));
++  EXPECT_CALL(delegate(), EnterPictureInPicture(contents()))
++      .WillRepeatedly(testing::Return(PictureInPictureResult::kSuccess));
++
++  mojo::Remote<blink::mojom::PictureInPictureSession> session_remote;
++  gfx::Size window_size_out;
++  child_service->StartSession(
++      player_id(), BindMediaPlayerReceiverAndPassRemote(), surface_id(),
++      window_size(), show_play_pause_button(), std::move(observer_remote),
++      source_bounds(), /*request_immersive=*/false, spatial_format(),
++      BindSession(session_remote, window_size_out));
++
++  ASSERT_TRUE(session_remote);
++  ASSERT_TRUE(contents()->HasPictureInPictureVideo());
++
++  child_rfh->Detach();
++
++  EXPECT_FALSE(contents()->HasPictureInPictureVideo());
++  EXPECT_EQ(nullptr, controller->active_session_for_testing());
++}
++
++TEST_F(PictureInPictureServiceImplTest,
++       CloseDuringWebContentsDestructionDoesNotCrash) {
++  PictureInPictureDelegate local_delegate;
++  std::unique_ptr<TestWebContents> pip_contents(
++      TestWebContents::Create(browser_context(), nullptr));
++  TestRenderFrameHost* rfh = pip_contents->GetPrimaryMainFrame();
++  rfh->InitializeRenderFrameIfNeeded();
++  pip_contents->SetDelegate(&local_delegate);
++
++  TestRenderFrameHost* child_rfh = rfh->AppendChild("subframe");
++  NavigationSimulator::CreateRendererInitiated(GURL("https://example.com"),
++                                               child_rfh)
++      ->Commit();
++
++  EXPECT_CALL(local_delegate, IsPictureInPictureEnabled())
++      .WillRepeatedly(testing::Return(true));
++  EXPECT_CALL(local_delegate, EnterPictureInPicture(pip_contents.get()))
++      .WillRepeatedly(testing::Return(PictureInPictureResult::kSuccess));
++
++  mojo::Remote<blink::mojom::PictureInPictureService> local_service_remote;
++  PictureInPictureServiceImpl* local_service =
++      PictureInPictureServiceImpl::CreateForTesting(
++          child_rfh, local_service_remote.BindNewPipeAndPassReceiver());
++
++  DummyPictureInPictureSessionObserver observer;
++  mojo::Receiver<blink::mojom::PictureInPictureSessionObserver>
++      observer_receiver(&observer);
++  mojo::PendingRemote<blink::mojom::PictureInPictureSessionObserver>
++      observer_remote;
++  observer_receiver.Bind(observer_remote.InitWithNewPipeAndPassReceiver());
++
++  mojo::Remote<blink::mojom::PictureInPictureSession> session_remote;
++  gfx::Size window_size_out;
++  local_service->StartSession(
++      player_id(), BindMediaPlayerReceiverAndPassRemote(), surface_id(),
++      window_size(), show_play_pause_button(), std::move(observer_remote),
++      source_bounds(), /*request_immersive=*/false, spatial_format(),
++      BindSession(session_remote, window_size_out));
++
++  ASSERT_TRUE(session_remote);
++  auto* controller =
++      VideoPictureInPictureWindowControllerImpl::GetOrCreateForWebContents(
++          pip_contents.get());
++  ASSERT_NE(nullptr, controller);
++
++  EXPECT_CALL(local_delegate, ExitPictureInPicture()).WillOnce([controller]() {
++    controller->Close(/*should_pause_video=*/false);
++  });
++  pip_contents.reset();
++}
++
+ }  // namespace content
+diff --git a/content/browser/picture_in_picture/video_picture_in_picture_window_controller_impl.cc b/content/browser/picture_in_picture/video_picture_in_picture_window_controller_impl.cc
+index e7b7e052c9218b85fd7db1da7f62e72111cc63f0..9c33e1e7a0050b2d54d1a58fa9d40ffcca9b31ef 100644
+--- a/content/browser/picture_in_picture/video_picture_in_picture_window_controller_impl.cc
++++ b/content/browser/picture_in_picture/video_picture_in_picture_window_controller_impl.cc
+@@ -107,8 +107,25 @@ void VideoPictureInPictureWindowControllerImpl::FocusInitiator() {
+ }
+ 
+ void VideoPictureInPictureWindowControllerImpl::Close(bool should_pause_video) {
+-  if (!window_ || !window_->IsVisible())
++  // Nothing to close if the overlay window was never created or has already
++  // been destroyed.
++  if (!window_) {
++    return;
++  }
++
++  // `WebContentsDestroyed()` closes `window_` directly, so ignore `Close()`
++  // once `WebContents` destruction has started.
++  if (!web_contents() || web_contents()->IsBeingDestroyed()) {
++    return;
++  }
++
++  // Return early if `WebContents` already exited PiP (including re-entrant
++  // `Close()` calls from `ExitPictureInPicture()`). Do not check `IsVisible()`
++  // alone, as `window_` can be hidden while `WebContents` is still in PiP.
++  if (!window_->IsVisible() &&
++      !GetWebContentsImpl()->HasPictureInPictureVideo()) {
+     return;
++  }
+ 
+   window_->Hide();
+   // The call to `Hide()` may cause `window_` to be cleared.
+@@ -398,6 +415,14 @@ void VideoPictureInPictureWindowControllerImpl::OnServiceDeleted(
+   active_session_ = nullptr;
+   pip_session_media_position_ = std::nullopt;
+   is_immersive_ = false;
++
++  // `Shutdown()` asks the `WebContentsDelegate` to exit PiP, which normally
++  // closes the window and clears `HasPictureInPictureVideo`. Clear it here too
++  // in case there is no delegate or it does not close the window. Skip this if
++  // `WebContents` is already being destroyed.
++  if (web_contents() && !web_contents()->IsBeingDestroyed()) {
++    GetWebContentsImpl()->SetHasPictureInPictureVideo(false);
++  }
+ }
+ 
+ void VideoPictureInPictureWindowControllerImpl::SetShowPlayPauseButton(

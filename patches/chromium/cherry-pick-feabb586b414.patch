@@ -1,0 +1,431 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Guido Urdaneta <guidou@chromium.org>
+Date: Fri, 4 Dec 2026 06:40:38 -0800
+Subject: Avoid UAF on RenderFrameHost in GetMediaDeviceIDSalt
+
+ChromeBrowsingDataModelDelegate::BrowsingDataAccessed() can trigger
+synchronous notifications that destroy the RenderFrameHost (and
+potentially start shutting down or destroy the BrowserContext).
+Previously, ChromeContentBrowserClient::GetMediaDeviceIDSalt() accessed
+rfh->GetStorageKey() and browser_context after BrowsingDataAccessed().
+
+Copy rfh->GetStorageKey() and browser_context->UniqueId() and capture a
+WeakPtr to BrowserContext before calling BrowsingDataAccessed(), then
+check !allowed || !browser_context || browser_context->ShutdownStarted()
+before looking up MediaDeviceSaltService. Also copy
+frame_host->GetStorageKey() by value in GetMediaDeviceSaltAndOrigin() so
+the storage_key reference cannot dangle during GetMediaDeviceIDSalt().
+
+Fixed: 592700902
+Change-Id: I0cabe9bc4c089775c1ca24c116a9aa09741fe340
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8895551
+Reviewed-by: Palak Agarwal <agpalak@chromium.org>
+Commit-Queue: Guido Urdaneta <guidou@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#1762729}
+
+Electron adaptation notes (45-x-y):
+chrome/browser/chrome_content_browser_client.cc and
+chrome/browser/BUILD.gn (not compiled by Electron) conflicted on context
+drift only and were resolved with the upstream text; the
+content/browser/media/media_devices_util.cc hunk that Electron ships
+applied cleanly. Electron's own
+ElectronBrowserClient::GetMediaDeviceIDSalt() does not call
+BrowsingDataAccessed() or touch the frame after any re-entrant
+notification, so no Electron-side port is needed.
+
+diff --git a/chrome/browser/BUILD.gn b/chrome/browser/BUILD.gn
+index 5aa5b0447d68508bd5224b84ec040617c9a136ac..4535156613531d68b915b3adcf3d8f54d98b12fd 100644
+--- a/chrome/browser/BUILD.gn
++++ b/chrome/browser/BUILD.gn
+@@ -4132,6 +4132,8 @@ source_set("core_unit_tests") {
+     ":process_singleton",
+     ":renderer_preferences_util",
+     ":resources_util",
++    "//base/test:test_support",
++    "//chrome/browser/content_settings",
+     "//chrome/browser/content_settings:content_settings_factory",
+     "//chrome/browser/devtools",
+     "//chrome/browser/lifetime",
+@@ -4150,6 +4152,7 @@ source_set("core_unit_tests") {
+     "//chrome/test/base:testing_browser_process",
+     "//components/enterprise/connectors/core",
+     "//components/enterprise/net/core:test_support",
++    "//components/media_device_salt",
+     "//components/performance_manager",
+     "//components/performance_manager/test_support",
+     "//components/policy/core/browser",
+diff --git a/chrome/browser/chrome_content_browser_client.cc b/chrome/browser/chrome_content_browser_client.cc
+index 212d29972ca3b03034a2cb0d2953556d8b347fdb..4e6aca4095c5e26a0d4d8cc28dac6866924876da 100644
+--- a/chrome/browser/chrome_content_browser_client.cc
++++ b/chrome/browser/chrome_content_browser_client.cc
+@@ -439,6 +439,7 @@
+ #include "third_party/blink/public/common/mime_util/mime_util.h"
+ #include "third_party/blink/public/common/navigation/navigation_policy.h"
+ #include "third_party/blink/public/common/permissions/permission_utils.h"
++#include "third_party/blink/public/common/storage_key/storage_key.h"
+ #include "third_party/blink/public/common/switches.h"
+ #include "third_party/blink/public/mojom/navigation/navigation_params.mojom-forward.h"
+ #include "third_party/blink/public/mojom/navigation/navigation_params.mojom.h"
+@@ -7998,30 +7999,53 @@ void ChromeContentBrowserClient::GetMediaDeviceIDSalt(
+     const net::SiteForCookies& site_for_cookies,
+     const blink::StorageKey& storage_key,
+     base::OnceCallback<void(bool, const std::string&)> callback) {
++  base::WeakPtr<content::BrowserContext> browser_context =
++      rfh->GetBrowserContext()->GetWeakPtr();
++  const std::string ephemeral_salt = browser_context->UniqueId();
++  if (browser_context->ShutdownStarted()) {
++    // Use a per-document ephemeral salt while shutting down.
++    std::move(callback).Run(/*are_persistent_device_ids_allowed=*/false,
++                            ephemeral_salt);
++    return;
++  }
++
+   GURL url = rfh->GetLastCommittedURL();
+   url::Origin top_frame_origin = rfh->GetMainFrame()->GetLastCommittedOrigin();
+-  content::BrowserContext* browser_context = rfh->GetBrowserContext();
++  const blink::StorageKey rfh_storage_key = rfh->GetStorageKey();
+ 
+   // Persistent MediaDevice IDs are allowed iff cookies are allowed.
+   scoped_refptr<content_settings::CookieSettings> cookie_settings =
+       CookieSettingsFactory::GetForProfile(
+-          Profile::FromBrowserContext(browser_context));
+-  bool allowed = cookie_settings->IsFullCookieAccessAllowed(
+-      url, site_for_cookies, top_frame_origin, net::CookieSettingOverrides(),
+-      storage_key.ToCookiePartitionKey());
++          Profile::FromBrowserContext(browser_context.get()));
++  bool allowed = cookie_settings && cookie_settings->IsFullCookieAccessAllowed(
++                                        url, site_for_cookies, top_frame_origin,
++                                        net::CookieSettingOverrides(),
++                                        storage_key.ToCookiePartitionKey());
+   ChromeBrowsingDataModelDelegate::BrowsingDataAccessed(
+       rfh, storage_key,
+       ChromeBrowsingDataModelDelegate::StorageType::kMediaDeviceSalt, !allowed);
++  // `rfh` (and `storage_key` if it references `rfh`) as well as
++  // `browser_context` may have been destroyed (or started shutting down)
++  // during `BrowsingDataAccessed()`.
++  if (!allowed || !browser_context || browser_context->ShutdownStarted()) {
++    // Use a per-document ephemeral salt.
++    std::move(callback).Run(/*are_persistent_device_ids_allowed=*/false,
++                            ephemeral_salt);
++    return;
++  }
++
+   media_device_salt::MediaDeviceSaltService* salt_service =
+-      MediaDeviceSaltServiceFactory::GetInstance()->GetForBrowserContext(
+-          browser_context);
+-  if (!allowed || !salt_service) {
+-    // Use ephemeral salt.
+-    std::move(callback).Run(allowed, browser_context->UniqueId());
++      MediaDeviceSaltServiceFactory::GetForBrowserContext(
++          browser_context.get());
++  if (!salt_service) {
++    // Use a session-scoped ephemeral salt when there is no salt service
++    // (e.g. off-the-record profiles).
++    std::move(callback).Run(/*are_persistent_device_ids_allowed=*/true,
++                            ephemeral_salt);
+     return;
+   }
+ 
+-  salt_service->GetSalt(rfh->GetStorageKey(),
++  salt_service->GetSalt(rfh_storage_key,
+                         base::BindOnce(std::move(callback), allowed));
+ }
+ 
+diff --git a/chrome/browser/chrome_content_browser_client_unittest.cc b/chrome/browser/chrome_content_browser_client_unittest.cc
+index 7a471a3216f99f591a0fa8aa946b19e342d34118..611e729eeb1bf1d067a21c71fe19dc93d3457aae 100644
+--- a/chrome/browser/chrome_content_browser_client_unittest.cc
++++ b/chrome/browser/chrome_content_browser_client_unittest.cc
+@@ -10,6 +10,7 @@
+ #include <map>
+ #include <memory>
+ #include <string_view>
++#include <utility>
+ #include <vector>
+ 
+ #include "ash/webui/camera_app_ui/url_constants.h"
+@@ -61,6 +62,7 @@
+ #include "components/autofill/core/common/autofill_features.h"
+ #include "components/browsing_data/content/browsing_data_helper.h"
+ #include "components/captive_portal/core/buildflags.h"
++#include "components/content_settings/browser/page_specific_content_settings.h"
+ #include "components/content_settings/core/browser/cookie_settings.h"
+ #include "components/content_settings/core/browser/host_content_settings_map.h"
+ #include "components/content_settings/core/common/pref_names.h"
+@@ -75,6 +77,7 @@
+ #include "components/file_access/test/mock_scoped_file_access_delegate.h"
+ #include "components/grit/components_resources.h"
+ #include "components/guest_view/buildflags/buildflags.h"
++#include "components/media_device_salt/media_device_salt_service.h"
+ #include "components/network_session_configurator/common/network_switches.h"
+ #include "components/policy/core/common/policy_pref_names.h"
+ #include "components/prefs/testing_pref_service.h"
+@@ -96,6 +99,7 @@
+ #include "content/public/browser/security_principal.h"
+ #include "content/public/browser/site_instance.h"
+ #include "content/public/browser/site_isolation_policy.h"
++#include "content/public/browser/global_routing_id.h"
+ #include "content/public/browser/storage_partition.h"
+ #include "content/public/browser/web_contents.h"
+ #include "content/public/browser/web_contents_delegate.h"
+@@ -119,6 +123,7 @@
+ #include "net/base/url_util.h"
+ #include "net/log/net_log.h"
+ #include "net/log/net_log_event_type.h"
++#include "content/public/test/test_renderer_host.h"
+ #include "net/log/net_log_source_type.h"
+ #include "net/log/net_log_with_source.h"
+ #include "net/log/test_net_log.h"
+@@ -214,7 +219,6 @@
+ #include "chrome/common/extensions/extension_constants.h"
+ #include "chrome/test/base/chrome_render_view_host_test_harness.h"
+ #include "content/public/browser/storage_partition_config.h"
+-#include "content/public/test/test_renderer_host.h"
+ #include "extensions/browser/mime_handler/mime_handler_stream_delegate.h"
+ #include "extensions/browser/mime_handler/mime_handler_stream_manager.h"
+ #include "extensions/browser/mime_handler/mime_handler_test_helpers.h"
+@@ -227,7 +231,6 @@
+ 
+ #if BUILDFLAG(ENABLE_EXTENSIONS_CORE)
+ #include "chrome/test/base/chrome_render_view_host_test_harness.h"
+-#include "content/public/test/test_renderer_host.h"
+ #include "extensions/browser/extension_config_map.h"
+ #include "extensions/browser/extension_config_map_factory.h"
+ #include "extensions/browser/extension_registry.h"
+@@ -239,7 +242,6 @@
+ 
+ #if BUILDFLAG(ENABLE_PDF)
+ #include "content/public/test/mock_navigation_handle.h"
+-#include "content/public/test/test_renderer_host.h"
+ #include "pdf/pdf_features.h"
+ #endif  // BUILDFLAG(ENABLE_PDF)
+ 
+@@ -1771,6 +1773,8 @@ namespace override_geo_api_keys {
+ 
+ // This file must be included after the internal files defining official keys.
+ #include "google_apis/default_api_keys-inc.cc"
++#include "chrome/browser/content_settings/page_specific_content_settings_delegate.h"
++#include "chrome/browser/media/webrtc/media_device_salt_service_factory.h"
+ 
+ }  // namespace override_geo_api_keys
+ 
+@@ -2239,6 +2243,192 @@ TEST_F(ChromeContentBrowserClientTest, ShouldUseSpareRenderProcessHost) {
+ #endif
+ }
+ 
++namespace {
++
++class DetachFrameOnSiteDataAccessedObserver
++    : public content_settings::PageSpecificContentSettings::SiteDataObserver {
++ public:
++  DetachFrameOnSiteDataAccessedObserver(
++      content::WebContents* web_contents,
++      content::RenderFrameHost* frame,
++      base::OnceClosure on_detached = base::OnceClosure())
++      : SiteDataObserver(web_contents),
++        frame_(frame),
++        on_detached_(std::move(on_detached)) {}
++
++  void OnSiteDataAccessed(
++      const content_settings::AccessDetails& access_details) override {
++    if (frame_) {
++      content::RenderFrameHost* frame = std::exchange(frame_, nullptr);
++      content::RenderFrameHostTester::For(frame)->Detach();
++      detached_ = true;
++      if (on_detached_) {
++        std::move(on_detached_).Run();
++      }
++    }
++  }
++
++  void OnStatefulBounceDetected() override {}
++
++  bool detached() const { return detached_; }
++
++ private:
++  raw_ptr<content::RenderFrameHost> frame_;
++  base::OnceClosure on_detached_;
++  bool detached_ = false;
++};
++
++}  // namespace
++
++// Regression test for crbug.com/592700902: GetMediaDeviceIDSalt() must not
++// dereference `rfh` (or a `storage_key` referencing `rfh`) after
++// BrowsingDataAccessed() notifications, which may synchronously destroy `rfh`.
++TEST_F(ChromeContentBrowserClientTest,
++       GetMediaDeviceIDSaltSurvivesRfhDestruction) {
++  content::TestWebContentsFactory web_contents_factory;
++  content::WebContents* web_contents =
++      web_contents_factory.CreateWebContents(profile());
++  content_settings::PageSpecificContentSettings::CreateForWebContents(
++      web_contents,
++      std::make_unique<PageSpecificContentSettingsDelegate>(web_contents));
++
++  const GURL url("https://example.com/");
++  content::NavigationSimulator::NavigateAndCommitFromBrowser(web_contents, url);
++  content::RenderFrameHost* subframe =
++      content::RenderFrameHostTester::For(web_contents->GetPrimaryMainFrame())
++          ->AppendChild("subframe");
++  subframe = content::NavigationSimulator::NavigateAndCommitFromDocument(
++      url, subframe);
++  ASSERT_TRUE(subframe);
++
++  const content::GlobalRenderFrameHostId subframe_id = subframe->GetGlobalId();
++  const blink::StorageKey subframe_storage_key = subframe->GetStorageKey();
++  DetachFrameOnSiteDataAccessedObserver observer(web_contents, subframe);
++  ChromeContentBrowserClient client;
++  base::test::TestFuture<bool, const std::string&> future;
++  client.GetMediaDeviceIDSalt(subframe, net::SiteForCookies::FromUrl(url),
++                              subframe->GetStorageKey(), future.GetCallback());
++  EXPECT_TRUE(observer.detached());
++  EXPECT_EQ(nullptr, content::RenderFrameHost::FromID(subframe_id));
++  EXPECT_TRUE(future.Get<0>());
++  EXPECT_FALSE(future.Get<1>().empty());
++  EXPECT_NE(profile()->UniqueId(), future.Get<1>());
++
++  // Verify the persistent salt matches what MediaDeviceSaltService returns for
++  // the subframe's storage key.
++  auto* salt_service =
++      MediaDeviceSaltServiceFactory::GetForBrowserContext(profile());
++  ASSERT_TRUE(salt_service);
++  base::test::TestFuture<const std::string&> expected_salt_future;
++  salt_service->GetSalt(subframe_storage_key,
++                        expected_salt_future.GetCallback());
++  EXPECT_EQ(expected_salt_future.Get(), future.Get<1>());
++}
++
++TEST_F(ChromeContentBrowserClientTest,
++       GetMediaDeviceIDSaltSurvivesRfhDestructionWhenCookiesBlocked) {
++  const GURL url("https://example.com/");
++  CookieSettingsFactory::GetForProfile(profile())->SetCookieSetting(
++      url, CONTENT_SETTING_BLOCK);
++
++  content::TestWebContentsFactory web_contents_factory;
++  content::WebContents* web_contents =
++      web_contents_factory.CreateWebContents(profile());
++  content_settings::PageSpecificContentSettings::CreateForWebContents(
++      web_contents,
++      std::make_unique<PageSpecificContentSettingsDelegate>(web_contents));
++
++  content::NavigationSimulator::NavigateAndCommitFromBrowser(web_contents, url);
++  content::RenderFrameHost* subframe =
++      content::RenderFrameHostTester::For(web_contents->GetPrimaryMainFrame())
++          ->AppendChild("subframe");
++  subframe = content::NavigationSimulator::NavigateAndCommitFromDocument(
++      url, subframe);
++  ASSERT_TRUE(subframe);
++
++  const content::GlobalRenderFrameHostId subframe_id = subframe->GetGlobalId();
++  DetachFrameOnSiteDataAccessedObserver observer(web_contents, subframe);
++  ChromeContentBrowserClient client;
++  base::test::TestFuture<bool, const std::string&> future;
++  client.GetMediaDeviceIDSalt(subframe, net::SiteForCookies::FromUrl(url),
++                              subframe->GetStorageKey(), future.GetCallback());
++  EXPECT_TRUE(observer.detached());
++  EXPECT_EQ(nullptr, content::RenderFrameHost::FromID(subframe_id));
++  EXPECT_FALSE(future.Get<0>());
++  EXPECT_EQ(profile()->UniqueId(), future.Get<1>());
++}
++
++TEST_F(ChromeContentBrowserClientTest,
++       GetMediaDeviceIDSaltSurvivesRfhDestructionInOtrProfile) {
++  Profile* otr_profile =
++      profile()->GetPrimaryOTRProfile(/*create_if_needed=*/true);
++  ASSERT_TRUE(otr_profile);
++  ASSERT_EQ(nullptr,
++            MediaDeviceSaltServiceFactory::GetForBrowserContext(otr_profile));
++
++  content::TestWebContentsFactory web_contents_factory;
++  content::WebContents* web_contents =
++      web_contents_factory.CreateWebContents(otr_profile);
++  content_settings::PageSpecificContentSettings::CreateForWebContents(
++      web_contents,
++      std::make_unique<PageSpecificContentSettingsDelegate>(web_contents));
++
++  const GURL url("https://example.com/");
++  content::NavigationSimulator::NavigateAndCommitFromBrowser(web_contents, url);
++  content::RenderFrameHost* subframe =
++      content::RenderFrameHostTester::For(web_contents->GetPrimaryMainFrame())
++          ->AppendChild("subframe");
++  subframe = content::NavigationSimulator::NavigateAndCommitFromDocument(
++      url, subframe);
++  ASSERT_TRUE(subframe);
++
++  const content::GlobalRenderFrameHostId subframe_id = subframe->GetGlobalId();
++  DetachFrameOnSiteDataAccessedObserver observer(web_contents, subframe);
++  ChromeContentBrowserClient client;
++  base::test::TestFuture<bool, const std::string&> future;
++  client.GetMediaDeviceIDSalt(subframe, net::SiteForCookies::FromUrl(url),
++                              subframe->GetStorageKey(), future.GetCallback());
++  EXPECT_TRUE(observer.detached());
++  EXPECT_EQ(nullptr, content::RenderFrameHost::FromID(subframe_id));
++  EXPECT_TRUE(future.Get<0>());
++  EXPECT_EQ(otr_profile->UniqueId(), future.Get<1>());
++}
++
++TEST_F(ChromeContentBrowserClientTest,
++       GetMediaDeviceIDSaltSurvivesRfhDestructionWhenShutdownStarts) {
++  TestingProfile local_profile;
++  content::TestWebContentsFactory web_contents_factory;
++  content::WebContents* web_contents =
++      web_contents_factory.CreateWebContents(&local_profile);
++  content_settings::PageSpecificContentSettings::CreateForWebContents(
++      web_contents,
++      std::make_unique<PageSpecificContentSettingsDelegate>(web_contents));
++
++  const GURL url("https://example.com/");
++  content::NavigationSimulator::NavigateAndCommitFromBrowser(web_contents, url);
++  content::RenderFrameHost* subframe =
++      content::RenderFrameHostTester::For(web_contents->GetPrimaryMainFrame())
++          ->AppendChild("subframe");
++  subframe = content::NavigationSimulator::NavigateAndCommitFromDocument(
++      url, subframe);
++  ASSERT_TRUE(subframe);
++
++  const content::GlobalRenderFrameHostId subframe_id = subframe->GetGlobalId();
++  DetachFrameOnSiteDataAccessedObserver observer(
++      web_contents, subframe,
++      base::BindOnce(&content::BrowserContext::NotifyWillBeDestroyed,
++                     base::Unretained(&local_profile)));
++  ChromeContentBrowserClient client;
++  base::test::TestFuture<bool, const std::string&> future;
++  client.GetMediaDeviceIDSalt(subframe, net::SiteForCookies::FromUrl(url),
++                              subframe->GetStorageKey(), future.GetCallback());
++  EXPECT_TRUE(observer.detached());
++  EXPECT_EQ(nullptr, content::RenderFrameHost::FromID(subframe_id));
++  EXPECT_TRUE(local_profile.ShutdownStarted());
++  EXPECT_FALSE(future.Get<0>());
++  EXPECT_EQ(local_profile.UniqueId(), future.Get<1>());
++}
++
+ class WillComputeSiteForNavigationTest : public ChromeContentBrowserClientTest {
+  public:
+   // Returns true if the origin is among the origins that are isolated; false
+diff --git a/content/browser/media/media_devices_util.cc b/content/browser/media/media_devices_util.cc
+index f087f323bc1c65907697a34e002eb44a35380054..8576650f9ac49d4bb487eaa0dd4f8b7d02a0efe9 100644
+--- a/content/browser/media/media_devices_util.cc
++++ b/content/browser/media/media_devices_util.cc
+@@ -31,6 +31,7 @@
+ #include "media/base/media_switches.h"
+ #include "media/capture/video/video_capture_device_descriptor.h"
+ #include "net/cookies/site_for_cookies.h"
++#include "third_party/blink/public/common/storage_key/storage_key.h"
+ #include "url/origin.h"
+ 
+ namespace content {
+@@ -152,9 +153,14 @@ void GetMediaDeviceSaltAndOrigin(GlobalRenderFrameHostId render_frame_host_id,
+   WebContents* web_contents = WebContents::FromRenderFrameHost(frame_host);
+   bool is_background = web_contents && web_contents->IsNeverComposited();
+   std::string frame_salt = frame_host->GetMediaDeviceIDSaltBase();
++  // Copy the storage key instead of passing `frame_host->GetStorageKey()`
++  // directly: the embedder's `GetMediaDeviceIDSalt()` may synchronously
++  // dispatch UI/observer notifications (e.g., for site data access) that
++  // destroy `frame_host`, invalidating a reference into `frame_host`.
++  blink::StorageKey storage_key = frame_host->GetStorageKey();
+ 
+   GetContentClient()->browser()->GetMediaDeviceIDSalt(
+-      frame_host, site_for_cookies, frame_host->GetStorageKey(),
++      frame_host, site_for_cookies, storage_key,
+       base::BindOnce(&GotSalt, std::move(frame_salt), std::move(origin),
+                      has_focus, is_background, std::move(source_id),
+                      std::move(callback)));

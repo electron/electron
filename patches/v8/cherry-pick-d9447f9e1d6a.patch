@@ -1,0 +1,122 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Darius Mercadier <dmercadier@chromium.org>
+Date: Fri, 27 Nov 2026 15:06:32 +0100
+Subject: [compiler] Harden remaining SL value-only lowerings for Type::None
+
+Follow up https://crrev.com/c/8832610 by routing the remaining
+SpeculativeNumberDivide/Modulus Int32/Uint32 lowerings and constant-0
+BigInt64 shift/as-N lowerings through ReplaceWithValueNode /
+ReplaceWithPureNode instead of DeferReplacement, so any future
+Type::None() feedback type on these effectful ops preserves Unreachable
++ DeadValue.
+
+TAG=agy
+CONV=e1390dcd-01e7-45fe-a6f7-ca0e6b2ea108
+
+Bug: 588793692
+Change-Id: If9fd747d11afb2db49e87d281fd30235629a9a7a
+Reviewed-on: https://chromium-review.googlesource.com/c/v8/v8/+/8870314
+Commit-Queue: Leszek Swirski <leszeks@chromium.org>
+Reviewed-by: Leszek Swirski <leszeks@chromium.org>
+Auto-Submit: Darius Mercadier <dmercadier@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#113084}
+
+diff --git a/src/compiler/simplified-lowering.cc b/src/compiler/simplified-lowering.cc
+index e3cb7a21cf8d07609bd151239d9ededcd5c8f044..1cb74e0626f1a16d798795fdcfb0ad112820529c 100644
+--- a/src/compiler/simplified-lowering.cc
++++ b/src/compiler/simplified-lowering.cc
+@@ -1958,7 +1958,7 @@ class RepresentationSelector {
+          NodeProperties::GetType(node).Is(Type::Unsigned32()))) {
+       // => unsigned Uint32Mod
+       VisitWord32TruncatingBinop<T>(node);
+-      if (lower<T>()) DeferReplacement(node, lowering->Uint32Mod(node));
++      if (lower<T>()) ReplaceWithValueNode(node, lowering->Uint32Mod(node));
+       return;
+     }
+     if (BothInputsAre(node, Type::Signed32OrMinusZeroOrNaN()) &&
+@@ -1966,7 +1966,7 @@ class RepresentationSelector {
+          NodeProperties::GetType(node).Is(Type::Signed32()))) {
+       // => signed Int32Mod
+       VisitWord32TruncatingBinop<T>(node);
+-      if (lower<T>()) DeferReplacement(node, lowering->Int32Mod(node));
++      if (lower<T>()) ReplaceWithValueNode(node, lowering->Int32Mod(node));
+       return;
+     }
+ 
+@@ -2037,7 +2037,7 @@ class RepresentationSelector {
+          NodeProperties::GetType(node).Is(Type::Unsigned32()))) {
+       VisitBinop<T>(node, UseInfo::TruncatingWord32(),
+                     MachineRepresentation::kWord32, Type::Number());
+-      if (lower<T>()) DeferReplacement(node, lowering->Uint32Mod(node));
++      if (lower<T>()) ReplaceWithValueNode(node, lowering->Uint32Mod(node));
+       return;
+     }
+     if (TypeOf(node->InputAt(0)).Is(Type::Signed32()) &&
+@@ -2046,7 +2046,7 @@ class RepresentationSelector {
+          NodeProperties::GetType(node).Is(Type::Signed32()))) {
+       VisitBinop<T>(node, UseInfo::TruncatingWord32(),
+                     MachineRepresentation::kWord32, Type::Number());
+-      if (lower<T>()) DeferReplacement(node, lowering->Int32Mod(node));
++      if (lower<T>()) ReplaceWithValueNode(node, lowering->Int32Mod(node));
+       return;
+     }
+ 
+@@ -2359,7 +2359,7 @@ class RepresentationSelector {
+                     UseInfo::Any(), MachineRepresentation::kWord64);
+       if (lower<T>()) {
+         if (shift_amount > 63) {
+-          DeferReplacement(node, jsgraph_->Int64Constant(0));
++          ReplaceWithPureNode(node, jsgraph_->Int64Constant(0));
+         } else if (shift_amount == 0) {
+           DeferReplacement(node, node->InputAt(0));
+         } else {
+@@ -2400,7 +2400,7 @@ class RepresentationSelector {
+                     UseInfo::Any(), MachineRepresentation::kWord64);
+       if (lower<T>()) {
+         if (shift_amount > 63) {
+-          DeferReplacement(node, jsgraph_->Int64Constant(0));
++          ReplaceWithPureNode(node, jsgraph_->Int64Constant(0));
+         } else if (shift_amount == 0) {
+           DeferReplacement(node, node->InputAt(0));
+         } else {
+@@ -3073,20 +3073,24 @@ class RepresentationSelector {
+             !truncation.check_safe_integer()) {
+           // => unsigned Uint32Div
+           VisitWord32TruncatingBinop<T>(node);
+-          if (lower<T>()) DeferReplacement(node, lowering->Uint32Div(node));
++          if (lower<T>()) ReplaceWithValueNode(node, lowering->Uint32Div(node));
+           return;
+         }
+         if (BothInputsAreSigned32(node)) {
+           if (NodeProperties::GetType(node).Is(Type::Signed32())) {
+             // => signed Int32Div
+             VisitWord32TruncatingBinop<T>(node);
+-            if (lower<T>()) DeferReplacement(node, lowering->Int32Div(node));
++            if (lower<T>()) {
++              ReplaceWithValueNode(node, lowering->Int32Div(node));
++            }
+             return;
+           }
+           if (truncation.IsUsedAsWord32() && !truncation.check_safe_integer()) {
+             // => signed Int32Div
+             VisitWord32TruncatingBinop<T>(node);
+-            if (lower<T>()) DeferReplacement(node, lowering->Int32Div(node));
++            if (lower<T>()) {
++              ReplaceWithValueNode(node, lowering->Int32Div(node));
++            }
+             return;
+           }
+         }
+@@ -3583,9 +3587,9 @@ class RepresentationSelector {
+             is_asuintn ? Type::UnsignedBigInt64() : Type::SignedBigInt64());
+         if (lower<T>()) {
+           if (p.bits() == 0) {
+-            DeferReplacement(node, InsertTypeOverrideForVerifier(
+-                                       Type::UnsignedBigInt63(),
+-                                       jsgraph_->Int64Constant(0)));
++            ReplaceWithValueNode(node, InsertTypeOverrideForVerifier(
++                                           Type::UnsignedBigInt63(),
++                                           jsgraph_->Int64Constant(0)));
+           } else if (p.bits() == 64) {
+             DeferReplacement(node, InsertTypeOverrideForVerifier(
+                                        is_asuintn ? Type::UnsignedBigInt64()

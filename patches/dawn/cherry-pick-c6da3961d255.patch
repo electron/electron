@@ -1,0 +1,1136 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Natalie Chouinard <chouinard@google.com>
+Date: Tue, 24 Nov 2026 11:23:24 -0800
+Subject: Polyfill dynamic bool vector reads on Qualcomm
+
+Qualcomm's shader compiler fails on some dynamically indexed reads of
+boolean vector elements, on both Vulkan and GL ES.
+
+Add a PolyfillBoolVectorDynamicLoads transform that replaces these reads
+with constant-index element reads and a select chain, and enable it on
+Android Qualcomm devices.
+
+Several other drivers that don't enable the polyfill return wrong values
+for the new end2end test, so suppress it there for now.
+
+Bug: 587337006, 588514168
+Change-Id: Iad9c2fee05d958a72875b13e7eee73c9aa0451cb
+Reviewed-on: https://dawn-review.googlesource.com/c/dawn/+/362835
+Reviewed-by: dan sinclair <dsinclair@chromium.org>
+Commit-Queue: Natalie Chouinard <chouinard@google.com>
+
+Electron adaptation notes (45-x-y):
+The GLSL writer on this branch has no Options::Workarounds struct yet
+(upstream added it with hoist_constant_array_initializers /
+polyfill_pack_unpack_4x8_norm, which are not on this branch), so a
+minimal Workarounds struct holding only polyfill_bool_vec_dynamic_load
+was added to src/tint/lang/glsl/writer/common/options.h together with
+the 'workarounds' member and its reflection entry; writer_fuzz.cc for
+GLSL and SPIR-V only gained the polyfill_bool_vec_dynamic_load field.
+PhysicalDeviceGL.cpp / ShaderModuleGL.cpp only add the
+PolyfillBoolVecDynamicLoad toggle lines (the neighbouring
+GLHoistConstantArrayInitializers / PolyfillPackUnpack4x8Norm context
+lines do not exist here). The access_test.cc files only carry the new
+bool-vector polyfill tests; the unrelated ConstantOOBIndex/NegativeIndex
+robustness tests from the upstream pre-image were not added.
+
+diff --git a/src/dawn/native/Toggles.cpp b/src/dawn/native/Toggles.cpp
+index 74e3da13e8a3383c03b71ce107436f2251acf9c5..ef0b8ee5175a29897ed083b6126391f7edf7e02f 100644
+--- a/src/dawn/native/Toggles.cpp
++++ b/src/dawn/native/Toggles.cpp
+@@ -956,6 +956,11 @@ static constexpr ToggleEnumAndInfoList kToggleNameAndInfoList = {{
+       "Backend will automatically map the buffer when it's not in use by GPU, to allow "
+       "front-end's MapAsync and Unmap calls to become cheap without acquiring any lock internally.",
+       "https://crbug.com/dawn/481158754", ToggleStage::Device}},
++    {Toggle::PolyfillBoolVecDynamicLoad,
++     {"polyfill_bool_vec_dynamic_load",
++      "Work around a driver bug on some Qualcomm GPUs where dynamic component loads on "
++      "boolean vectors fail.",
++      "https://crbug.com/587337006", ToggleStage::Device}},
+     {Toggle::PolyfillBoolVecDynamicStore,
+      {"polyfill_bool_vec_dynamic_store",
+       "Workaround a driver bug on some Intel GPUs where dynamic component stores on "
+diff --git a/src/dawn/native/Toggles.h b/src/dawn/native/Toggles.h
+index 21c417e5dd9543c6d42f360c7a38817d8af36175..a4fdbd8ce7999d691f98aac11eae0896da864e3d 100644
+--- a/src/dawn/native/Toggles.h
++++ b/src/dawn/native/Toggles.h
+@@ -231,6 +231,7 @@ enum class Toggle {
+     GLDefer,
+     DisableTransientAttachment,
+     AutoMapBackendBuffer,
++    PolyfillBoolVecDynamicLoad,
+     PolyfillBoolVecDynamicStore,
+     VulkanRelaxMaxInterStageShaderVariables,
+     Limit3DTexturePotFootprintTo4GB,
+diff --git a/src/dawn/native/opengl/PhysicalDeviceGL.cpp b/src/dawn/native/opengl/PhysicalDeviceGL.cpp
+index 5824fed213ede7a1cf6725f385325149af5b840c..7b4fc2e739402745aa2bfe68a4f9faaacd329e8a 100644
+--- a/src/dawn/native/opengl/PhysicalDeviceGL.cpp
++++ b/src/dawn/native/opengl/PhysicalDeviceGL.cpp
+@@ -529,6 +529,11 @@ void PhysicalDevice::SetupBackendDeviceToggles(dawn::platform::Platform* platfor
+     deviceToggles->Default(Toggle::Limit3DTexturePotFootprintTo4GB,
+                            mVendorId == gpu_info::kVendorID_ImgTec);
+ 
++    // crbug.com/587337006: Qualcomm's shader compiler fails on some dynamically indexed reads of
++    // boolean vectors.
++    // TODO(crbug.com/587337006): Gate this on driver version once a fixed driver is available.
++    deviceToggles->Default(Toggle::PolyfillBoolVecDynamicLoad, gpu_info::IsQualcommPCI(mVendorId));
++
+     // Enable the integer range analysis for shader robustness by default if the corresponding
+     // platform feature is enabled.
+     deviceToggles->Default(
+diff --git a/src/dawn/native/opengl/ShaderModuleGL.cpp b/src/dawn/native/opengl/ShaderModuleGL.cpp
+index 35608322009d8a6c2b9e588839af627cd45e2692..d58f84d8b0a89558fb94d3dca09337f719f55e6f 100644
+--- a/src/dawn/native/opengl/ShaderModuleGL.cpp
++++ b/src/dawn/native/opengl/ShaderModuleGL.cpp
+@@ -431,6 +431,9 @@ ResultOrError<GLuint> ShaderModule::CompileShader(
+     req.tintOptions.disable_workgroup_init =
+         GetDevice()->IsToggleEnabled(Toggle::DisableWorkgroupInit);
+ 
++    req.tintOptions.workarounds.polyfill_bool_vec_dynamic_load =
++        GetDevice()->IsToggleEnabled(Toggle::PolyfillBoolVecDynamicLoad);
++
+     // If the size or alignment of the vertex and fragment stage immediate variables differ (e.g.,
+     // the vertex shader immediates contain a vec4 and the fragment shader do not), the generated
+     // structs may have differing alignment or size, and GLSL will give an error at link time. Count
+diff --git a/src/dawn/native/vulkan/PhysicalDeviceVk.cpp b/src/dawn/native/vulkan/PhysicalDeviceVk.cpp
+index 4a92cc3fc2147f316b878860bedf207679a65941..9583cfa6fe6ca47dba1e3ae24c9db02bd417bc64 100644
+--- a/src/dawn/native/vulkan/PhysicalDeviceVk.cpp
++++ b/src/dawn/native/vulkan/PhysicalDeviceVk.cpp
+@@ -1083,6 +1083,11 @@ void PhysicalDevice::SetupBackendDeviceToggles(dawn::platform::Platform* platfor
+         deviceToggles->Default(Toggle::VulkanSampleCompareDepthCubeArrayWorkaround, true);
+         // crbug.com/469328925
+         deviceToggles->Default(Toggle::VulkanSampleCompare2DWorkaround, true);
++
++        // crbug.com/587337006: Qualcomm's shader compiler fails on some dynamically indexed reads
++        // of boolean vectors.
++        // TODO(crbug.com/587337006): Gate this on driver version once a fixed driver is available.
++        deviceToggles->Default(Toggle::PolyfillBoolVecDynamicLoad, true);
+     }
+ 
+     if (IsPixel10() || IsAndroidSamsung()) {
+diff --git a/src/dawn/native/vulkan/ShaderModuleVk.cpp b/src/dawn/native/vulkan/ShaderModuleVk.cpp
+index f8b862387a77769f7209bb1a8c65b68add051c24..6ecde92caf3a8fd80157649169125b4e0028cd03 100644
+--- a/src/dawn/native/vulkan/ShaderModuleVk.cpp
++++ b/src/dawn/native/vulkan/ShaderModuleVk.cpp
+@@ -364,6 +364,8 @@ ResultOrError<ShaderModule::ModuleAndSpirv> ShaderModule::GetHandleAndSpirv(
+         GetDevice()->IsToggleEnabled(Toggle::VulkanReplaceWorkgroupAtomicStoreWithExchange);
+     req.tintOptions.workarounds.replace_unsigned_compare_zero =
+         GetDevice()->IsToggleEnabled(Toggle::VulkanReplaceUnsignedCompareZero);
++    req.tintOptions.workarounds.polyfill_bool_vec_dynamic_load =
++        GetDevice()->IsToggleEnabled(Toggle::PolyfillBoolVecDynamicLoad);
+     req.tintOptions.workarounds.polyfill_bool_vec_dynamic_store =
+         GetDevice()->IsToggleEnabled(Toggle::PolyfillBoolVecDynamicStore);
+ 
+diff --git a/src/dawn/tests/end2end/PolyfillBuiltinSimpleTests.cpp b/src/dawn/tests/end2end/PolyfillBuiltinSimpleTests.cpp
+index d83e09e5af76ce48f4468d4bd3370cc06b0a4f77..9c9e70750bc83442a2792f29ce9b25fa7c6ff6e1 100644
+--- a/src/dawn/tests/end2end/PolyfillBuiltinSimpleTests.cpp
++++ b/src/dawn/tests/end2end/PolyfillBuiltinSimpleTests.cpp
+@@ -612,6 +612,58 @@ TEST_P(PolyfillBuiltinSimpleTests, TextureSampleCompareLevelDepthCubeArrayComput
+     EXPECT_BUFFER_FLOAT_RANGE_EQ(expected.data(), outputBuffer, 0, expected.size());
+ }
+ 
++// Regression test for crbug.com/587337006.
++TEST_P(PolyfillBuiltinSimpleTests, BoolVectorDynamicIndexLoad) {
++    // TODO(crbug.com/588514168): These drivers return wrong values for dynamically indexed reads of
++    // boolean vectors and don't enable the polyfill by default yet.
++    DAWN_SUPPRESS_TEST_IF((IsMetal() || IsWebGPUOn(wgpu::BackendType::Metal)) && IsIntel());
++    DAWN_SUPPRESS_TEST_IF(IsD3D12() && (IsIntel() || IsNvidia()));
++    DAWN_SUPPRESS_TEST_IF(IsVulkan() && ((IsWindows() && IsIntel()) || IsImgTec()));
++
++    std::string shader = R"(
++        @group(0) @binding(0) var<storage, read> input : array<u32, 3>;
++        @group(0) @binding(1) var<storage, read_write> output : array<u32, 4>;
++
++        @compute @workgroup_size(3) fn main(@builtin(local_invocation_index) lane : u32) {
++            let i = firstTrailingBit(-65537);
++            let v = vec3(input[0] == 0u);
++            let splatIndexed = !(vec3(all(v))[i]);
++
++            let runtimeIndexed = vec3<bool>(true, false, true)[input[lane]];
++
++            output[lane] = select(0u, 1u, runtimeIndexed);
++            if (lane == 0u) {
++                output[3] = select(0u, 1u, splatIndexed);
++            }
++        }
++    )";
++
++    wgpu::ComputePipeline pipeline = CreateComputePipeline(shader.c_str(), "main");
++
++    // input[lane] selects lane 2, 1, 0 of <true, false, true>. input[0] != 0 so v is all false.
++    std::vector<uint32_t> inputData = {2u, 1u, 0u};
++    wgpu::Buffer inputBuffer = CreateBuffer(inputData, wgpu::BufferUsage::Storage);
++    wgpu::Buffer outputBuffer = CreateBuffer(4);
++
++    wgpu::BindGroup bindGroup = utils::MakeBindGroup(device, pipeline.GetBindGroupLayout(0),
++                                                     {{0, inputBuffer}, {1, outputBuffer}});
++
++    wgpu::CommandBuffer commands;
++    {
++        wgpu::CommandEncoder encoder = device.CreateCommandEncoder();
++        wgpu::ComputePassEncoder pass = encoder.BeginComputePass();
++        pass.SetPipeline(pipeline);
++        pass.SetBindGroup(0, bindGroup);
++        pass.DispatchWorkgroups(1);
++        pass.End();
++        commands = encoder.Finish();
++    }
++    queue.Submit(1, &commands);
++
++    std::vector<uint32_t> expected = {1u, 0u, 1u, 1u};
++    EXPECT_BUFFER_U32_RANGE_EQ(expected.data(), outputBuffer, 0, 4);
++}
++
+ DAWN_INSTANTIATE_TEST(PolyfillBuiltinSimpleTests,
+                       D3D12Backend(),
+                       D3D11Backend(),
+@@ -622,12 +674,14 @@ DAWN_INSTANTIATE_TEST(PolyfillBuiltinSimpleTests,
+                       MetalBackend({"scalarize_max_min_clamp"}),
+                       MetalBackend({"polyfill_bool_vec_dynamic_store"}),
+                       VulkanBackend({"scalarize_max_min_clamp"}),
++                      VulkanBackend({"polyfill_bool_vec_dynamic_load"}),
+                       VulkanBackend({"polyfill_bool_vec_dynamic_store"}),
+                       VulkanBackend({"vulkan_polyfill_switch_with_if"}),
+                       VulkanBackend({"vulkan_sample_compare_depth_cube_array_workaround"}),
+                       VulkanBackend({"spirv_polyfill_float_negation", "spirv_polyfill_float_abs"}),
+                       D3D11Backend({"scalarize_max_min_clamp"}),
+-                      OpenGLESBackend());
++                      OpenGLESBackend(),
++                      OpenGLESBackend({"polyfill_bool_vec_dynamic_load"}));
+ 
+ }  // anonymous namespace
+ }  // namespace dawn
+diff --git a/src/tint/cmd/tint/main.cc b/src/tint/cmd/tint/main.cc
+index febe2447208d16ffd02d2a3ac19d8014091b28e3..5ab653df0d7ebf0a8fb2d6c8ac399a21c6e3231c 100644
+--- a/src/tint/cmd/tint/main.cc
++++ b/src/tint/cmd/tint/main.cc
+@@ -151,6 +151,7 @@ struct Options {
+ 
+     bool rename_all = false;
+     bool enable_robustness = true;
++    bool polyfill_bool_vec_dynamic_load = false;
+ 
+     bool dump_ir = false;
+     bool enable_ir_validation_asserts = true;
+@@ -348,6 +349,12 @@ If not provided, will be inferred from input filename extension:
+     auto& rename_all = options.Add<BoolOption>("rename-all", "Renames all symbols", Default{false});
+     TINT_DEFER(opts->rename_all = *rename_all.value);
+ 
++    auto& polyfill_bool_vec_dynamic_load = options.Add<BoolOption>(
++        "polyfill-bool-vec-dynamic-load",
++        "Polyfill dynamically indexed reads of boolean vectors (SPIR-V and GLSL only)",
++        Default{false});
++    TINT_DEFER(opts->polyfill_bool_vec_dynamic_load = *polyfill_bool_vec_dynamic_load.value);
++
+ #if TINT_BUILD_WGSL_WRITER
+     auto& minify = options.Add<BoolOption>("minify", "Minify the output WGSL", Default{false});
+     TINT_DEFER(opts->wgsl_writer_options.minify = *minify.value);
+@@ -998,6 +1005,7 @@ std::string Disassemble(const std::vector<uint32_t>& data) {
+     gen_options.disable_workgroup_init = options.disable_workgroup_init;
+     gen_options.extensions.use_storage_input_output_16 = options.use_storage_input_output_16;
+     gen_options.spirv_version = options.spirv_version;
++    gen_options.workarounds.polyfill_bool_vec_dynamic_load = options.polyfill_bool_vec_dynamic_load;
+ 
+     auto entry_point = inspector.GetEntryPoint(options.ep_name);
+ 
+@@ -1440,6 +1448,7 @@ tint::msl::writer::ArrayLengthOptions GenerateArrayLengthFromConstants(tint::cor
+     gen_options.entry_point_name = options.ep_name;
+     gen_options.disable_robustness = !options.enable_robustness;
+     gen_options.has_gl_ext_conservative_depth = options.glsl_has_conservative_depth;
++    gen_options.workarounds.polyfill_bool_vec_dynamic_load = options.polyfill_bool_vec_dynamic_load;
+ 
+     // Run SubstituteOverrides to replace override instructions with constants.
+     // This needs to run after SingleEntryPoint which removes unused overrides.
+diff --git a/src/tint/lang/core/ir/transform/BUILD.bazel b/src/tint/lang/core/ir/transform/BUILD.bazel
+index b0e5f0db1f9dd82102c14ec01097174282857136..c9551df6e7d39812b46e2fee040cf7ea210e89e2 100644
+--- a/src/tint/lang/core/ir/transform/BUILD.bazel
++++ b/src/tint/lang/core/ir/transform/BUILD.bazel
+@@ -60,6 +60,7 @@ cc_library(
+     "direct_variable_access.cc",
+     "lower_swizzle_view.cc",
+     "multiplanar_external_texture.cc",
++    "polyfill_bool_vector_dynamic_loads.cc",
+     "polyfill_bool_vector_dynamic_stores.cc",
+     "prepare_immediate_data.cc",
+     "preserve_padding.cc",
+@@ -101,6 +102,7 @@ cc_library(
+     "lower_swizzle_view.h",
+     "multiplanar_external_texture.h",
+     "multiplanar_options.h",
++    "polyfill_bool_vector_dynamic_loads.h",
+     "polyfill_bool_vector_dynamic_stores.h",
+     "prepare_immediate_data.h",
+     "preserve_padding.h",
+@@ -171,6 +173,7 @@ cc_library(
+     "helper_test.h",
+     "lower_swizzle_view_test.cc",
+     "multiplanar_external_texture_test.cc",
++    "polyfill_bool_vector_dynamic_loads_test.cc",
+     "polyfill_bool_vector_dynamic_stores_test.cc",
+     "prepare_immediate_data_test.cc",
+     "preserve_padding_test.cc",
+diff --git a/src/tint/lang/core/ir/transform/BUILD.cmake b/src/tint/lang/core/ir/transform/BUILD.cmake
+index e9de4c04960159e9db0d7528ee12bd4158bfe5aa..85faa09b04ebb144bf71e537b0e86202ca42040f 100644
+--- a/src/tint/lang/core/ir/transform/BUILD.cmake
++++ b/src/tint/lang/core/ir/transform/BUILD.cmake
+@@ -74,6 +74,8 @@ tint_add_target(tint_lang_core_ir_transform lib
+   lang/core/ir/transform/multiplanar_external_texture.cc
+   lang/core/ir/transform/multiplanar_external_texture.h
+   lang/core/ir/transform/multiplanar_options.h
++  lang/core/ir/transform/polyfill_bool_vector_dynamic_loads.cc
++  lang/core/ir/transform/polyfill_bool_vector_dynamic_loads.h
+   lang/core/ir/transform/polyfill_bool_vector_dynamic_stores.cc
+   lang/core/ir/transform/polyfill_bool_vector_dynamic_stores.h
+   lang/core/ir/transform/prepare_immediate_data.cc
+@@ -168,6 +170,7 @@ tint_add_target(tint_lang_core_ir_transform_test test
+   lang/core/ir/transform/helper_test.h
+   lang/core/ir/transform/lower_swizzle_view_test.cc
+   lang/core/ir/transform/multiplanar_external_texture_test.cc
++  lang/core/ir/transform/polyfill_bool_vector_dynamic_loads_test.cc
+   lang/core/ir/transform/polyfill_bool_vector_dynamic_stores_test.cc
+   lang/core/ir/transform/prepare_immediate_data_test.cc
+   lang/core/ir/transform/preserve_padding_test.cc
+diff --git a/src/tint/lang/core/ir/transform/BUILD.gn b/src/tint/lang/core/ir/transform/BUILD.gn
+index d98652d7d288c07e28bdcf9536713802aa1beec3..b9825e78f893a2062bcefcb00dbf779a7c57a350 100644
+--- a/src/tint/lang/core/ir/transform/BUILD.gn
++++ b/src/tint/lang/core/ir/transform/BUILD.gn
+@@ -80,6 +80,8 @@ libtint_source_set("transform") {
+     "multiplanar_external_texture.cc",
+     "multiplanar_external_texture.h",
+     "multiplanar_options.h",
++    "polyfill_bool_vector_dynamic_loads.cc",
++    "polyfill_bool_vector_dynamic_loads.h",
+     "polyfill_bool_vector_dynamic_stores.cc",
+     "polyfill_bool_vector_dynamic_stores.h",
+     "prepare_immediate_data.cc",
+@@ -168,6 +170,7 @@ if (tint_build_unittests) {
+       "helper_test.h",
+       "lower_swizzle_view_test.cc",
+       "multiplanar_external_texture_test.cc",
++      "polyfill_bool_vector_dynamic_loads_test.cc",
+       "polyfill_bool_vector_dynamic_stores_test.cc",
+       "prepare_immediate_data_test.cc",
+       "preserve_padding_test.cc",
+diff --git a/src/tint/lang/core/ir/transform/polyfill_bool_vector_dynamic_loads.cc b/src/tint/lang/core/ir/transform/polyfill_bool_vector_dynamic_loads.cc
+new file mode 100644
+index 0000000000000000000000000000000000000000..8b2defd9dfb2734a681c4f182f4a747dded00cdb
+--- /dev/null
++++ b/src/tint/lang/core/ir/transform/polyfill_bool_vector_dynamic_loads.cc
+@@ -0,0 +1,108 @@
++// Copyright 2026 The Dawn & Tint Authors
++//
++// Redistribution and use in source and binary forms, with or without
++// modification, are permitted provided that the following conditions are met:
++//
++// 1. Redistributions of source code must retain the above copyright notice, this
++//    list of conditions and the following disclaimer.
++//
++// 2. Redistributions in binary form must reproduce the above copyright notice,
++//    this list of conditions and the following disclaimer in the documentation
++//    and/or other materials provided with the distribution.
++//
++// 3. Neither the name of the copyright holder nor the names of its
++//    contributors may be used to endorse or promote products derived from
++//    this software without specific prior written permission.
++//
++// THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
++// AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
++// IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
++// DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
++// FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
++// DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
++// SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
++// CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
++// OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
++// OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
++
++#include "src/tint/lang/core/ir/transform/polyfill_bool_vector_dynamic_loads.h"
++
++#include <cstdint>
++
++#include "src/tint/lang/core/fluent_types.h"
++#include "src/tint/lang/core/ir/builder.h"
++#include "src/tint/lang/core/ir/module.h"
++#include "src/tint/lang/core/ir/validator/validate.h"
++#include "src/tint/lang/core/type/vector.h"
++
++namespace tint::core::ir::transform {
++
++namespace {
++
++using namespace tint::core::fluent_types;     // NOLINT
++using namespace tint::core::number_suffixes;  // NOLINT
++
++/// PIMPL state for the transform.
++struct State {
++    /// The IR module.
++    core::ir::Module& ir;
++
++    /// The IR builder.
++    core::ir::Builder b{ir};
++
++    /// The type manager.
++    core::type::Manager& ty{ir.Types()};
++
++    /// Process the module.
++    void Process() {
++        Vector<core::ir::Access*, 8> worklist;
++        for (auto* inst : ir.Instructions()) {
++            if (auto* access = inst->As<core::ir::Access>(); access && ShouldReplace(access)) {
++                worklist.Push(access);
++            }
++        }
++
++        for (auto* access : worklist) {
++            b.InsertBefore(access, [&] { ReplaceWithSelectChain(access); });
++            access->Destroy();
++        }
++    }
++
++    /// @returns true if @p access reads an element of a boolean vector value with a non-constant
++    /// index.
++    bool ShouldReplace(core::ir::Access* access) {
++        auto indices = access->Indices();
++        return access->Object()->Type()->IsBoolVector() && indices.size() == 1 &&
++               !indices[0]->Is<core::ir::Constant>();
++    }
++
++    /// Replaces `vec[index]` with a chain of selects over constant-index reads.
++    /// Out-of-bounds indices return vec[0].
++    /// For example, if `vec` is a vec3, `vec[index]` will become:
++    ///   index == 2 ? vec[2] : (index == 1 ? vec[1] : vec[0])
++    void ReplaceWithSelectChain(core::ir::Access* access) {
++        auto* vec = access->Object();
++        uint32_t width = vec->Type()->As<core::type::Vector>()->Width();
++        auto* index = b.InsertConvertIfNeeded(ty.u32(), access->Indices()[0]);
++
++        core::ir::Value* result = b.Access<bool>(vec, 0_u);
++        for (uint32_t i = 1; i < width; ++i) {
++            auto* elem = b.Access<bool>(vec, u32(i));
++            auto* cond = b.Equal(index, u32(i));
++            auto* dst = (i + 1 == width) ? access->DetachResult() : b.InstructionResult(ty.bool_());
++            result = b.CallReplaceResult(dst, core::BuiltinFn::kSelect, result, elem, cond);
++        }
++    }
++};
++
++}  // namespace
++
++Result<SuccessType> PolyfillBoolVectorDynamicLoads(core::ir::Module& ir) {
++    AssertValid(ir, "before core.PolyfillBoolVectorDynamicLoads");
++
++    State{ir}.Process();
++
++    return Success;
++}
++
++}  // namespace tint::core::ir::transform
+diff --git a/src/tint/lang/core/ir/transform/polyfill_bool_vector_dynamic_loads.h b/src/tint/lang/core/ir/transform/polyfill_bool_vector_dynamic_loads.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..e3529c8402c5353711db880287ae71ce71823d57
+--- /dev/null
++++ b/src/tint/lang/core/ir/transform/polyfill_bool_vector_dynamic_loads.h
+@@ -0,0 +1,49 @@
++// Copyright 2026 The Dawn & Tint Authors
++//
++// Redistribution and use in source and binary forms, with or without
++// modification, are permitted provided that the following conditions are met:
++//
++// 1. Redistributions of source code must retain the above copyright notice, this
++//    list of conditions and the following disclaimer.
++//
++// 2. Redistributions in binary form must reproduce the above copyright notice,
++//    this list of conditions and the following disclaimer in the documentation
++//    and/or other materials provided with the distribution.
++//
++// 3. Neither the name of the copyright holder nor the names of its
++//    contributors may be used to endorse or promote products derived from
++//    this software without specific prior written permission.
++//
++// THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
++// AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
++// IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
++// DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
++// FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
++// DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
++// SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
++// CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
++// OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
++// OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
++
++#ifndef SRC_TINT_LANG_CORE_IR_TRANSFORM_POLYFILL_BOOL_VECTOR_DYNAMIC_LOADS_H_
++#define SRC_TINT_LANG_CORE_IR_TRANSFORM_POLYFILL_BOOL_VECTOR_DYNAMIC_LOADS_H_
++
++#include "src/tint/utils/result.h"
++
++// Forward declarations.
++namespace tint::core::ir {
++class Module;
++}
++
++namespace tint::core::ir::transform {
++
++/// PolyfillBoolVectorDynamicLoads is a transform that replaces dynamically indexed element reads of
++/// boolean vector values with constant element extractions and a branchless select chain, to work
++/// around a driver shader compiler bug.
++/// @param module the module to transform
++/// @returns success or failure
++Result<SuccessType> PolyfillBoolVectorDynamicLoads(core::ir::Module& ir);
++
++}  // namespace tint::core::ir::transform
++
++#endif  // SRC_TINT_LANG_CORE_IR_TRANSFORM_POLYFILL_BOOL_VECTOR_DYNAMIC_LOADS_H_
+diff --git a/src/tint/lang/core/ir/transform/polyfill_bool_vector_dynamic_loads_test.cc b/src/tint/lang/core/ir/transform/polyfill_bool_vector_dynamic_loads_test.cc
+new file mode 100644
+index 0000000000000000000000000000000000000000..370d2e1c689838e652eb46556ec5268a091e3837
+--- /dev/null
++++ b/src/tint/lang/core/ir/transform/polyfill_bool_vector_dynamic_loads_test.cc
+@@ -0,0 +1,186 @@
++// Copyright 2026 The Dawn & Tint Authors
++//
++// Redistribution and use in source and binary forms, with or without
++// modification, are permitted provided that the following conditions are met:
++//
++// 1. Redistributions of source code must retain the above copyright notice, this
++//    list of conditions and the following disclaimer.
++//
++// 2. Redistributions in binary form must reproduce the above copyright notice,
++//    this list of conditions and the following disclaimer in the documentation
++//    and/or other materials provided with the distribution.
++//
++// 3. Neither the name of the copyright holder nor the names of its
++//    contributors may be used to endorse or promote products derived from
++//    this software without specific prior written permission.
++//
++// THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
++// AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
++// IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
++// DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
++// FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
++// DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
++// SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
++// CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
++// OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
++// OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
++
++#include "src/tint/lang/core/ir/transform/polyfill_bool_vector_dynamic_loads.h"
++
++#include "src/tint/lang/core/ir/transform/helper_test.h"
++
++namespace tint::core::ir::transform {
++namespace {
++
++using namespace tint::core::fluent_types;     // NOLINT
++using namespace tint::core::number_suffixes;  // NOLINT
++
++using IR_PolyfillBoolVectorDynamicLoadsTest = TransformTest;
++
++TEST_F(IR_PolyfillBoolVectorDynamicLoadsTest, Vec2Bool_U32Index) {
++    auto* func = b.Function("foo", ty.bool_());
++    auto* vec = b.FunctionParam("vec", ty.vec2<bool>());
++    auto* idx = b.FunctionParam("idx", ty.u32());
++    func->SetParams({vec, idx});
++    b.Append(func->Block(), [&] { b.Return(func, b.Access(ty.bool_(), vec, idx)); });
++
++    auto* src = R"(
++%foo = func(%vec:vec2<bool>, %idx:u32):bool {
++  $B1: {
++    %4:bool = access %vec, %idx
++    ret %4
++  }
++}
++)";
++    EXPECT_EQ(src, str());
++
++    auto* expect = R"(
++%foo = func(%vec:vec2<bool>, %idx:u32):bool {
++  $B1: {
++    %4:bool = access %vec, 0u
++    %5:bool = access %vec, 1u
++    %6:bool = eq %idx, 1u
++    %7:bool = select %4, %5, %6
++    ret %7
++  }
++}
++)";
++
++    Run(PolyfillBoolVectorDynamicLoads);
++
++    EXPECT_EQ(expect, str());
++}
++
++TEST_F(IR_PolyfillBoolVectorDynamicLoadsTest, Vec4Bool_I32Index) {
++    auto* func = b.Function("foo", ty.bool_());
++    auto* vec = b.FunctionParam("vec", ty.vec4<bool>());
++    auto* idx = b.FunctionParam("idx", ty.i32());
++    func->SetParams({vec, idx});
++    b.Append(func->Block(), [&] { b.Return(func, b.Access(ty.bool_(), vec, idx)); });
++
++    auto* src = R"(
++%foo = func(%vec:vec4<bool>, %idx:i32):bool {
++  $B1: {
++    %4:bool = access %vec, %idx
++    ret %4
++  }
++}
++)";
++    EXPECT_EQ(src, str());
++
++    auto* expect = R"(
++%foo = func(%vec:vec4<bool>, %idx:i32):bool {
++  $B1: {
++    %4:u32 = convert %idx
++    %5:bool = access %vec, 0u
++    %6:bool = access %vec, 1u
++    %7:bool = eq %4, 1u
++    %8:bool = select %5, %6, %7
++    %9:bool = access %vec, 2u
++    %10:bool = eq %4, 2u
++    %11:bool = select %8, %9, %10
++    %12:bool = access %vec, 3u
++    %13:bool = eq %4, 3u
++    %14:bool = select %11, %12, %13
++    ret %14
++  }
++}
++)";
++
++    Run(PolyfillBoolVectorDynamicLoads);
++
++    EXPECT_EQ(expect, str());
++}
++
++TEST_F(IR_PolyfillBoolVectorDynamicLoadsTest, ConstantVector) {
++    auto* func = b.Function("foo", ty.bool_());
++    auto* idx = b.FunctionParam("idx", ty.u32());
++    func->SetParams({idx});
++    b.Append(func->Block(), [&] {
++        b.Return(func, b.Access(ty.bool_(), b.Composite(ty.vec3<bool>(), true, false, true), idx));
++    });
++
++    auto* src = R"(
++%foo = func(%idx:u32):bool {
++  $B1: {
++    %3:bool = access vec3<bool>(true, false, true), %idx
++    ret %3
++  }
++}
++)";
++    EXPECT_EQ(src, str());
++
++    auto* expect = R"(
++%foo = func(%idx:u32):bool {
++  $B1: {
++    %3:bool = eq %idx, 1u
++    %4:bool = select true, false, %3
++    %5:bool = eq %idx, 2u
++    %6:bool = select %4, true, %5
++    ret %6
++  }
++}
++)";
++
++    Run(PolyfillBoolVectorDynamicLoads);
++
++    EXPECT_EQ(expect, str());
++}
++
++TEST_F(IR_PolyfillBoolVectorDynamicLoadsTest, NoModify_ConstantIndexOrNonBoolVector) {
++    auto* func = b.Function("foo", ty.bool_());
++    auto* bvec = b.FunctionParam("bvec", ty.vec3<bool>());
++    auto* ivec = b.FunctionParam("ivec", ty.vec3<i32>());
++    auto* barr = b.FunctionParam("barr", ty.array<bool, 3>());
++    auto* idx = b.FunctionParam("idx", ty.u32());
++    func->SetParams({bvec, ivec, barr, idx});
++    b.Append(func->Block(), [&] {
++        auto* constant_index = b.Access(ty.bool_(), bvec, 1_u);
++        auto* int_vector = b.Access(ty.i32(), ivec, idx);
++        auto* bool_array = b.Access(ty.bool_(), barr, idx);
++        auto* cmp = b.Equal(int_vector, 0_i);
++        auto* sel = b.Call(ty.bool_(), core::BuiltinFn::kSelect, constant_index, bool_array, cmp);
++        b.Return(func, sel);
++    });
++
++    auto* src = R"(
++%foo = func(%bvec:vec3<bool>, %ivec:vec3<i32>, %barr:array<bool, 3>, %idx:u32):bool {
++  $B1: {
++    %6:bool = access %bvec, 1u
++    %7:i32 = access %ivec, %idx
++    %8:bool = access %barr, %idx
++    %9:bool = eq %7, 0i
++    %10:bool = select %6, %8, %9
++    ret %10
++  }
++}
++)";
++    EXPECT_EQ(src, str());
++
++    Run(PolyfillBoolVectorDynamicLoads);
++
++    EXPECT_EQ(src, str());
++}
++
++}  // namespace
++}  // namespace tint::core::ir::transform
+diff --git a/src/tint/lang/glsl/writer/access_test.cc b/src/tint/lang/glsl/writer/access_test.cc
+index 088534082ab8e7eecc175b77ac0031a00eda7485..4639423f474603ba97a7711abe37ce079c4ce8f2 100644
+--- a/src/tint/lang/glsl/writer/access_test.cc
++++ b/src/tint/lang/glsl/writer/access_test.cc
+@@ -2616,5 +2616,33 @@ void main() {
+ )");
+ }
+ 
++TEST_F(GlslWriterTest, AccessVector_DynamicIndex_Bool_Polyfill) {
++    auto* vec = b.FunctionParam("vec", ty.vec2<bool>());
++    auto* idx = b.FunctionParam("idx", ty.u32());
++    auto* func = b.Function("foo", ty.bool_());
++    func->SetParams({vec, idx});
++    b.Append(func->Block(), [&] { b.Return(func, b.Access(ty.bool_(), vec, idx)); });
++
++    auto* eb = b.ComputeFunction("main");
++    b.Append(eb->Block(), [&] {
++        b.Call(func, b.Zero(ty.vec2<bool>()), 0_u);
++        b.Return(eb);
++    });
++
++    Options options;
++    options.workarounds.polyfill_bool_vec_dynamic_load = true;
++    auto result = Generate(options);
++    ASSERT_EQ(result, Success) << result.Failure().reason << output_.glsl;
++    EXPECT_EQ(output_.glsl, GlslHeader() + R"(
++bool foo(bvec2 vec, uint idx) {
++  return mix(vec.x, vec.y, (min(idx, 1u) == 1u));
++}
++layout(local_size_x = 1, local_size_y = 1, local_size_z = 1) in;
++void main() {
++  foo(bvec2(false), 0u);
++}
++)");
++}
++
+ }  // namespace
+ }  // namespace tint::glsl::writer
+diff --git a/src/tint/lang/glsl/writer/common/options.h b/src/tint/lang/glsl/writer/common/options.h
+index dd78b1b1fd733c599bfa67f5372f126c46aa87f6..5b5458f11d6f399d14322a8ac1cad02e6d0196c3 100644
+--- a/src/tint/lang/glsl/writer/common/options.h
++++ b/src/tint/lang/glsl/writer/common/options.h
+@@ -139,6 +139,24 @@ struct Options {
+     /// Copy constructor
+     Options(const Options&);
+ 
++    /// The set of options which control workarounds for driver issues.
++    struct Workarounds {
++        ///////////////////////////////////////////////////////////////////////////////////////////
++        // NOTE: When adding a new option here, it should also be added to the FuzzedOptions     //
++        // structure in writer_fuzz.cc (if fuzzing is desired).                                  //
++        ///////////////////////////////////////////////////////////////////////////////////////////
++
++        /// Set to `true` to polyfill dynamic component loads on boolean vectors with constant
++        /// element extractions and a branchless scalar select chain.
++        bool polyfill_bool_vec_dynamic_load = false;
++
++        /// Reflect the fields of this class so that it can be used by tint::ForeachField()
++        TINT_REFLECT(Workarounds, polyfill_bool_vec_dynamic_load);
++        TINT_REFLECT_HASH_CODE(Workarounds);
++
++        bool operator==(const Workarounds&) const = default;
++    };
++
+     ///////////////////////////////////////////////////////////////////////////////////////////
+     // NOTE: When adding a new option here, it should also be added to the FuzzedOptions     //
+     // structure in writer_fuzz.cc (if fuzzing is desired).                                  //
+@@ -177,6 +195,9 @@ struct Options {
+     /// Set to `true` if the driver supports the GL_EXT_conservative_depth extension.
+     bool has_gl_ext_conservative_depth = false;
+ 
++    /// Options used to specify workarounds for driver issues.
++    Workarounds workarounds;
++
+     /// The entry point name to emit
+     std::string entry_point_name;
+ 
+@@ -228,6 +249,7 @@ struct Options {
+                  disable_polyfill_integer_div_mod,
+                  use_uniform_buffers,
+                  has_gl_ext_conservative_depth,
++                 workarounds,
+                  entry_point_name,
+                  version,
+                  minimum_immediate_size,
+diff --git a/src/tint/lang/glsl/writer/raise/raise.cc b/src/tint/lang/glsl/writer/raise/raise.cc
+index 7acf314ae9ed0db0fe65220b9d085c7a927470ac..42252359c015d9997cb90c5d263ff83b5e872f05 100644
+--- a/src/tint/lang/glsl/writer/raise/raise.cc
++++ b/src/tint/lang/glsl/writer/raise/raise.cc
+@@ -42,6 +42,7 @@
+ #include "src/tint/lang/core/ir/transform/demote_to_helper.h"
+ #include "src/tint/lang/core/ir/transform/direct_variable_access.h"
+ #include "src/tint/lang/core/ir/transform/multiplanar_external_texture.h"
++#include "src/tint/lang/core/ir/transform/polyfill_bool_vector_dynamic_loads.h"
+ #include "src/tint/lang/core/ir/transform/prepare_immediate_data.h"
+ #include "src/tint/lang/core/ir/transform/preserve_padding.h"
+ #include "src/tint/lang/core/ir/transform/prevent_infinite_loops.h"
+@@ -233,6 +234,12 @@ Result<SuccessType> Raise(core::ir::Module& module, const Options& options) {
+     // DemoteToHelper must come before any transform that introduces non-core instructions.
+     TINT_CHECK_RESULT(core::ir::transform::DemoteToHelper(module));
+ 
++    // PolyfillBoolVectorDynamicLoads must come after Robustness, so the select chain uses the
++    // clamped index, and before BuiltinPolyfill.
++    if (options.workarounds.polyfill_bool_vec_dynamic_load) {
++        TINT_CHECK_RESULT(core::ir::transform::PolyfillBoolVectorDynamicLoads(module));
++    }
++
+     TINT_CHECK_RESULT(raise::BinaryPolyfill(module));
+     // Must come after zero-init as it will add builtins
+     TINT_CHECK_RESULT(raise::BuiltinPolyfill(module));
+diff --git a/src/tint/lang/glsl/writer/writer_fuzz.cc b/src/tint/lang/glsl/writer/writer_fuzz.cc
+index fe6adf434b9195d2a12e2c3ef29bba09c747768e..4c51ecd4f55e5cc18a9e976b31ec87c65aedd019 100644
+--- a/src/tint/lang/glsl/writer/writer_fuzz.cc
++++ b/src/tint/lang/glsl/writer/writer_fuzz.cc
+@@ -52,6 +52,7 @@ struct FuzzedOptions {
+     std::unordered_set<uint32_t> bgra_swizzle_locations;
+     SubstituteOverridesConfig substitute_overrides_config;
+     bool has_gl_ext_conservative_depth;
++    bool polyfill_bool_vec_dynamic_load;
+ 
+     /// Reflect the fields of this class so that it can be used by tint::ForeachField()
+     TINT_REFLECT(FuzzedOptions,
+@@ -63,7 +64,8 @@ struct FuzzedOptions {
+                  use_array_length_from_immediate,
+                  bgra_swizzle_locations,
+                  substitute_overrides_config,
+-                 has_gl_ext_conservative_depth);
++                 has_gl_ext_conservative_depth,
++                 polyfill_bool_vec_dynamic_load);
+     TINT_REFLECT_HASH_CODE(FuzzedOptions);
+ };
+ 
+@@ -107,6 +109,8 @@ Result<SuccessType> IRFuzzer(core::ir::Module& module,
+     options.bgra_swizzle_locations = fuzzed_options.bgra_swizzle_locations;
+     options.substitute_overrides_config = fuzzed_options.substitute_overrides_config;
+     options.has_gl_ext_conservative_depth = fuzzed_options.has_gl_ext_conservative_depth;
++    options.workarounds.polyfill_bool_vec_dynamic_load =
++        fuzzed_options.polyfill_bool_vec_dynamic_load;
+ 
+     options.version = Version(Version::Standard::kES, 3, 1);
+ 
+diff --git a/src/tint/lang/spirv/writer/access_test.cc b/src/tint/lang/spirv/writer/access_test.cc
+index 610de17ffc4b9fb1bdb9cfd8af893a31df1dce0e..432ee64899b17c6932e27bec2cfef652f793adf5 100644
+--- a/src/tint/lang/spirv/writer/access_test.cc
++++ b/src/tint/lang/spirv/writer/access_test.cc
+@@ -545,5 +545,36 @@ TEST_F(SpirvWriterTest, StoreVectorElement_DynamicIndex_Bool_Polyfill) {
+ )");
+ }
+ 
++TEST_F(SpirvWriterTest, Access_Vector_Value_DynamicIndex_Bool_Polyfill) {
++    auto* vec = b.FunctionParam("vec", ty.vec3<bool>());
++    auto* idx = b.FunctionParam("idx", ty.u32());
++    auto* func = b.Function("foo", ty.bool_());
++    func->SetParams({vec, idx});
++    b.Append(func->Block(), [&] { b.Return(func, b.Access(ty.bool_(), vec, idx)); });
++
++    auto* eb = b.ComputeFunction("main");
++    b.Append(eb->Block(), [&] {
++        b.Call(func, b.Zero(ty.vec3<bool>()), 0_u);
++        b.Return(eb);
++    });
++
++    Options options;
++    options.workarounds.polyfill_bool_vec_dynamic_load = true;
++    auto result = Generate(options);
++    ASSERT_EQ(result, Success) << result.Failure() << output_;
++    EXPECT_THAT(output_, testing::Not(testing::HasSubstr("OpVectorExtractDynamic")));
++    EXPECT_INST(R"(
++          %9 = OpExtInst %uint %10 UMin %idx %uint_2
++         %12 = OpCompositeExtract %bool %vec 0
++         %13 = OpCompositeExtract %bool %vec 1
++         %14 = OpIEqual %bool %9 %uint_1
++         %16 = OpSelect %bool %14 %13 %12
++         %17 = OpCompositeExtract %bool %vec 2
++         %18 = OpIEqual %bool %9 %uint_2
++         %19 = OpSelect %bool %18 %17 %16
++               OpReturnValue %19
++)");
++}
++
+ }  // namespace
+ }  // namespace tint::spirv::writer
+diff --git a/src/tint/lang/spirv/writer/common/options.h b/src/tint/lang/spirv/writer/common/options.h
+index d108fb4615db22fe260b6ef0caa9c9d84d4c73c7..32ba5fc1478a19d39429f94cf9f2869b9707ed5d 100644
+--- a/src/tint/lang/spirv/writer/common/options.h
++++ b/src/tint/lang/spirv/writer/common/options.h
+@@ -150,6 +150,10 @@ struct Options {
+         /// comparisons against one.
+         bool replace_unsigned_compare_zero = false;
+ 
++        /// Set to `true` to polyfill dynamic component loads on boolean vectors with constant
++        /// element extractions and a branchless scalar select chain.
++        bool polyfill_bool_vec_dynamic_load = false;
++
+         /// Set to `true` to polyfill dynamic component stores on boolean vectors with a branchless
+         /// select-based whole vector write operation.
+         bool polyfill_bool_vec_dynamic_store = false;
+@@ -176,6 +180,7 @@ struct Options {
+                      collapse_subgroup_min_max,
+                      replace_workgroup_atomic_store_with_exchange,
+                      replace_unsigned_compare_zero,
++                     polyfill_bool_vec_dynamic_load,
+                      polyfill_bool_vec_dynamic_store,
+                      guard_sample_rate_fragment_shaders);
+     };
+diff --git a/src/tint/lang/spirv/writer/raise/raise.cc b/src/tint/lang/spirv/writer/raise/raise.cc
+index 0742d0d4bd3ad71e596b2cbbfb24f520898ac731..96a8d96a88c41815d5c742d43ae40f47901547f6 100644
+--- a/src/tint/lang/spirv/writer/raise/raise.cc
++++ b/src/tint/lang/spirv/writer/raise/raise.cc
+@@ -41,6 +41,7 @@
+ #include "src/tint/lang/core/ir/transform/demote_to_helper.h"
+ #include "src/tint/lang/core/ir/transform/direct_variable_access.h"
+ #include "src/tint/lang/core/ir/transform/multiplanar_external_texture.h"
++#include "src/tint/lang/core/ir/transform/polyfill_bool_vector_dynamic_loads.h"
+ #include "src/tint/lang/core/ir/transform/polyfill_bool_vector_dynamic_stores.h"
+ #include "src/tint/lang/core/ir/transform/prepare_immediate_data.h"
+ #include "src/tint/lang/core/ir/transform/preserve_padding.h"
+@@ -215,6 +216,12 @@ Result<SuccessType> Raise(core::ir::Module& module, const Options& options) {
+         TINT_CHECK_RESULT(core::ir::transform::CollapseSubgroupMinMax(module));
+     }
+ 
++    // PolyfillBoolVectorDynamicLoads must come after Robustness, so the select chain uses the
++    // clamped index, and before BuiltinPolyfill.
++    if (options.workarounds.polyfill_bool_vec_dynamic_load) {
++        TINT_CHECK_RESULT(core::ir::transform::PolyfillBoolVectorDynamicLoads(module));
++    }
++
+     if (options.workarounds.polyfill_bool_vec_dynamic_store) {
+         TINT_CHECK_RESULT(core::ir::transform::PolyfillBoolVectorDynamicStores(module));
+     }
+diff --git a/src/tint/lang/spirv/writer/writer_fuzz.cc b/src/tint/lang/spirv/writer/writer_fuzz.cc
+index de77acdd7b0590215e7b7b7ce59aff4ea2c2f755..14aa0c843ff2499b9319cdf5520effea06af15d2 100644
+--- a/src/tint/lang/spirv/writer/writer_fuzz.cc
++++ b/src/tint/lang/spirv/writer/writer_fuzz.cc
+@@ -91,6 +91,7 @@ struct FuzzedOptions {
+     bool replace_unsigned_compare_zero;
+     bool polyfill_bool_vec_dynamic_store;
+     bool guard_sample_rate_fragment_shaders;
++    bool polyfill_bool_vec_dynamic_load;
+ 
+     /// Reflect the fields of this class so that it can be used by tint::ForeachField()
+     TINT_REFLECT(FuzzedOptions,
+@@ -131,7 +132,8 @@ struct FuzzedOptions {
+                  replace_workgroup_atomic_store_with_exchange,
+                  replace_unsigned_compare_zero,
+                  polyfill_bool_vec_dynamic_store,
+-                 guard_sample_rate_fragment_shaders);
++                 guard_sample_rate_fragment_shaders,
++                 polyfill_bool_vec_dynamic_load);
+     TINT_REFLECT_HASH_CODE(FuzzedOptions);
+ };
+ 
+@@ -363,6 +365,8 @@ Result<SuccessType> IRFuzzer(core::ir::Module& module,
+         fuzzed_options.replace_workgroup_atomic_store_with_exchange;
+     options.workarounds.replace_unsigned_compare_zero =
+         fuzzed_options.replace_unsigned_compare_zero;
++    options.workarounds.polyfill_bool_vec_dynamic_load =
++        fuzzed_options.polyfill_bool_vec_dynamic_load;
+     options.workarounds.polyfill_bool_vec_dynamic_store =
+         fuzzed_options.polyfill_bool_vec_dynamic_store;
+     options.workarounds.guard_sample_rate_fragment_shaders =
+diff --git a/test/tint/bug/chromium/587337006.wgsl b/test/tint/bug/chromium/587337006.wgsl
+new file mode 100644
+index 0000000000000000000000000000000000000000..04d69c22055d9022f365de456f72fbc103032410
+--- /dev/null
++++ b/test/tint/bug/chromium/587337006.wgsl
+@@ -0,0 +1,11 @@
++// flags: --polyfill-bool-vec-dynamic-load
++
++@compute @workgroup_size(1)
++fn main(@builtin(num_workgroups) n: vec3<u32>) {
++    let i = firstTrailingBit(-65537);
++    let v = vec3(!false);
++    let b = !(vec3(all(v))[i]);
++    switch i {
++        default: {}
++    }
++}
+diff --git a/test/tint/bug/chromium/587337006.wgsl.expected.dxc.hlsl b/test/tint/bug/chromium/587337006.wgsl.expected.dxc.hlsl
+new file mode 100644
+index 0000000000000000000000000000000000000000..fb1cb0f3a087601c31d4aacb3c6386e67d34d87f
+--- /dev/null
++++ b/test/tint/bug/chromium/587337006.wgsl.expected.dxc.hlsl
+@@ -0,0 +1,21 @@
++
++cbuffer cbuffer_tint_immediate_data : register(b0) {
++  uint4 tint_immediate_data[1];
++};
++void main_inner(uint3 n) {
++  int i = int(0);
++  bool3 v = (true).xxx;
++  bool b = !(bool3((all(v)).xxx)[i]);
++  switch(i) {
++    default:
++    {
++      break;
++    }
++  }
++}
++
++[numthreads(1, 1, 1)]
++void main() {
++  main_inner(uint3(tint_immediate_data[0u].x, tint_immediate_data[0u].y, tint_immediate_data[0u].z));
++}
++
+diff --git a/test/tint/bug/chromium/587337006.wgsl.expected.fxc.hlsl b/test/tint/bug/chromium/587337006.wgsl.expected.fxc.hlsl
+new file mode 100644
+index 0000000000000000000000000000000000000000..30f9fee23b90697b372ec01a65cea76dc2640790
+--- /dev/null
++++ b/test/tint/bug/chromium/587337006.wgsl.expected.fxc.hlsl
+@@ -0,0 +1,20 @@
++
++cbuffer cbuffer_tint_immediate_data : register(b0) {
++  uint4 tint_immediate_data[1];
++};
++void main_inner(uint3 n) {
++  int i = int(0);
++  bool3 v = (true).xxx;
++  bool b = !(bool3((all(v)).xxx)[i]);
++  {
++    while(true) {
++      break;
++    }
++  }
++}
++
++[numthreads(1, 1, 1)]
++void main() {
++  main_inner(uint3(tint_immediate_data[0u].x, tint_immediate_data[0u].y, tint_immediate_data[0u].z));
++}
++
+diff --git a/test/tint/bug/chromium/587337006.wgsl.expected.glsl b/test/tint/bug/chromium/587337006.wgsl.expected.glsl
+new file mode 100644
+index 0000000000000000000000000000000000000000..8d018706d0da6662423aca875b1af99987fcc94d
+--- /dev/null
++++ b/test/tint/bug/chromium/587337006.wgsl.expected.glsl
+@@ -0,0 +1,19 @@
++#version 310 es
++
++void main_inner(uvec3 n) {
++  int i = 0;
++  bvec3 v = bvec3(true);
++  bvec3 v_1 = bvec3(all(v));
++  uint v_2 = uint(i);
++  bool b = !(mix(mix(v_1.x, v_1.y, (v_2 == 1u)), v_1.z, (v_2 == 2u)));
++  switch(i) {
++    default:
++    {
++      break;
++    }
++  }
++}
++layout(local_size_x = 1, local_size_y = 1, local_size_z = 1) in;
++void main() {
++  main_inner(gl_NumWorkGroups);
++}
+diff --git a/test/tint/bug/chromium/587337006.wgsl.expected.msl b/test/tint/bug/chromium/587337006.wgsl.expected.msl
+new file mode 100644
+index 0000000000000000000000000000000000000000..ca36c74926c1e94c4f390e62c7282c9dcab9811e
+--- /dev/null
++++ b/test/tint/bug/chromium/587337006.wgsl.expected.msl
+@@ -0,0 +1,19 @@
++#include <metal_stdlib>
++using namespace metal;
++
++void main_inner(uint3 n) {
++  int const i = 0;
++  bool3 const v = bool3(true);
++  bool const b = !(bool3(all(v))[i]);
++  switch(i) {
++    default:
++    {
++      break;
++    }
++  }
++}
++
++[[max_total_threads_per_threadgroup(1)]]
++kernel void v_1(uint3 n [[threadgroups_per_grid]]) {
++  (main_inner(n));
++}
+diff --git a/test/tint/bug/chromium/587337006.wgsl.expected.spvasm b/test/tint/bug/chromium/587337006.wgsl.expected.spvasm
+new file mode 100644
+index 0000000000000000000000000000000000000000..8c3597b15cdd6585b8f2b83cdf5c20ca406b9c83
+--- /dev/null
++++ b/test/tint/bug/chromium/587337006.wgsl.expected.spvasm
+@@ -0,0 +1,59 @@
++; SPIR-V
++; Version: 1.3
++; Generator: Google Tint Compiler; 1
++; Bound: 36
++; Schema: 0
++               OpCapability Shader
++               OpMemoryModel Logical GLSL450
++               OpEntryPoint GLCompute %main "main" %main_num_workgroups_Input
++               OpExecutionMode %main LocalSize 1 1 1
++               OpName %main_num_workgroups_Input "main_num_workgroups_Input"
++               OpName %main_inner "main_inner"
++               OpName %n "n"
++               OpName %i "i"
++               OpName %v "v"
++               OpName %b "b"
++               OpName %main "main"
++               OpDecorate %main_num_workgroups_Input BuiltIn NumWorkgroups
++       %uint = OpTypeInt 32 0
++     %v3uint = OpTypeVector %uint 3
++%_ptr_Input_v3uint = OpTypePointer Input %v3uint
++%main_num_workgroups_Input = OpVariable %_ptr_Input_v3uint Input
++       %void = OpTypeVoid
++          %8 = OpTypeFunction %void %v3uint
++        %int = OpTypeInt 32 1
++          %i = OpConstant %int 0
++       %bool = OpTypeBool
++     %v3bool = OpTypeVector %bool 3
++       %true = OpConstantTrue %bool
++          %v = OpConstantComposite %v3bool %true %true %true
++     %uint_1 = OpConstant %uint 1
++     %uint_2 = OpConstant %uint 2
++         %32 = OpTypeFunction %void
++ %main_inner = OpFunction %void None %8
++          %n = OpFunctionParameter %v3uint
++          %9 = OpLabel
++         %16 = OpAll %bool %v
++         %17 = OpCompositeConstruct %v3bool %16 %16 %16
++         %18 = OpBitcast %uint %i
++         %19 = OpCompositeExtract %bool %17 0
++         %20 = OpCompositeExtract %bool %17 1
++         %21 = OpIEqual %bool %18 %uint_1
++         %23 = OpSelect %bool %21 %20 %19
++         %24 = OpCompositeExtract %bool %17 2
++         %25 = OpIEqual %bool %18 %uint_2
++         %27 = OpSelect %bool %25 %24 %23
++          %b = OpLogicalNot %bool %27
++               OpSelectionMerge %30 None
++               OpSwitch %i %29
++         %29 = OpLabel
++               OpBranch %30
++         %30 = OpLabel
++               OpReturn
++               OpFunctionEnd
++       %main = OpFunction %void None %32
++         %33 = OpLabel
++         %34 = OpLoad %v3uint %main_num_workgroups_Input None
++         %35 = OpFunctionCall %void %main_inner %34
++               OpReturn
++               OpFunctionEnd
+diff --git a/test/tint/bug/chromium/587337006.wgsl.expected.wgsl b/test/tint/bug/chromium/587337006.wgsl.expected.wgsl
+new file mode 100644
+index 0000000000000000000000000000000000000000..b28f5a6cc782446dd5b0d08880b2ef5935dc40f1
+--- /dev/null
++++ b/test/tint/bug/chromium/587337006.wgsl.expected.wgsl
+@@ -0,0 +1,10 @@
++@compute @workgroup_size(1)
++fn main(@builtin(num_workgroups) n : vec3<u32>) {
++  let i = firstTrailingBit(-(65537));
++  let v = vec3(!(false));
++  let b = !(vec3(all(v))[i]);
++  switch(i) {
++    default: {
++    }
++  }
++}
