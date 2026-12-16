@@ -21,13 +21,13 @@ Commit-Queue: Stefan Zager <szager@chromium.org>
 Reviewed-by: Xianzhu Wang <wangxianzhu@chromium.org>
 Cr-Commit-Position: refs/heads/main@{#1720918}
 
-Electron adaptation notes (45-x-y): intersection_observer_test.cc: the test hunks are this change's own test updates, rewritten to this branch's GetDocument().getElementById(AtomicString("iframe")) idiom because the GetElementById() test helper used upstream does not exist at 156.0.8078.100; all non-test hunks are the main change's.
+Electron adaptation notes (45-x-y): intersection_observer_test.cc: the test hunks are this change's own test updates, rewritten to this branch's GetDocument().getElementById(AtomicString("iframe")) idiom because the GetElementById() test helper used upstream does not exist at 156.0.8078.100; all non-test hunks are the main change's. The shadow_root.h include is already present via https://crrev.com/c/8903243.
 
 diff --git a/third_party/blink/renderer/core/frame/local_frame_view.cc b/third_party/blink/renderer/core/frame/local_frame_view.cc
-index fb8774ca4fef04bb3041ff02e0e56930e4e5fa0c..408b100fc06bab495f7759b263b3634964dc6e56 100644
+index 24055ad0f6d3b73d6f9b6829c6711a5c6830219b..e2844d76b9f6fcce4557953efc98d4fae93836c5 100644
 --- a/third_party/blink/renderer/core/frame/local_frame_view.cc
 +++ b/third_party/blink/renderer/core/frame/local_frame_view.cc
-@@ -4983,6 +4983,7 @@ void LocalFrameView::RenderThrottlingStatusChanged() {
+@@ -4990,6 +4990,7 @@ void LocalFrameView::RenderThrottlingStatusChanged() {
      }
    }
  
@@ -35,7 +35,7 @@ index fb8774ca4fef04bb3041ff02e0e56930e4e5fa0c..408b100fc06bab495f7759b263b36349
    if (!CanThrottleRendering()) {
      // Start ticking animation frames again if necessary.
      if (GetPage())
-@@ -5070,8 +5071,19 @@ LocalFrameView::GetIntersectionObservationFlags(
+@@ -5077,8 +5078,19 @@ LocalFrameView::GetIntersectionObservationFlags(
      flags.Put(IntersectionObservation::kReportImplicitRootBounds);
    }
  
@@ -115,18 +115,10 @@ index fb9d1c3a868d7f28c49806af07fd99a89856d9ed..3c1733b951f79851e4484150da4be590
    // Allow using the enum values under IntersectionObservation::.
    using enum ComputeFlag;
 diff --git a/third_party/blink/renderer/core/intersection_observer/intersection_observer_test.cc b/third_party/blink/renderer/core/intersection_observer/intersection_observer_test.cc
-index a2ea9bd36e25a28d7fe0b28f593ee4c829ea0a5c..994fe7f435e3fade671dea6376fc37ecbe5135a6 100644
+index 593b7f6941405b5ed7a3f2a82cf7106932267953..d2d718557b61d25caa81dda176c71cf01d9ace6f 100644
 --- a/third_party/blink/renderer/core/intersection_observer/intersection_observer_test.cc
 +++ b/third_party/blink/renderer/core/intersection_observer/intersection_observer_test.cc
-@@ -12,6 +12,7 @@
- #include "third_party/blink/renderer/bindings/core/v8/v8_union_document_element.h"
- #include "third_party/blink/renderer/bindings/core/v8/v8_union_double_doublesequence.h"
- #include "third_party/blink/renderer/core/dom/element.h"
-+#include "third_party/blink/renderer/core/dom/shadow_root.h"
- #include "third_party/blink/renderer/core/exported/web_view_impl.h"
- #include "third_party/blink/renderer/core/frame/local_dom_window.h"
- #include "third_party/blink/renderer/core/frame/local_frame_view.h"
-@@ -28,6 +29,7 @@
+@@ -29,6 +29,7 @@
  #include "third_party/blink/renderer/core/testing/sim/sim_request.h"
  #include "third_party/blink/renderer/core/testing/sim/sim_test.h"
  #include "third_party/blink/renderer/platform/heap/thread_state.h"
@@ -134,7 +126,7 @@ index a2ea9bd36e25a28d7fe0b28f593ee4c829ea0a5c..994fe7f435e3fade671dea6376fc37ec
  #include "third_party/blink/renderer/platform/testing/unit_test_helpers.h"
  #include "ui/gfx/geometry/test/geometry_util.h"
  
-@@ -2781,6 +2783,7 @@ TEST_F(IntersectionObserverTest, DelayedAndNonDelayedIntersections) {
+@@ -2782,6 +2783,7 @@ TEST_F(IntersectionObserverTest, DelayedAndNonDelayedIntersections) {
  }
  
  TEST_F(IntersectionObserverTest, IntersectionWithMarginInThrottledFrame) {
@@ -142,7 +134,7 @@ index a2ea9bd36e25a28d7fe0b28f593ee4c829ea0a5c..994fe7f435e3fade671dea6376fc37ec
    WebView().MainFrameViewWidget()->Resize(gfx::Size(800, 600));
    SimRequest main_resource("https://example.com/", "text/html");
    SimRequest iframe_resource("https://example.com/iframe.html", "text/html");
-@@ -2792,6 +2795,9 @@ TEST_F(IntersectionObserverTest, IntersectionWithMarginInThrottledFrame) {
+@@ -2793,6 +2795,9 @@ TEST_F(IntersectionObserverTest, IntersectionWithMarginInThrottledFrame) {
    iframe_resource.Complete("<div id='target'>Hello, world!</div>");
    Compositor().BeginFrame();
  
@@ -152,7 +144,7 @@ index a2ea9bd36e25a28d7fe0b28f593ee4c829ea0a5c..994fe7f435e3fade671dea6376fc37ec
    Document* iframe_document = To<WebLocalFrameImpl>(MainFrame().FirstChild())
                                    ->GetFrame()
                                    ->GetDocument();
-@@ -2809,8 +2815,8 @@ TEST_F(IntersectionObserverTest, IntersectionWithMarginInThrottledFrame) {
+@@ -2810,8 +2815,8 @@ TEST_F(IntersectionObserverTest, IntersectionWithMarginInThrottledFrame) {
    Compositor().BeginFrame();
    test::RunPendingTasks();
    EXPECT_FALSE(iframe_document->View()->IsHiddenForThrottling());
@@ -163,7 +155,7 @@ index a2ea9bd36e25a28d7fe0b28f593ee4c829ea0a5c..994fe7f435e3fade671dea6376fc37ec
    EXPECT_TRUE(observer_delegate->LastEntry()->isIntersecting());
  
    // Move the iframe out of view, but the target is still in the margin.
-@@ -2819,45 +2825,98 @@ TEST_F(IntersectionObserverTest, IntersectionWithMarginInThrottledFrame) {
+@@ -2820,45 +2825,98 @@ TEST_F(IntersectionObserverTest, IntersectionWithMarginInThrottledFrame) {
        ->SetInlineStyleProperty(CSSPropertyID::kTop, "600px");
    Compositor().BeginFrame();
    test::RunPendingTasks();
@@ -281,7 +273,7 @@ index a2ea9bd36e25a28d7fe0b28f593ee4c829ea0a5c..994fe7f435e3fade671dea6376fc37ec
  }
  
  TEST_F(IntersectionObserverTest,
-@@ -2873,6 +2932,9 @@ TEST_F(IntersectionObserverTest,
+@@ -2874,6 +2932,9 @@ TEST_F(IntersectionObserverTest,
    iframe_resource.Complete("<div id='target'>Hello, world!</div>");
    Compositor().BeginFrame();
  
@@ -291,7 +283,7 @@ index a2ea9bd36e25a28d7fe0b28f593ee4c829ea0a5c..994fe7f435e3fade671dea6376fc37ec
    Document* iframe_document = To<WebLocalFrameImpl>(MainFrame().FirstChild())
                                    ->GetFrame()
                                    ->GetDocument();
-@@ -2894,8 +2956,8 @@ TEST_F(IntersectionObserverTest,
+@@ -2895,8 +2956,8 @@ TEST_F(IntersectionObserverTest,
    Compositor().BeginFrame();
    test::RunPendingTasks();
    EXPECT_FALSE(iframe_view->IsHiddenForThrottling());
@@ -302,7 +294,7 @@ index a2ea9bd36e25a28d7fe0b28f593ee4c829ea0a5c..994fe7f435e3fade671dea6376fc37ec
    EXPECT_TRUE(observer_delegate->LastEntry()->isIntersecting());
    EXPECT_FALSE(observation->HasPendingUpdateForTesting());
  
-@@ -2905,12 +2967,23 @@ TEST_F(IntersectionObserverTest,
+@@ -2906,12 +2967,23 @@ TEST_F(IntersectionObserverTest,
        ->SetInlineStyleProperty(CSSPropertyID::kTop, "600px");
    Compositor().BeginFrame();
    test::RunPendingTasks();
@@ -327,7 +319,7 @@ index a2ea9bd36e25a28d7fe0b28f593ee4c829ea0a5c..994fe7f435e3fade671dea6376fc37ec
    task_environment().FastForwardBy(base::Seconds(1));
    EXPECT_TRUE(observation->HasPendingUpdateForTesting());
    EXPECT_FALSE(root_frame_view->HasScheduledDelayedIntersectionForTesting());
-@@ -2918,20 +2991,24 @@ TEST_F(IntersectionObserverTest,
+@@ -2919,20 +2991,24 @@ TEST_F(IntersectionObserverTest,
    Compositor().BeginFrame();
    test::RunPendingTasks();
    EXPECT_TRUE(iframe_view->IsHiddenForThrottling());
@@ -356,7 +348,7 @@ index a2ea9bd36e25a28d7fe0b28f593ee4c829ea0a5c..994fe7f435e3fade671dea6376fc37ec
    EXPECT_TRUE(observation->HasPendingUpdateForTesting());
    EXPECT_TRUE(root_frame_view->HasScheduledDelayedIntersectionForTesting());
    EXPECT_FALSE(root_frame_view->NeedsUpdateDelayedIntersectionForTesting());
-@@ -2942,23 +3019,29 @@ TEST_F(IntersectionObserverTest,
+@@ -2943,23 +3019,29 @@ TEST_F(IntersectionObserverTest,
    EXPECT_TRUE(root_frame_view->NeedsUpdateDelayedIntersectionForTesting());
    Compositor().BeginFrame();
    test::RunPendingTasks();
@@ -391,7 +383,7 @@ index a2ea9bd36e25a28d7fe0b28f593ee4c829ea0a5c..994fe7f435e3fade671dea6376fc37ec
    EXPECT_TRUE(observation->HasPendingUpdateForTesting());
    EXPECT_TRUE(root_frame_view->HasScheduledDelayedIntersectionForTesting());
    EXPECT_FALSE(root_frame_view->NeedsUpdateDelayedIntersectionForTesting());
-@@ -2969,42 +3052,145 @@ TEST_F(IntersectionObserverTest,
+@@ -2970,42 +3052,145 @@ TEST_F(IntersectionObserverTest,
    EXPECT_TRUE(root_frame_view->NeedsUpdateDelayedIntersectionForTesting());
    Compositor().BeginFrame();
    test::RunPendingTasks();
@@ -574,10 +566,10 @@ index bbdb6abf7b0ab4a66e097dd431fa140abb574ef2..835183192a385d210a4d9f20106f49f2
  }
  
 diff --git a/third_party/blink/renderer/platform/runtime_enabled_features.json5 b/third_party/blink/renderer/platform/runtime_enabled_features.json5
-index a0fa7f877e54d4ad6bbd5125c49c6ee7167e6461..e75859b61de76d849781cf86236fb416dd8b7c89 100644
+index c4349c76cef5659bdbec3571c1f0ca8270207e61..9ddb41452a884b9a0d5ebc38b8a91d4621af7d1e 100644
 --- a/third_party/blink/renderer/platform/runtime_enabled_features.json5
 +++ b/third_party/blink/renderer/platform/runtime_enabled_features.json5
-@@ -6199,6 +6199,20 @@
+@@ -6231,6 +6231,20 @@
        name: "StaleImageNaturalSizeDuringRevalidation",
        status: "stable",
      },
