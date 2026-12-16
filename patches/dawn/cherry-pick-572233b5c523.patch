@@ -35,7 +35,7 @@ lists VK_DRIVER_ID_APEX / NIKKI / MOMOTEN / AURORA_BOREALIS, which this
 branch's vulkan_core.h does not define; those four cases were removed.
 
 diff --git a/src/dawn/native/Toggles.cpp b/src/dawn/native/Toggles.cpp
-index 92a3c39ee42f4b1bb466091370dd8e0082520bcf..5c2ea30bcb05e80057de63047e1340519f93db2f 100644
+index fb70dd20e7fdba932c195c3813bb0105144346e2..732312211a4585233b37421319bbe749f8acedc9 100644
 --- a/src/dawn/native/Toggles.cpp
 +++ b/src/dawn/native/Toggles.cpp
 @@ -950,6 +950,11 @@ static constexpr ToggleEnumAndInfoList kToggleNameAndInfoList = {{
@@ -51,7 +51,7 @@ index 92a3c39ee42f4b1bb466091370dd8e0082520bcf..5c2ea30bcb05e80057de63047e134051
       {"disable_transient_attachment", "Disable TextureUsage TransientAttachment usage.",
        "https://crbug.com/dawn/462620664", ToggleStage::Device}},
 diff --git a/src/dawn/native/Toggles.h b/src/dawn/native/Toggles.h
-index fd03a5ad2cc284dd9da7cb6fe82a98c06ee9912c..11a5a38fed2b9279823cc102043f271fe4dae74b 100644
+index eb70cfce3df7a5283210816ccb510d050f6d4726..8e88d6a81db9c81a26cca4127d9253e38663e5ee 100644
 --- a/src/dawn/native/Toggles.h
 +++ b/src/dawn/native/Toggles.h
 @@ -229,6 +229,7 @@ enum class Toggle {
@@ -669,10 +669,10 @@ index 5d2d61ea7dd246c11ef804654271e4fff879d526..1a2b8d6f1821b1ca0dd4c6696d76af9f
  TEST_P(Comparison, Scalar) {
      auto params = GetParam();
 diff --git a/src/tint/lang/spirv/writer/common/options.h b/src/tint/lang/spirv/writer/common/options.h
-index 8a2e75002668081bda7b2f66adc4614fb127c5d2..1065c74fec64a8f51ed606903b66c07bdf8b4a4c 100644
+index fa1f333c32b8ff411537442e3bb45477f489b5d4..86621b7dd38ff2b71a71a32c8b669f6215d2d2ff 100644
 --- a/src/tint/lang/spirv/writer/common/options.h
 +++ b/src/tint/lang/spirv/writer/common/options.h
-@@ -179,6 +179,10 @@ struct Options {
+@@ -180,6 +180,10 @@ struct Options {
          /// with a non-constant zero immediate. Works around a Mali CodeGenPrepare bug.
          bool guard_control_flow_conditions = false;
  
@@ -683,12 +683,12 @@ index 8a2e75002668081bda7b2f66adc4614fb127c5d2..1065c74fec64a8f51ed606903b66c07b
          TINT_REFLECT(Workarounds,
                       polyfill_case_switch,
                       scalarize_max_min_clamp,
-@@ -203,7 +207,8 @@ struct Options {
-                      polyfill_nested_aggregate_construct,
-                      polyfill_pow,
+@@ -204,7 +208,8 @@ struct Options {
                       fork_explicit_layout_matrix_structs,
--                     guard_control_flow_conditions);
-+                     guard_control_flow_conditions,
+                      guard_control_flow_conditions,
+                      polyfill_nested_aggregate_construct,
+-                     polyfill_pow);
++                     polyfill_pow,
 +                     disguise_transpose_matrix_multiply);
      };
  
@@ -1242,23 +1242,23 @@ index b54232cc5817d245662f39fbf48a2bb89f122ef8..32644d4a7793ebd56028323c1649adab
      TINT_CHECK_RESULT(raise::HandleMatrixArithmetic(module));
      TINT_CHECK_RESULT(raise::MergeReturn(module));
 diff --git a/src/tint/lang/spirv/writer/writer_fuzz.cc b/src/tint/lang/spirv/writer/writer_fuzz.cc
-index 305cf13a0f8f1d1b0da16b8947b6eb5c08021c34..552555fba316fd7d42f1fd55d034433517914075 100644
+index 5a499f6a99eac81e2a4dc87b1e0ba578ce6d6e77..7299eb52f13f0e6cc25d742a20db1b19020ba2c5 100644
 --- a/src/tint/lang/spirv/writer/writer_fuzz.cc
 +++ b/src/tint/lang/spirv/writer/writer_fuzz.cc
 @@ -100,6 +100,7 @@ struct FuzzedOptions {
-     bool polyfill_pow;
-     bool fork_explicit_layout_matrix_structs;
      bool guard_control_flow_conditions;
+     bool polyfill_nested_aggregate_construct;
+     bool polyfill_pow;
 +    bool disguise_transpose_matrix_multiply;
  
      /// Reflect the fields of this class so that it can be used by tint::ForeachField()
      TINT_REFLECT(FuzzedOptions,
 @@ -145,7 +146,8 @@ struct FuzzedOptions {
-                  polyfill_nested_aggregate_construct,
-                  polyfill_pow,
                   fork_explicit_layout_matrix_structs,
--                 guard_control_flow_conditions);
-+                 guard_control_flow_conditions,
+                  guard_control_flow_conditions,
+                  polyfill_nested_aggregate_construct,
+-                 polyfill_pow);
++                 polyfill_pow,
 +                 disguise_transpose_matrix_multiply);
      TINT_REFLECT_HASH_CODE(FuzzedOptions);
  };
