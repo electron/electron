@@ -1,0 +1,108 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Guido Urdaneta <guidou@chromium.org>
+Date: Tue, 1 Dec 2026 02:59:13 -0800
+Subject: Check WebMediaPlayerMS validity after PaintCanvasVideoRenderer::Copy
+
+In WebMediaPlayerMSCompositor::ReplaceCurrentFrameWithACopy(), copying a
+shared-image-backed frame performs raster operations that can
+synchronously flush pending GPU channel callbacks and trigger teardown
+of WebMediaPlayerMS and its compositor.
+
+Use a local PaintCanvasVideoRenderer during CopyFrame() and verify a
+stack-local player WeakPtr in ReplaceCurrentFrameWithACopy() before
+touching any member of the compositor.
+
+Fixed: 591378381
+Change-Id: Ifaa39c66c065c98985493a7df7e1fa8cf06588e8
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8881076
+Commit-Queue: Guido Urdaneta <guidou@chromium.org>
+Reviewed-by: Johannes Kron <kron@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#1758683}
+
+Electron adaptation notes (43-x-y):
+- third_party/blink/renderer/modules/mediastream/web_media_player_ms_test.cc: conflicting non-shipping (test/doc/build-list or chrome-browser-only) file; kept the branch version, dropping the upstream hunks for this file. The code hunks applied as upstream.
+
+diff --git a/third_party/blink/renderer/modules/mediastream/DEPS b/third_party/blink/renderer/modules/mediastream/DEPS
+index 4ba7c8df6f93992a74da7c1fa9ecc413c0b63fce..5c5ac99c0b23fde5fec0dfb038e76e3cf00c9899 100644
+--- a/third_party/blink/renderer/modules/mediastream/DEPS
++++ b/third_party/blink/renderer/modules/mediastream/DEPS
+@@ -75,4 +75,8 @@ specific_include_rules = {
+         "+base/threading/thread.h",
+         "+third_party/blink/renderer/platform/testing/video_frame_utils.h",
+     ],
++    "web_media_player_ms_test\\.cc": [
++        "+components/viz/test/test_context_provider.h",
++        "+components/viz/test/test_raster_interface.h",
++    ],
+ }
+diff --git a/third_party/blink/renderer/modules/mediastream/web_media_player_ms_compositor.cc b/third_party/blink/renderer/modules/mediastream/web_media_player_ms_compositor.cc
+index 6cea494490bb6bdd4e4cbc3ae248cc1487f76166..d846c6e666bc5d374d836df152bb365e5c302de7 100644
+--- a/third_party/blink/renderer/modules/mediastream/web_media_player_ms_compositor.cc
++++ b/third_party/blink/renderer/modules/mediastream/web_media_player_ms_compositor.cc
+@@ -64,8 +64,7 @@ enum class ReasonToClearRenderBuffer {
+ 
+ // This function copies |frame| to a new I420 or YV12A media::VideoFrame.
+ scoped_refptr<media::VideoFrame> CopyFrame(
+-    scoped_refptr<media::VideoFrame> frame,
+-    base::WeakPtr<WebMediaPlayerMS> player) {
++    scoped_refptr<media::VideoFrame> frame) {
+   scoped_refptr<media::VideoFrame> new_frame;
+   if (frame->HasSharedImage()) {
+     DCHECK(frame->format() == media::PIXEL_FORMAT_ARGB ||
+@@ -75,12 +74,6 @@ scoped_refptr<media::VideoFrame> CopyFrame(
+            frame->format() == media::PIXEL_FORMAT_I420 ||
+            frame->format() == media::PIXEL_FORMAT_NV12);
+     auto provider = Platform::Current()->SharedMainThreadContextProvider();
+-    // Creating or accessing the shared main thread context provider can
+-    // synchronously flush pending GPU channel callbacks, which may trigger
+-    // garbage collection and shut down `player`.
+-    if (!player) {
+-      return nullptr;
+-    }
+     if (!provider) {
+       // Return a black frame (yuv = {0, 0x80, 0x80}).
+       return media::VideoFrame::CreateColorFrame(
+@@ -93,8 +86,8 @@ scoped_refptr<media::VideoFrame> CopyFrame(
+     cc::SkiaPaintCanvas paint_canvas(bitmap);
+ 
+     DCHECK(provider->RasterInterface());
+-    player->GetPaintCanvasVideoRenderer()->Copy(frame.get(), &paint_canvas,
+-                                                provider.get());
++    media::PaintCanvasVideoRenderer video_renderer;
++    video_renderer.Copy(frame.get(), &paint_canvas, provider.get());
+ 
+     bitmap.setImmutable();
+     new_frame =
+@@ -1158,24 +1151,25 @@ void WebMediaPlayerMSCompositor::StopRenderingInternal() {
+ void WebMediaPlayerMSCompositor::ReplaceCurrentFrameWithACopy() {
+   DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
+   scoped_refptr<media::VideoFrame> current_frame_ref;
++  base::WeakPtr<WebMediaPlayerMS> player;
+   {
+     base::AutoLock auto_lock(current_frame_lock_);
+     if (!current_frame_ || !player_ || current_frame_is_copy_)
+       return;
+     current_frame_ref = current_frame_;
++    player = player_;
+   }
+   // Copy the frame so that rendering can show the last received frame.
+   // The original frame must not be referenced when the player is paused since
+   // there might be a finite number of available buffers. E.g, video that
+   // originates from a video camera, HW decoded frames.
+-  scoped_refptr<media::VideoFrame> copied_frame =
+-      CopyFrame(current_frame_ref, player_);
+-  if (!copied_frame) {
++  scoped_refptr<media::VideoFrame> copied_frame = CopyFrame(current_frame_ref);
++  if (!player || !copied_frame) {
+     // Pending GPU channel callbacks flushed while `CopyFrame()` accesses the
+-    // context provider may trigger garbage collection and run
+-    // `WebMediaPlayerMS::Shutdown()`, which posts `this` for deletion on
+-    // another thread. Do not access any members of `this` when `copied_frame`
+-    // is null.
++    // context provider or copies the frame may trigger garbage collection and
++    // run `WebMediaPlayerMS::Shutdown()`, which posts `this` for deletion on
++    // another thread. Do not access any members of `this` when `player` has
++    // been invalidated.
+     return;
+   }
+   // Copying frame can take time, so only set the copied frame if

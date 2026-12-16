@@ -1,0 +1,240 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Kent Tamura <tkent@chromium.org>
+Date: Tue, 1 Dec 2026 21:56:09 -0800
+Subject: [M156] ruby: Defer floats in ruby sub-lines
+
+Original change's description:
+> ruby: Defer floats in ruby sub-lines
+>
+> Sub-LineBreakers created for ruby bases and annotations use a temporary
+> ExclusionSpace and sub-LineInfo whose parallel-flow break tokens are not
+> propagated to the outer line. A float that fragments inside a ruby
+> sub-line is never resumed in subsequent fragmentainers, leaving its
+> layout incomplete. In addition, unpositioned floats in ruby annotation
+> lines were not placed by InlineLayoutAlgorithm::PlaceFloatingObjects(),
+> and float-only annotation lines were skipped in
+> FragmentItemsBuilder::AddLine().
+>
+> Defer floats in ruby sub-LineBreakers by marking them as unpositioned
+> and propagating has_unpositioned_floats to the ruby column result.
+> Propagate HasFloatingItems() from
+> LogicalLineBuilder::PlaceRubyAnnotation(), call PlaceFloatingObjects()
+> for annotation lines in InlineLayoutAlgorithm::CreateLine(), and emit
+> items for float-only annotation lines in
+> FragmentItemsBuilder::AddLine().
+>
+> Guard the change with the RubyDeferFloats runtime flag as a kill switch.
+>
+> Fixed: 591253706
+> Change-Id: Ia0f3c5173fdfe97810bd0ddffb1a96442c7f7130
+> Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8872627
+> Commit-Queue: Koji Ishii <kojii@chromium.org>
+> Reviewed-by: Koji Ishii <kojii@chromium.org>
+> Auto-Submit: Kent Tamura <tkent@chromium.org>
+> Cr-Commit-Position: refs/heads/main@{#1757389}
+
+(cherry picked from commit a995aae06732fb35c17f3684565374ecebd019d4)
+
+Bug: 591986729,591253706
+Change-Id: Ia0f3c5173fdfe97810bd0ddffb1a96442c7f7130
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8872897
+Reviewed-by: Koji Ishii <kojii@chromium.org>
+Commit-Queue: Kent Tamura <tkent@chromium.org>
+Cr-Commit-Position: refs/branch-heads/8078@{#2524}
+Cr-Branched-From: c50edc4214d81e4f944c3415d55104a49e46d214-refs/heads/main@{#1706539}
+
+diff --git a/third_party/blink/renderer/core/layout/inline/fragment_items_builder.cc b/third_party/blink/renderer/core/layout/inline/fragment_items_builder.cc
+index 2e144dd8f2eb88b5cf8ae07429a4d7d2e236c968..ccc327f56b9b89d84d0b604390eb25434d4cd60f 100644
+--- a/third_party/blink/renderer/core/layout/inline/fragment_items_builder.cc
++++ b/third_party/blink/renderer/core/layout/inline/fragment_items_builder.cc
+@@ -10,6 +10,7 @@
+ #include "third_party/blink/renderer/core/layout/inline/inline_cursor.h"
+ #include "third_party/blink/renderer/core/layout/physical_box_fragment.h"
+ #include "third_party/blink/renderer/core/layout/svg/svg_text_layout_algorithm.h"
++#include "third_party/blink/renderer/platform/runtime_enabled_features.h"
+ 
+ namespace blink {
+ 
+@@ -149,6 +150,14 @@ void FragmentItemsBuilder::AddLine(const PhysicalLineBoxFragment& line_fragment,
+     const wtf_size_t annotation_line_start_index = items_.size();
+     const LayoutUnit line_height = annotation_line.metrics.LineHeight();
+     if (!annotation_line->FirstInFlowChild()) {
++      if (RuntimeEnabledFeatures::RubyDeferFloatsEnabled()) {
++        if (line_fragment.IsHiddenForPaint()) {
++          for (auto& item : *annotation_line.line_items) {
++            item.is_hidden_for_paint = true;
++          }
++        }
++        AddItems(base::span(*annotation_line.line_items));
++      }
+       continue;
+     }
+ 
+diff --git a/third_party/blink/renderer/core/layout/inline/inline_layout_algorithm.cc b/third_party/blink/renderer/core/layout/inline/inline_layout_algorithm.cc
+index 3d4c76ea99782324e4ad5c8a708ef3dd93371131..e645ac226a839584fd5b4ac12bb8882a3fd7c50b 100644
+--- a/third_party/blink/renderer/core/layout/inline/inline_layout_algorithm.cc
++++ b/third_party/blink/renderer/core/layout/inline/inline_layout_algorithm.cc
+@@ -518,6 +518,13 @@ void InlineLayoutAlgorithm::CreateLine(const LineLayoutOpportunity& opportunity,
+     PlaceFloatingObjects(line_box_metrics, opportunity,
+                          line_info->ComputeBlockStartAdjustment(), line_info,
+                          line_box);
++    if (RuntimeEnabledFeatures::RubyDeferFloatsEnabled()) {
++      for (const auto& annotation_line : line_container->AnnotationLineList()) {
++        PlaceFloatingObjects(line_box_metrics, opportunity,
++                             line_info->ComputeBlockStartAdjustment(),
++                             line_info, annotation_line.line_items);
++      }
++    }
+   }
+ 
+   // Apply any relative positioned offsets to *items* which have relative
+diff --git a/third_party/blink/renderer/core/layout/inline/line_breaker.cc b/third_party/blink/renderer/core/layout/inline/line_breaker.cc
+index 458d082b713db69a0440f0ced05e39828ee79d07..0026744b6d5abe5a62da59fd88b920fb391dd8e4 100644
+--- a/third_party/blink/renderer/core/layout/inline/line_breaker.cc
++++ b/third_party/blink/renderer/core/layout/inline/line_breaker.cc
+@@ -3581,6 +3581,13 @@ InlineItemResult* LineBreaker::AddRubyColumnResult(
+ 
+   column_result->text_offset.end = annotation_line_list[0].EndTextOffset();
+   column_result->should_create_line_box = true;
++  if (RuntimeEnabledFeatures::RubyDeferFloatsEnabled() &&
++      (HasUnpositionedFloats(base_line_info.Results()) ||
++       std::ranges::any_of(annotation_line_list, [](const LineInfo& line) {
++         return HasUnpositionedFloats(line.Results());
++       }))) {
++    column_result->has_unpositioned_floats = true;
++  }
+   column_result->can_break_after = CanBreakAfterRubyColumn(
+       *column_result, annotation_data_list[0].end_item_index);
+ 
+@@ -3730,6 +3737,15 @@ void LineBreaker::HandleFloat(const InlineItem& item,
+     return;
+   }
+ 
++  // Defer floats inside ruby sub-lines to InlineLayoutAlgorithm::CreateLine()
++  // because sub-LineBreakers use a temporary ExclusionSpace and sub-LineInfo
++  // whose parallel-flow break tokens are not propagated to the outer line.
++  if (parent_breaker_ && RuntimeEnabledFeatures::RubyDeferFloatsEnabled()) {
++    DCHECK(!float_break_token);
++    item_result->has_unpositioned_floats = true;
++    return;
++  }
++
+   // Make sure we populate the positioned_float inside the |item_result|.
+   const bool use_leading_float_item_index =
+       RuntimeEnabledFeatures::RubySkipLeadingFloatsEnabled();
+diff --git a/third_party/blink/renderer/core/layout/inline/logical_line_builder.cc b/third_party/blink/renderer/core/layout/inline/logical_line_builder.cc
+index c62b06aabd853d486909cfa143009b6e295e920f..7d81141d827c24f4bfd1d5cc10da67dd00708f11 100644
+--- a/third_party/blink/renderer/core/layout/inline/logical_line_builder.cc
++++ b/third_party/blink/renderer/core/layout/inline/logical_line_builder.cc
+@@ -21,6 +21,7 @@
+ #include "third_party/blink/renderer/core/layout/inline/text_fit_scale.h"
+ #include "third_party/blink/renderer/core/layout/layout_text_combine.h"
+ #include "third_party/blink/renderer/core/layout/logical_box_fragment.h"
++#include "third_party/blink/renderer/platform/runtime_enabled_features.h"
+ #include "third_party/blink/renderer/platform/text/bidi_paragraph.h"
+ 
+ namespace blink {
+@@ -670,6 +671,9 @@ void LogicalLineBuilder::PlaceRubyAnnotation(
+   }
+   annotation_builder.CreateLine(&annotation_line, line_items,
+                                 /* main_line_helper */ nullptr);
++  if (RuntimeEnabledFeatures::RubyDeferFloatsEnabled()) {
++    has_floating_items_ |= annotation_builder.HasFloatingItems();
++  }
+   ApplyLeftAndRightExpansion(insets.first, insets.second,
+                              base::span(*line_items));
+ 
+diff --git a/third_party/blink/renderer/platform/runtime_enabled_features.json5 b/third_party/blink/renderer/platform/runtime_enabled_features.json5
+index b18f5046a1fa3ab240ea06968f6e4b7f3bfb1879..11ae278bf79a1b92cc30c98f4ec167d9ccdfcb44 100644
+--- a/third_party/blink/renderer/platform/runtime_enabled_features.json5
++++ b/third_party/blink/renderer/platform/runtime_enabled_features.json5
+@@ -5133,6 +5133,11 @@
+       name: "RTCSvcScalabilityMode",
+       status: "stable",
+     },
++    {
++      // https://crbug.com/591253706
++      name: "RubyDeferFloats",
++      status: "stable",
++    },
+     {
+       // Prevents PositionLeadingFloats from positioning floats inside ruby
+       // columns, and verifies leading float item indices match in
+diff --git a/third_party/blink/web_tests/external/wpt/css/css-ruby/crashtests/fragmented-float-in-ruby.html b/third_party/blink/web_tests/external/wpt/css/css-ruby/crashtests/fragmented-float-in-ruby.html
+new file mode 100644
+index 0000000000000000000000000000000000000000..e6d3cc9379fcba5d197d3f7ac2d63fd12b08e510
+--- /dev/null
++++ b/third_party/blink/web_tests/external/wpt/css/css-ruby/crashtests/fragmented-float-in-ruby.html
+@@ -0,0 +1,35 @@
++<!DOCTYPE html>
++<link rel="help" href="https://drafts.csswg.org/css-ruby-1/">
++<link rel="help" href="https://issues.chromium.org/issues/591253706">
++<style>
++#rm { columns: 3; column-fill: auto; width: 600px; height: 100px; gap: 0; }
++.rg { display: inline; margin: 0; padding: 0; border: 0; min-inline-size: 0; }
++.rf { float: left; width: 180px; }
++.ra { float: left; width: 100px; height: 120px; contain: size; }
++.rd { container: d / inline-size; }
++.rcut { display: contents; }
++@container d (min-width: 150px) { .rcut { display: block; } }
++.i { container-type: inline-size; }
++</style>
++<div id="rm"></div>
++<script>
++const f = '<fieldset class="rg"><div class="rf"><div style="height: 10px"></div><div class="ra"></div><div class="rd"><div class="rcut"><div style="height: 150px"></div><div class="i"><div class="d">x</div></div></div></div></div></fieldset>';
++const cases = [
++  `a<ruby>b${f}<rt>c</rt></ruby>`,
++  `<ruby>${f}<rt></rt></ruby>a`,
++  `a<ruby>b<rt>c${f}</rt></ruby>`,
++  `a<ruby>b<rt>${f}</rt></ruby>`,
++];
++const rm = document.getElementById('rm');
++for (const html of cases) {
++  rm.innerHTML = `<div>${html}</div>`;
++  document.body.offsetTop;
++  rm.querySelector('.rg').style.display = 'contents';
++  document.body.offsetTop;
++  const i = rm.querySelector('.i');
++  const d = rm.querySelector('.d');
++  getComputedStyle(d).color;
++  d.style.color = i.style.color = 'red';
++  document.body.offsetTop;
++}
++</script>
+diff --git a/third_party/blink/web_tests/external/wpt/css/css-ruby/crashtests/unpositioned-float-in-ruby-text.html b/third_party/blink/web_tests/external/wpt/css/css-ruby/crashtests/unpositioned-float-in-ruby-text.html
+new file mode 100644
+index 0000000000000000000000000000000000000000..c882d7caa68193c23b995ea1ebb45e6b5af9643d
+--- /dev/null
++++ b/third_party/blink/web_tests/external/wpt/css/css-ruby/crashtests/unpositioned-float-in-ruby-text.html
+@@ -0,0 +1,31 @@
++<!DOCTYPE html>
++<link rel="help" href="https://drafts.csswg.org/css-ruby-1/">
++<link rel="help" href="https://issues.chromium.org/issues/591253706">
++<style>
++.rg { display: inline; margin: 0; padding: 0; border: 0; min-inline-size: 0; }
++.ra, .rf { float: left; width: 50px; height: 15px; }
++.rf { clear: both; }
++.ro { position: absolute; width: 50px; }
++.i { container-type: inline-size; }
++</style>
++<div id="host"></div>
++<script>
++const f = '<fieldset class="rg"><div class="ra"></div><div class="rf"><div class="ro"><div class="i"><div class="d">x</div></div></div></div></fieldset>';
++const cases = [
++  `<ruby>a<rt>b${f}</rt></ruby>`,
++  `<ruby>a<rt>${f}</rt></ruby>`,
++  `<ruby>a${f}<rt>b</rt></ruby>`,
++];
++const host = document.getElementById('host');
++for (const html of cases) {
++  host.innerHTML = `<div>${html}</div>`;
++  document.body.offsetTop;
++  host.querySelector('.rg').style.display = 'contents';
++  document.body.offsetTop;
++  const i = host.querySelector('.i');
++  const d = host.querySelector('.d');
++  getComputedStyle(d).color;
++  d.style.color = i.style.color = 'red';
++  document.body.offsetTop;
++}
++</script>

@@ -1,0 +1,84 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Arash Kazemi <arashk@chromium.org>
+Date: Fri, 4 Dec 2026 07:02:06 +0000
+Subject: [M156] [snapshot][sandbox] Prevent off-thread LocalIsolate::AsIsolate
+ calls
+
+Original change's description:
+> [snapshot][sandbox] Prevent off-thread LocalIsolate::AsIsolate calls
+>
+> LocalIsolate::AsIsolate is only allowed on the main thread. With
+> in-sandbox corruption, a background deserializer thread can still reach
+> it through RehashBasedOnMap, String::MakeThin, or
+> Deserializer::main_thread_isolate and corrupt out-of-sandbox state.
+>
+> This CL upgrades the check in LocalIsolate::AsIsolate to a SBXCHECK so
+> the single boundary catches all off-thread paths without per-caller
+> guards.
+>
+> TAG=agy
+>
+> Fixed: 590863690, 592453996
+> Change-Id: I462485237521204d05ae11d90d775bf3e4e1e377
+> Reviewed-on: https://chromium-review.googlesource.com/c/v8/v8/+/8880925
+> Reviewed-by: Jakob Linke <jgruber@chromium.org>
+> Commit-Queue: Arash Kazemi <arashk@chromium.org>
+> Cr-Commit-Position: refs/heads/main@{#113141}
+
+(cherry picked from commit bea67dfc76a6128694033b4b34335c24bbe16cd2)
+
+Bug: 593322268,590863690,592453996
+Change-Id: I462485237521204d05ae11d90d775bf3e4e1e377
+Reviewed-on: https://chromium-review.googlesource.com/c/v8/v8/+/8910693
+Reviewed-by: Jakob Linke <jgruber@chromium.org>
+Reviewed-by: Arash Kazemi <arashk@chromium.org>
+Commit-Queue: Arash Kazemi <arashk@chromium.org>
+Cr-Commit-Position: refs/branch-heads/15.6@{#216}
+Cr-Branched-From: b976f35da8356fcf4e5e176d1d810ba6a6f05718-refs/heads/15.6.75@{#1}
+Cr-Branched-From: a424b0597aab8e27f12ea4a700bae3961fa1a076-refs/heads/main@{#110135}
+
+diff --git a/src/execution/local-isolate.cc b/src/execution/local-isolate.cc
+index 440fe3354047f768db2d6387f50a32ce2a6c1b4c..a44b0a5536bbb8303de8482b4249c00bfd8de251 100644
+--- a/src/execution/local-isolate.cc
++++ b/src/execution/local-isolate.cc
+@@ -11,6 +11,7 @@
+ #include "src/handles/handles-inl.h"
+ #include "src/logging/local-logger.h"
+ #include "src/logging/runtime-call-stats-scope.h"
++#include "src/sandbox/check.h"
+ 
+ namespace v8 {
+ namespace internal {
+@@ -58,6 +59,12 @@ bool LocalIsolate::has_active_deserializer() const {
+ 
+ int LocalIsolate::GetNextScriptId() { return isolate_->GetNextScriptId(); }
+ 
++Isolate* LocalIsolate::AsIsolate() {
++  SBXCHECK(is_main_thread());
++  DCHECK_EQ(ThreadId::Current(), isolate_->thread_id());
++  return isolate_;
++}
++
+ class LocalBigIntPlatform final : public bigint::Platform {
+  public:
+   using digit_t = bigint::digit_t;
+diff --git a/src/execution/local-isolate.h b/src/execution/local-isolate.h
+index 515a57b38999f5f1e1d01b4467ae7990bd44c6e1..698859e5390a340813660253a9ebb2dede8ced48 100644
+--- a/src/execution/local-isolate.h
++++ b/src/execution/local-isolate.h
+@@ -148,12 +148,9 @@ class V8_EXPORT_PRIVATE LocalIsolate final : private HiddenLocalFactory {
+     return isolate_->GetJSDispatchTableSpaceFor(owning_slot);
+   }
+ 
+-  // AsIsolate is only allowed on the main-thread.
+-  Isolate* AsIsolate() {
+-    DCHECK(is_main_thread());
+-    DCHECK_EQ(ThreadId::Current(), isolate_->thread_id());
+-    return isolate_;
+-  }
++  // AsIsolate is only allowed on the main-thread. Kept out-of-line to avoid
++  // inlining the SBXCHECK into cold deserializer paths.
++  V8_NOINLINE Isolate* AsIsolate();
+   LocalIsolate* AsLocalIsolate() { return this; }
+ 
+   LocalIsolate* shared_space_isolate() const {

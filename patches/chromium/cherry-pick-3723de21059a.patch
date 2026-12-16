@@ -1,0 +1,123 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Dan Murphy <dmurph@chromium.org>
+Date: Mon, 7 Dec 2026 13:56:49 -0800
+Subject: [M156] [webapps] Guard ManifestUrlChanged against host destruction
+
+Original change's description:
+> [webapps] Guard ManifestUrlChanged against host destruction
+>
+> When ManifestManagerHost::ManifestUrlChanged() runs, it calls
+> PageImpl::UpdateManifestUrl(), which synchronously notifies
+> WebContentsObserver::DidUpdateWebManifestURL(). If an observer triggers
+> a synchronous navigation or early RenderFrameHost swap, the PageImpl and
+> its ManifestManagerHost PageUserData can be destroyed before
+> UpdateManifestUrl() returns. Previously, ManifestUrlChanged() then
+> called HasManifestSubscriptions() on the freed host (use-after-free),
+> and WebContentsImpl::OnManifestUrlChanged() continued iterating
+> remaining observers with a dangling RenderFrameHost*.
+>
+> Guard both sites against synchronous destruction:
+> - Capture a WeakPtr<ManifestManagerHost> across UpdateManifestUrl() in
+>   ManifestManagerHost::ManifestUrlChanged() and return early if
+>   destroyed.
+> - Add WebContentsObserverList::NotifyDidUpdateWebManifestURL(), which
+>   preserves is_notifying_observers_, takes the manifest URL by value so
+>   it cannot alias page state, and stops notifying remaining observers if
+>   the PageImpl is destroyed or is no longer primary.
+>
+> Add regression browser tests covering page destruction, host-only
+> deletion, and early RenderFrameHost swap during observer dispatch.
+>
+> Fixed: 591378380
+> Change-Id: Ibdf25ea2f5644863942b785534d44cf3643ad46d
+> Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8886345
+> Commit-Queue: Daniel Murphy <dmurph@chromium.org>
+> Reviewed-by: Bo Liu <boliu@chromium.org>
+> Cr-Commit-Position: refs/heads/main@{#1759781}
+
+(cherry picked from commit c89d20515041b731225d2801a8f2e2ae59c50ef4)
+
+Bug: 592896572,591378380
+Change-Id: Ibdf25ea2f5644863942b785534d44cf3643ad46d
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8892024
+Reviewed-by: Bo Liu <boliu@chromium.org>
+Commit-Queue: Daniel Murphy <dmurph@chromium.org>
+Cr-Commit-Position: refs/branch-heads/8078@{#2627}
+Cr-Branched-From: c50edc4214d81e4f944c3415d55104a49e46d214-refs/heads/main@{#1706539}
+
+Electron adaptation notes (43-x-y):
+- content/browser/manifest/manifest_browsertest.cc: conflicting non-shipping (test/doc/build-list or chrome-browser-only) file; kept the branch version, dropping the upstream hunks for this file. The code hunks applied as upstream.
+
+diff --git a/content/browser/manifest/manifest_manager_host.cc b/content/browser/manifest/manifest_manager_host.cc
+index eb8b13688c6ed4e99a2e19fe88dc211ede16f13d..fc43bbebf297156dd60869bde0612b2ab125302f 100644
+--- a/content/browser/manifest/manifest_manager_host.cc
++++ b/content/browser/manifest/manifest_manager_host.cc
+@@ -367,7 +367,13 @@ void ManifestManagerHost::OnRequestManifestAndErrors(
+ 
+ void ManifestManagerHost::ManifestUrlChanged(const GURL& manifest_url) {
+   last_manifest_success_result_ = std::nullopt;
++  base::WeakPtr<ManifestManagerHost> weak_this = weak_factory_.GetWeakPtr();
+   static_cast<PageImpl&>(page()).UpdateManifestUrl(manifest_url);
++  // Updating the manifest URL synchronously notifies WebContentsObservers,
++  // which may replace or destroy the Page and this host.
++  if (!weak_this) {
++    return;
++  }
+   if (HasManifestSubscriptions()) {
+     MaybeFetchManifestForSubscriptions();
+   }
+diff --git a/content/browser/web_contents/web_contents_impl.cc b/content/browser/web_contents/web_contents_impl.cc
+index 4f3c08f3458359178d98d1afa6f950ddf849ebeb..47f5ba4c907d0c64063590a67628047681fb53e6 100644
+--- a/content/browser/web_contents/web_contents_impl.cc
++++ b/content/browser/web_contents/web_contents_impl.cc
+@@ -1248,6 +1248,22 @@ void WebContentsImpl::WebContentsObserverList::
+   }
+ }
+ 
++void WebContentsImpl::WebContentsObserverList::NotifyDidUpdateWebManifestURL(
++    PageImpl& page,
++    GURL manifest_url) {
++  TRACE_EVENT0(TRACE_DISABLED_BY_DEFAULT("content.verbose"),
++               "WebContentsObserverList::NotifyDidUpdateWebManifestURL");
++  base::AutoReset<bool> scope(&is_notifying_observers_, true);
++  base::WeakPtr<PageImpl> weak_page = page.GetWeakPtrImpl();
++  for (WebContentsObserver& observer : observers_) {
++    if (!weak_page || !weak_page->IsPrimary()) {
++      return;
++    }
++    observer.DidUpdateWebManifestURL(&weak_page->GetMainDocument(),
++                                     manifest_url);
++  }
++}
++
+ // WebContentsImpl -------------------------------------------------------------
+ 
+ namespace {
+@@ -2458,8 +2474,7 @@ void WebContentsImpl::OnManifestUrlChanged(PageImpl& page) {
+   OPTIONAL_TRACE_EVENT2("content", "WebContentsImpl::NotifyManifestUrlChanged",
+                         "render_frame_host", &page.GetMainDocument(),
+                         "manifest_url", manifest_url);
+-  observers_.NotifyObservers(&WebContentsObserver::DidUpdateWebManifestURL,
+-                             &page.GetMainDocument(), *manifest_url);
++  observers_.NotifyDidUpdateWebManifestURL(page, std::move(*manifest_url));
+ }
+ 
+ WebUI* WebContentsImpl::GetWebUI() {
+diff --git a/content/browser/web_contents/web_contents_impl.h b/content/browser/web_contents/web_contents_impl.h
+index 803df9188107f51887d27765e490e31c546b3fc6..ddca9fb6ee1ffbc48034216f7c11ba5ff619ca81 100644
+--- a/content/browser/web_contents/web_contents_impl.h
++++ b/content/browser/web_contents/web_contents_impl.h
+@@ -1903,6 +1903,13 @@ class CONTENT_EXPORT WebContentsImpl
+         NavigationObserverMethod observer_method,
+         NavigationHandle* navigation_handle);
+ 
++    // Notifies observers via DidUpdateWebManifestURL() while `page` remains
++    // alive and primary. Stops immediately if an observer destroys `page` or
++    // causes it to stop being the primary page (for example, via a synchronous
++    // navigation or early RenderFrameHost swap), preventing subsequent
++    // observers from receiving a dangling RenderFrameHost*.
++    void NotifyDidUpdateWebManifestURL(PageImpl& page, GURL manifest_url);
++
+     // Exposed to deal with IPC message handlers which need to stop iteration
+     // early.
+     const base::ObserverList<

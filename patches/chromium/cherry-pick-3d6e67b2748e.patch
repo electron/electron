@@ -1,0 +1,429 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: David Baron <dbaron@chromium.org>
+Date: Fri, 4 Dec 2026 19:19:38 -0800
+Subject: Share removal logic between RemoveChild() and ParserRemoveChild()
+
+ContainerNode::ParserRemoveChild() previously duplicated
+ContainerNode::RemoveChild() and omitted several pre-removal steps,
+including Document::RemoveFocusedElementOfSubtree(),
+ContainerNode::WillRemoveChild() (which runs
+Document::NodeWillBeRemoved() and
+DisplayLockContext::NotifyWillDisconnect()),
+ShouldMergeCombinedTextAfterRemoval(), and CHECK(IsInParentChildList()).
+
+As a result, parser-initiated removals (such as in the HTML adoption
+agency algorithm) left stale state in Selection, live Ranges,
+NodeIterators, slot assignment, StyleEngine, EventHandler, DragCaret,
+and focus tracking. For example, a frame selection could retain an
+endpoint inside an <input>'s UA shadow root across document adoption,
+and a <slot> could retain a stale assigned node.
+
+Fixed: 593211514
+Change-Id: I6a152baa9a03292b9cc8972b5710034959409f06
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8901088
+Reviewed-by: Mason Freed <masonf@chromium.org>
+Commit-Queue: David Baron <dbaron@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#1763534}
+
+Electron adaptation notes (43-x-y):
+- third_party/blink/renderer/core/dom/container_node.cc: RemoveChild() and ParserRemoveChild() on this branch additionally held an HTMLFrameOwnerElement::PluginDisposeSuspendScope (both) and, from the earlier port of 8883745, a SlotAssignmentRecalcForbiddenScope around RemoveBetween()/NotifyNodeRemoved() (upstream placed that scope inside RemoveChildInternal() later); both scopes were folded into the new shared RemoveChildInternal() so neither path loses them, and the two call sites were resolved to the upstream form. The parser path's former inline ChildFrameDisconnector / ChildListMutationScope / probe calls are now performed by WillRemoveChild() as upstream (ParserRemoveChild() CHECKs no atomic move is in progress, so WillRemoveChild()'s conditional disconnect is equivalent).
+- third_party/blink/renderer/core/dom/container_node.h: kept the branch's RemoveDetachedChildrenInContainer()/AddChildNodesToDeletionQueue() declarations next to the new RemoveChildInternal() declaration.
+
+diff --git a/third_party/blink/renderer/core/dom/container_node.cc b/third_party/blink/renderer/core/dom/container_node.cc
+index 4f3b616446dd8ae39d1c781c268332a657c879c7..826fb99eb96a8bd8fffd2bb5ce5521c20fe44be2 100644
+--- a/third_party/blink/renderer/core/dom/container_node.cc
++++ b/third_party/blink/renderer/core/dom/container_node.cc
+@@ -1017,35 +1017,29 @@ static bool ShouldMergeCombinedTextAfterRemoval(const Node& old_child) {
+   return false;
+ }
+ 
+-Node* ContainerNode::RemoveChild(Node* old_child,
+-                                 ExceptionState& exception_state) {
+-  // NotFoundError: Raised if oldChild is not a child of this node.
+-  if (!old_child || old_child->parentNode() != this) {
+-    exception_state.ThrowDOMException(
+-        DOMExceptionCode::kNotFoundError,
+-        "The node to be removed is not a child of this node.");
+-    return nullptr;
+-  }
++bool ContainerNode::RemoveChildInternal(Node& old_child,
++                                        ChildrenChangeSource change_source,
++                                        ExceptionState* exception_state) {
+   // Reject generated PseudoElements (which set parentNode() to their
+   // originating element without being linked in its child list).
+-  CHECK(IsInParentChildList(*old_child));
+-
+-  Node* child = old_child;
++  CHECK(IsInParentChildList(old_child));
+ 
+-  GetDocument().RemoveFocusedElementOfSubtree(*child);
++  GetDocument().RemoveFocusedElementOfSubtree(old_child);
+ 
+   // Events fired when blurring currently focused node might have moved this
+   // child into a different parent.
+-  if (child->parentNode() != this) {
+-    exception_state.ThrowDOMException(
+-        DOMExceptionCode::kNotFoundError,
+-        "The node to be removed is no longer a "
+-        "child of this node. Perhaps it was moved "
+-        "in a 'blur' event handler?");
+-    return nullptr;
++  if (old_child.parentNode() != this) {
++    if (exception_state) {
++      exception_state->ThrowDOMException(
++          DOMExceptionCode::kNotFoundError,
++          "The node to be removed is no longer a "
++          "child of this node. Perhaps it was moved "
++          "in a 'blur' event handler?");
++    }
++    return false;
+   }
+ 
+-  WillRemoveChild(*child);
++  WillRemoveChild(old_child);
+ 
+   // TODO(crbug.com/927646): |WillRemoveChild()| may dispatch events that set
+   // focus to a node that will be detached, leaving behind a detached focused
+@@ -1053,36 +1047,52 @@ Node* ContainerNode::RemoveChild(Node* old_child,
+ 
+   // Synchronous events like `blur` might have moved this child into a
+   // different parent.
+-  if (child->parentNode() != this) {
+-    exception_state.ThrowDOMException(
+-        DOMExceptionCode::kNotFoundError,
+-        "The node to be removed is no longer a child of this node. Perhaps it "
+-        "was moved in response to a mutation?");
+-    return nullptr;
++  if (old_child.parentNode() != this) {
++    if (exception_state) {
++      exception_state->ThrowDOMException(
++          DOMExceptionCode::kNotFoundError,
++          "The node to be removed is no longer a child of this node. Perhaps "
++          "it was moved in response to a mutation?");
++    }
++    return false;
+   }
+ 
+   if (!GetForceReattachLayoutTree() &&
+-      ShouldMergeCombinedTextAfterRemoval(*child)) [[unlikely]] {
++      ShouldMergeCombinedTextAfterRemoval(old_child)) [[unlikely]] {
+     SetForceReattachLayoutTree();
+   }
+ 
++  HTMLFrameOwnerElement::PluginDisposeSuspendScope suspend_plugin_dispose;
++  TreeOrderedMap::RemoveScope tree_remove_scope;
++  StyleEngine& engine = GetDocument().GetStyleEngine();
++  StyleEngine::DetachLayoutTreeScope detach_scope(engine);
++  Node* prev = old_child.previousSibling();
++  Node* next = old_child.nextSibling();
+   {
+-    HTMLFrameOwnerElement::PluginDisposeSuspendScope suspend_plugin_dispose;
+-    TreeOrderedMap::RemoveScope tree_remove_scope;
+-    StyleEngine& engine = GetDocument().GetStyleEngine();
+-    StyleEngine::DetachLayoutTreeScope detach_scope(engine);
+-    Node* prev = child->previousSibling();
+-    Node* next = child->nextSibling();
+-    {
+-      SlotAssignmentRecalcForbiddenScope forbid_slot_recalc;
+-      StyleEngine::DOMRemovalScope style_scope(engine);
+-      RemoveBetween(prev, next, *child);
+-      NotifyNodeRemoved(*child);
+-    }
+-    ChildrenChanged(ChildrenChange::ForRemoval(*child, prev, next,
+-                                               ChildrenChangeSource::kAPI));
++    SlotAssignmentRecalcForbiddenScope forbid_slot_recalc;
++    StyleEngine::DOMRemovalScope style_scope(engine);
++    RemoveBetween(prev, next, old_child);
++    NotifyNodeRemoved(old_child);
+   }
+-  return child;
++  ChildrenChanged(
++      ChildrenChange::ForRemoval(old_child, prev, next, change_source));
++  return true;
++}
++
++Node* ContainerNode::RemoveChild(Node* old_child,
++                                 ExceptionState& exception_state) {
++  // NotFoundError: Raised if oldChild is not a child of this node.
++  if (!old_child || old_child->parentNode() != this) {
++    exception_state.ThrowDOMException(
++        DOMExceptionCode::kNotFoundError,
++        "The node to be removed is not a child of this node.");
++    return nullptr;
++  }
++  if (!RemoveChildInternal(*old_child, ChildrenChangeSource::kAPI,
++                           &exception_state)) {
++    return nullptr;
++  }
++  return old_child;
+ }
+ 
+ Node* ContainerNode::RemoveChild(Node* old_child) {
+@@ -1126,36 +1136,9 @@ void ContainerNode::RemoveBetween(Node* previous_child,
+ void ContainerNode::ParserRemoveChild(Node& old_child) {
+   DCHECK_EQ(old_child.parentNode(), this);
+   DCHECK(!old_child.IsDocumentFragment());
+-
+-  // This may cause arbitrary Javascript execution via onunload handlers.
+   CHECK(!GetDocument().StatePreservingAtomicMoveInProgress());
+-  if (old_child.ConnectedSubframeCount()) {
+-    ChildFrameDisconnector(
+-        old_child, ChildFrameDisconnector::DisconnectReason::kDisconnectSelf)
+-        .Disconnect();
+-  }
+-  if (old_child.parentNode() != this)
+-    return;
+-
+-  ChildListMutationScope(*this).WillRemoveChild(old_child);
+-  old_child.NotifyMutationObserversNodeWillDetach();
+-
+-  probe::WillRemoveDOMNode(&old_child);
+-
+-  HTMLFrameOwnerElement::PluginDisposeSuspendScope suspend_plugin_dispose;
+-  TreeOrderedMap::RemoveScope tree_remove_scope;
+-  StyleEngine& engine = GetDocument().GetStyleEngine();
+-  StyleEngine::DetachLayoutTreeScope detach_scope(engine);
+-
+-  Node* prev = old_child.previousSibling();
+-  Node* next = old_child.nextSibling();
+-  {
+-    StyleEngine::DOMRemovalScope style_scope(engine);
+-    RemoveBetween(prev, next, old_child);
+-    NotifyNodeRemoved(old_child);
+-  }
+-  ChildrenChanged(ChildrenChange::ForRemoval(old_child, prev, next,
+-                                             ChildrenChangeSource::kParser));
++  RemoveChildInternal(old_child, ChildrenChangeSource::kParser,
++                      /*exception_state=*/nullptr);
+ }
+ 
+ // This differs from other remove functions because it forcibly removes all the
+diff --git a/third_party/blink/renderer/core/dom/container_node.h b/third_party/blink/renderer/core/dom/container_node.h
+index 4897bdc89fd533802ddf6417a9a48bdc291dbb67..178c766029f22fce587ca4ccc7947eb03a9e09f1 100644
+--- a/third_party/blink/renderer/core/dom/container_node.h
++++ b/third_party/blink/renderer/core/dom/container_node.h
+@@ -535,6 +535,9 @@ class CORE_EXPORT ContainerNode : public Node {
+   void WillRemoveChild(Node& child);
+   void RemoveDetachedChildrenInContainer(ContainerNode&);
+   void AddChildNodesToDeletionQueue(Node*&, Node*&, ContainerNode&);
++  bool RemoveChildInternal(Node& old_child,
++                           ChildrenChangeSource,
++                           ExceptionState*);
+ 
+   void NotifyNodeInserted(Node&,
+                           ChildrenChangeSource = ChildrenChangeSource::kAPI);
+diff --git a/third_party/blink/web_tests/external/wpt/html/syntax/parsing/adoption-agency-remove-steps.html b/third_party/blink/web_tests/external/wpt/html/syntax/parsing/adoption-agency-remove-steps.html
+new file mode 100644
+index 0000000000000000000000000000000000000000..a01d6508c51b3190856e05a4d629dd191527de1b
+--- /dev/null
++++ b/third_party/blink/web_tests/external/wpt/html/syntax/parsing/adoption-agency-remove-steps.html
+@@ -0,0 +1,209 @@
++<!DOCTYPE html>
++<meta charset="utf-8">
++<title>Adoption agency runs DOM removal steps when removing nodes</title>
++<link rel="help" href="https://html.spec.whatwg.org/multipage/parsing.html#adoption-agency-algorithm">
++<link rel="help" href="https://dom.spec.whatwg.org/#concept-node-remove">
++<script src="/resources/testharness.js"></script>
++<script src="/resources/testharnessreport.js"></script>
++<body>
++<script>
++function createFrame(t) {
++  const iframe = document.createElement('iframe');
++  document.body.appendChild(iframe);
++  t.add_cleanup(() => iframe.remove());
++  return iframe;
++}
++
++// Helper: creates an open HTML parser with <div><b><section>... and moves
++// <div> inside <section> so that writing '</b>' causes the adoption agency
++// algorithm to remove <section> without re-inserting it (cycle avoidance).
++function setupCycleRemoval(doc, innerHtml = '') {
++  doc.open();
++  doc.write('<!doctype html><p>ab</p><div><b><section>' + innerHtml);
++  const p = doc.querySelector('p');
++  const div = doc.querySelector('div');
++  const section = doc.querySelector('section');
++  doc.body.append(section);
++  section.append(div);
++  return { p, div, section };
++}
++
++test(t => {
++  const doc = document.implementation.createHTMLDocument('');
++  doc.open();
++  doc.write('<div id="o"><b><section id="c">hello');
++  const o = doc.getElementById('o');
++  const c = doc.getElementById('c');
++  const other = doc.createElement('div');
++  doc.body.append(other);
++  other.append(c);
++
++  const range = doc.createRange();
++  range.selectNodeContents(c);
++  assert_equals(range.startContainer, c);
++
++  // Adoption agency removes `c` from `other` before appending it to `o`.
++  doc.write('</b>');
++  doc.close();
++
++  assert_equals(c.parentNode, o);
++  assert_equals(range.startContainer, other,
++    'live Range startContainer should be updated when parser removes node');
++  assert_equals(range.endContainer, other,
++    'live Range endContainer should be updated when parser removes node');
++  assert_true(range.collapsed,
++    'live Range should collapse when its container is removed by the parser');
++}, 'Adoption agency reparenting updates live Range');
++
++test(t => {
++  const doc = document.implementation.createHTMLDocument('');
++  const { section } = setupCycleRemoval(doc, '<span>text</span>');
++  const span = section.firstChild;
++
++  const range = doc.createRange();
++  range.selectNodeContents(span);
++
++  doc.write('</b>');
++  doc.close();
++
++  assert_false(section.isConnected);
++  assert_equals(range.startContainer, doc.body,
++    'live Range should move to parent when adoption agency removes ancestor');
++  assert_true(range.collapsed);
++}, 'Adoption agency cycle removal updates live Range');
++
++test(t => {
++  const doc = document.implementation.createHTMLDocument('');
++  const { p, section } = setupCycleRemoval(doc, '<span>text</span>');
++  const span = section.firstChild;
++
++  const iterator = doc.createNodeIterator(doc.body, NodeFilter.SHOW_ELEMENT);
++  let node;
++  while ((node = iterator.nextNode()) && node !== span) {}
++  assert_equals(iterator.referenceNode, span);
++
++  doc.write('</b>');
++  doc.close();
++
++  assert_false(section.isConnected);
++  assert_equals(iterator.referenceNode, p.firstChild,
++    'NodeIterator referenceNode should be updated when parser removes ancestor');
++}, 'Adoption agency removal updates NodeIterator');
++
++test(t => {
++  const iframe = createFrame(t);
++  const doc = iframe.contentDocument;
++  const { section } = setupCycleRemoval(doc, '<input value="abc">');
++  const input = section.firstChild;
++  input.focus();
++  assert_equals(doc.activeElement, input);
++
++  doc.write('</b>');
++  doc.close();
++
++  assert_false(section.isConnected);
++  assert_not_equals(doc.activeElement, input,
++    'activeElement should be cleared when parser removes focused subtree');
++}, 'Adoption agency removal clears focused element');
++
++test(t => {
++  const iframe = createFrame(t);
++  const doc = iframe.contentDocument;
++  const selection = iframe.contentWindow.getSelection();
++  const { p, section } = setupCycleRemoval(doc, '<span>cd</span>');
++  const span = section.firstChild;
++
++  const range = doc.createRange();
++  range.setStart(p.firstChild, 0);
++  range.setEnd(span.firstChild, 2);
++  selection.removeAllRanges();
++  selection.addRange(range);
++  assert_equals(selection.rangeCount, 1);
++  assert_equals(selection.focusNode, span.firstChild);
++
++  // Adoption agency drops `section` from `doc`.
++  doc.write('</b>');
++  doc.close();
++
++  assert_false(section.isConnected);
++  assert_false(section.contains(selection.focusNode),
++    'Selection focusNode must not remain inside parser-removed subtree');
++  assert_equals(selection.focusNode, doc.body,
++    'Selection focusNode should move to parent when parser removes subtree');
++}, 'Adoption agency cycle removal updates Selection');
++
++test(t => {
++  const iframe = createFrame(t);
++  const doc = iframe.contentDocument;
++  const selection = iframe.contentWindow.getSelection();
++  const { p, section } = setupCycleRemoval(doc, '<input value="abc">');
++  const input = section.firstChild;
++
++  input.focus();
++  input.setSelectionRange(1, 2);
++  assert_equals(selection.rangeCount, 1);
++  selection.getRangeAt(0).setStart(p.firstChild, 0);
++  input.blur();
++
++  // Adoption agency drops `section` from `doc`.
++  doc.write('</b>');
++  doc.close();
++
++  const hostContainer = document.createElement('section');
++  document.body.append(hostContainer);
++  t.add_cleanup(() => hostContainer.remove());
++  hostContainer.append(section);
++
++  input.focus();
++  input.select();
++  document.execCommand('delete');
++  const composedRanges = selection.getComposedRanges();
++  const endContainer = composedRanges.length ? composedRanges[0].endContainer : null;
++  selection.removeAllRanges();
++  // Re-attach the text node deleted above into the input's UA shadow root so
++  // that if `endContainer` was leaked while detached, `getRootNode().host`
++  // exposes `input`.
++  document.execCommand('undo');
++
++  if (endContainer) {
++    const root = endContainer.getRootNode();
++    assert_not_equals(root.host, input,
++      'Selection must not retain endpoint inside UA shadow root after parser removal');
++  }
++}, 'Adoption agency removal updates Selection and does not leak UA shadow root');
++
++promise_test(async t => {
++  const doc = document.implementation.createHTMLDocument('');
++  doc.open();
++  doc.write('<div id="o"><b><section id="c">');
++  const o = doc.getElementById('o');
++  const c = doc.getElementById('c');
++
++  const host = doc.createElement('div');
++  const shadow = host.attachShadow({ mode: 'open' });
++  const slot = doc.createElement('slot');
++  shadow.append(slot);
++  doc.body.append(host);
++  host.append(c);
++  assert_array_equals(slot.assignedNodes(), [c]);
++
++  let slotChangeFired = false;
++  slot.addEventListener('slotchange', () => {
++    slotChangeFired = true;
++  });
++
++  // Flush any initial slotchange microtask before parser removal.
++  await Promise.resolve();
++  slotChangeFired = false;
++
++  // Adoption agency removes `c` from `host` and appends it to `o`.
++  doc.write('</b>');
++  doc.close();
++
++  assert_equals(c.parentNode, o);
++  assert_array_equals(slot.assignedNodes(), []);
++  await Promise.resolve();
++  assert_true(slotChangeFired,
++    'slotchange event should fire when parser removes a slotted child');
++}, 'Adoption agency removal fires slotchange event on previously assigned slot');
++</script>

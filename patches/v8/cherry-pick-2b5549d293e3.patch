@@ -1,0 +1,510 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Thibaud Michaud <thibaudm@chromium.org>
+Date: Thu, 10 Dec 2026 18:09:51 +0100
+Subject: [M156] [compiler] Address pushed gap-resolver temp slots via SP
+
+Original change's description:
+> [compiler] Address pushed gap-resolver temp slots via SP
+>
+> When resolving move cycles, CodeGenerator::Push and Pop allocate
+> temporary stack slots by decrementing SP, updating sp_delta, and
+> encoding them as STACK_SLOT operands with slot_id >=
+> frame_->GetTotalFrameSlotCount(). Previously,
+> FrameAccessState::GetFrameOffset addressed all slots relative to FP
+> whenever access_frame_with_fp() was true, so after dynamic SP
+> adjustments (kArchPrepareCallCFunction or kArchSetStackPointer)
+> temporary slots aliased the saved SP / C-call argument area or the
+> previous stack instead of the pushed slot.
+>
+> Address slots below the static frame relative to SP in GetFrameOffset,
+> where any prior dynamic SP shift cancels out against slot_id.
+>
+> TAG=agy
+> CONV=37fcbfa5-6edc-4e8a-9a11-848f64ae9253
+>
+> Fixed: 592265138
+> Change-Id: Ic8e4c469bb119f5b6632a605ef536f1fed64e51b
+> Reviewed-on: https://chromium-review.googlesource.com/c/v8/v8/+/8892974
+> Reviewed-by: Clemens Backes <clemensb@chromium.org>
+> Commit-Queue: Thibaud Michaud <thibaudm@chromium.org>
+> Cr-Commit-Position: refs/heads/main@{#113121}
+
+(cherry picked from commit 154c344c9082428d2619dac18856c1b41eafb93c)
+
+Bug: 593677369,592265138
+Change-Id: Ic8e4c469bb119f5b6632a605ef536f1fed64e51b
+Reviewed-on: https://chromium-review.googlesource.com/c/v8/v8/+/8941864
+Reviewed-by: Jakob Linke <jgruber@chromium.org>
+Commit-Queue: Thibaud Michaud <thibaudm@chromium.org>
+Cr-Commit-Position: refs/branch-heads/15.6@{#228}
+Cr-Branched-From: b976f35da8356fcf4e5e176d1d810ba6a6f05718-refs/heads/15.6.75@{#1}
+Cr-Branched-From: a424b0597aab8e27f12ea4a700bae3961fa1a076-refs/heads/main@{#110135}
+
+diff --git a/src/compiler/frame.cc b/src/compiler/frame.cc
+index 3681201761187ed6ee2138445647158b1b4f096f..182142f99371664f995d403d1371050edaf87a04 100644
+--- a/src/compiler/frame.cc
++++ b/src/compiler/frame.cc
+@@ -56,10 +56,16 @@ void FrameAccessState::SetFrameAccessToDefault() {
+ 
+ FrameOffset FrameAccessState::GetFrameOffset(int spill_slot) const {
+   const int frame_offset = FrameSlotToFPOffset(spill_slot);
+-  if (access_frame_with_fp()) {
++  if (access_frame_with_fp() && spill_slot < frame_->GetTotalFrameSlotCount()) {
+     return FrameOffset::FromFramePointer(frame_offset);
+   } else {
+-    // No frame. Retrieve all parameters relative to stack pointer.
++    // Either there is no frame (or we are accessing relative to SP), or this is
++    // a temporary stack slot pushed below the frame (e.g., by GapResolver).
++    // Temporary stack slots must always be addressed relative to SP because SP
++    // may have been dynamically adjusted (e.g., aligned by PrepareCallCFunction
++    // or switched by SetStackPointer), in which case FP-relative addressing
++    // would not reach the pushed slot.
++    DCHECK_IMPLIES(access_frame_with_fp(), has_frame());
+     int sp_offset = frame_offset + GetSPToFPOffset();
+     DCHECK_GE(sp_offset, 0);
+     return FrameOffset::FromStackPointer(sp_offset);
+diff --git a/test/cctest/compiler/test-code-generator.cc b/test/cctest/compiler/test-code-generator.cc
+index 1f87069b92c17041a10cf029256df098ca1830b9..0c64f556f8e400ed8ec87de0352cc704b17f7454 100644
+--- a/test/cctest/compiler/test-code-generator.cc
++++ b/test/cctest/compiler/test-code-generator.cc
+@@ -4,6 +4,7 @@
+ 
+ #include <algorithm>
+ #include <optional>
++#include <utility>
+ 
+ #include "src/base/utils/random-number-generator.h"
+ #include "src/codegen/assembler-inl.h"
+@@ -2156,6 +2157,432 @@ TEST(GapMoveCycleMixedGpRep) {
+ }
+ #endif  // V8_TARGET_ARCH_64_BIT
+ 
++#if V8_TARGET_ARCH_X64 || V8_TARGET_ARCH_IA32 || V8_TARGET_ARCH_ARM || \
++    (V8_ENABLE_WEBASSEMBLY && V8_TARGET_ARCH_ARM64)
++namespace {
++
++constexpr uint64_t kGapTempVal0 = 0x4004000011111111ULL;
++constexpr uint64_t kGapTempVal1 = 0x4010000022222222ULL;
++constexpr uint64_t kGapTempVal2 = 0x4018000033333333ULL;
++constexpr uint64_t kGapTempVal3 = 0x4020000044444444ULL;
++
++// Shared harness for regression tests verifying that GapResolver temporary
++// stack slots pushed while SP differs dynamically from FP are addressed via SP.
++struct GapMoveTempSlotHarness {
++  Isolate* isolate;
++  HandleScope handles;
++  Zone zone;
++  CallDescriptor* desc;
++  Linkage linkage;
++  ZoneVector<InstructionBlock*> blocks;
++  InstructionSequence sequence;
++  Frame frame;
++  const RegisterConfiguration* config = RegisterConfiguration::Default();
++  BitVector* allocated_regs;
++  BitVector* allocated_double_regs;
++
++  // 4 contiguous pointer-sized slots for the multi-cycle bailout pattern.
++  int multi_base;
++  AllocatedOperand pair_lo;
++  AllocatedOperand pair_hi;
++  AllocatedOperand slot0;
++  AllocatedOperand slot1;
++  AllocatedOperand slot2;
++  AllocatedOperand slot3;
++
++  static CallDescriptor* CreateDescriptor(Zone* zone) {
++    MachineSignature::Builder sig_builder(zone, 1, 0);
++    sig_builder.AddReturn(MachineType::IntPtr());
++    return Linkage::GetSimplifiedCDescriptor(
++        zone, sig_builder.Get(), CallDescriptor::kInitializeRootRegister);
++  }
++
++  static ZoneVector<InstructionBlock*> CreateBlocks(Zone* zone) {
++    ZoneVector<InstructionBlock*> blocks(zone);
++    InstructionBlock* block = zone->New<InstructionBlock>(
++        zone, RpoNumber::FromInt(0), RpoNumber::Invalid(), RpoNumber::Invalid(),
++        RpoNumber::Invalid(), false, false);
++    block->mark_needs_frame();
++    block->mark_must_construct_frame();
++    blocks.push_back(block);
++    return blocks;
++  }
++
++  GapMoveTempSlotHarness(Isolate* isolate, bool invalidates_sp)
++      : isolate(isolate),
++        handles(isolate),
++        zone(isolate->allocator(), ZONE_NAME),
++        desc(CreateDescriptor(&zone)),
++        linkage(desc),
++        blocks(CreateBlocks(&zone)),
++        sequence(isolate, &zone, &blocks),
++        frame(desc->CalculateFixedFrameSize(CodeKind::FOR_TESTING), &zone),
++        allocated_regs(
++            zone.New<BitVector>(config->num_general_registers(), &zone)),
++        allocated_double_regs(
++            zone.New<BitVector>(config->num_double_registers(), &zone)),
++        multi_base(
++            frame.AllocateSpillSlot(4 * kSystemPointerSize, kSimd128Size) - 3),
++        pair_lo(LocationOperand::STACK_SLOT,
++                kSystemPointerSize == 8 ? MachineRepresentation::kSimd128
++                                        : MachineRepresentation::kFloat64,
++                multi_base + 1),
++        pair_hi(LocationOperand::STACK_SLOT,
++                kSystemPointerSize == 8 ? MachineRepresentation::kSimd128
++                                        : MachineRepresentation::kFloat64,
++                multi_base + 3),
++        slot0(LocationOperand::STACK_SLOT, MachineType::PointerRepresentation(),
++              multi_base + 0),
++        slot1(LocationOperand::STACK_SLOT, MachineType::PointerRepresentation(),
++              multi_base + 1),
++        slot2(LocationOperand::STACK_SLOT, MachineType::PointerRepresentation(),
++              multi_base + 2),
++        slot3(LocationOperand::STACK_SLOT, MachineType::PointerRepresentation(),
++              multi_base + 3) {
++    if (invalidates_sp) frame.set_invalidates_sp();
++    sequence.StartBlock(RpoNumber::FromInt(0));
++  }
++
++  ConstantOperand AddPtrConstant(intptr_t val) {
++    int vreg = sequence.NextVirtualRegister();
++#if V8_TARGET_ARCH_64_BIT
++    sequence.AddConstant(vreg, Constant(static_cast<int64_t>(val)));
++#else
++    sequence.AddConstant(vreg, Constant(static_cast<int32_t>(val)));
++#endif
++    return ConstantOperand(vreg);
++  }
++
++  void InitMultiSlots(ParallelMove* moves) {
++    moves->AddMove(AddPtrConstant(static_cast<intptr_t>(kGapTempVal0)), slot0);
++    moves->AddMove(AddPtrConstant(static_cast<intptr_t>(kGapTempVal1)), slot1);
++    moves->AddMove(AddPtrConstant(static_cast<intptr_t>(kGapTempVal2)), slot2);
++    moves->AddMove(AddPtrConstant(static_cast<intptr_t>(kGapTempVal3)), slot3);
++  }
++
++  // Multi-cycle parallel move where slot2 -> slot0 is shared by two cycles,
++  // forcing GapResolver::PerformMove to Push(slot2) and later read the returned
++  // scratch operand via AssembleMove.
++  void AddMultiCycleMoves(ParallelMove* gap) const {
++    gap->AddMove(slot2, slot0);
++    gap->AddMove(pair_lo, pair_hi);
++    gap->AddMove(slot0, slot1);
++  }
++
++  std::pair<int, intptr_t> MultiCycleCheck(int check_idx) const {
++    const std::pair<int, intptr_t> checks[] = {
++        {multi_base + 0, static_cast<intptr_t>(kGapTempVal2)},
++        {multi_base + 1, static_cast<intptr_t>(kGapTempVal0)},
++        {multi_base + 2, static_cast<intptr_t>(kGapTempVal0)},
++        {multi_base + 3, static_cast<intptr_t>(kGapTempVal1)},
++    };
++    return checks[check_idx];
++  }
++
++  void FinalizeAndRun(const char* name, int read_slot, intptr_t expected) {
++    frame.SetAllocatedRegisters(allocated_regs);
++    frame.SetAllocatedDoubleRegisters(allocated_double_regs);
++
++    InstructionOperand ret_inputs[] = {
++        ImmediateOperand(ImmediateOperand::INLINE_INT32, 0),
++        AllocatedOperand(LocationOperand::REGISTER,
++                         MachineType::PointerRepresentation(),
++                         kReturnRegister0.code())};
++    Instruction* ret_instr =
++        Instruction::New(&zone, kArchRet, 0, nullptr, arraysize(ret_inputs),
++                         ret_inputs, 0, nullptr);
++    ret_instr->GetOrCreateParallelMove(Instruction::START, &zone)
++        ->AddMove(
++            AllocatedOperand(LocationOperand::STACK_SLOT,
++                             MachineType::PointerRepresentation(), read_slot),
++            AllocatedOperand(LocationOperand::REGISTER,
++                             MachineType::PointerRepresentation(),
++                             kReturnRegister0.code()));
++    sequence.AddInstruction(ret_instr);
++    sequence.EndBlock(RpoNumber::FromInt(0));
++
++    OptimizedCompilationInfo info(base::CStrVector(name), &zone,
++                                  CodeKind::FOR_TESTING);
++    CodeGenerator codegen(&zone, &frame, &linkage, &sequence, &info, isolate,
++                          std::optional<OsrHelper>(), kNoSourcePosition,
++                          nullptr, AssemblerOptions::Default(isolate),
++                          Builtin::kNoBuiltinId, 0, 0);
++    codegen.AssembleCode();
++    DirectHandle<Code> code = codegen.FinalizeCode().ToHandleChecked();
++    auto fn = GeneratedCode<intptr_t>::FromCode(isolate, *code);
++    CHECK_EQ(expected, fn.CallSandboxed());
++  }
++};
++
++}  // namespace
++#endif
++
++#if V8_TARGET_ARCH_X64 || V8_TARGET_ARCH_IA32 || V8_TARGET_ARCH_ARM
++namespace {
++intptr_t NoOpCFunction() { return 0; }
++}  // namespace
++
++// Regression test for https://crbug.com/592265138: GapResolver temporary stack
++// slots pushed between kArchPrepareCallCFunction (which dynamically aligns SP
++// without updating sp_delta) and kArchCallCFunction must be addressed
++// SP-relatively, not FP-relatively (which would alias the saved SP or C stack
++// arguments).
++TEST(GapMoveTempStackSlotAfterPrepareCallCFunction) {
++  enum class Pattern {
++    kPushFpRegPopFpSlot,
++    kPushFpSlotPopFpReg,
++    kMultiCycleBailout,
++  };
++
++  HandleAndZoneScope scope;
++  Isolate* isolate = scope.main_isolate();
++
++  auto RunCheck = [isolate](Pattern pattern, MachineRepresentation fp_rep,
++                            bool extra_pad_slot, int num_c_params,
++                            int check_idx) {
++    GapMoveTempSlotHarness h(isolate, /*invalidates_sp=*/false);
++    Zone* zone = &h.zone;
++
++    const int fp_size = ElementSizeInBytes(fp_rep);
++    const int fp_slots = fp_size / kSystemPointerSize;
++    int s0_slot = h.frame.AllocateSpillSlot(fp_size);
++    int s1_slot = h.frame.AllocateSpillSlot(fp_size);
++    int s2_slot = h.frame.AllocateSpillSlot(fp_size);
++    int s3_slot = h.frame.AllocateSpillSlot(fp_size);
++
++    // Allocate extra_pad_slot after all aligned spill slots (and past any
++    // alignment holes left in AlignedSlotAllocator) so it genuinely flips the
++    // frame's slot-count parity before PrepareCallCFunction.
++    if (extra_pad_slot) {
++      int slots_before = h.frame.GetTotalFrameSlotCount();
++      while (h.frame.GetTotalFrameSlotCount() == slots_before) {
++        h.frame.AllocateSpillSlot(kSystemPointerSize);
++      }
++      CHECK_EQ(h.frame.GetTotalFrameSlotCount(), slots_before + 1);
++    }
++
++#if V8_TARGET_ARCH_IA32
++    h.allocated_regs->Add(h.config->GetAllocatableGeneralCode(0));
++#endif
++    int fp0_code = fp_rep == MachineRepresentation::kSimd128
++                       ? h.config->GetAllocatableSimd128Code(0)
++                       : h.config->GetAllocatableDoubleCode(0);
++    h.allocated_double_regs->Add(h.config->GetAllocatableDoubleCode(0));
++
++    ImmediateOperand callee_op = h.sequence.AddImmediate(
++        Constant(ExternalReference::Create(FUNCTION_ADDR(NoOpCFunction))));
++
++    AllocatedOperand fp0(LocationOperand::REGISTER, fp_rep, fp0_code);
++    AllocatedOperand s0(LocationOperand::STACK_SLOT, fp_rep, s0_slot);
++    AllocatedOperand s1(LocationOperand::STACK_SLOT, fp_rep, s1_slot);
++    AllocatedOperand s2(LocationOperand::STACK_SLOT, fp_rep, s2_slot);
++    AllocatedOperand s3(LocationOperand::STACK_SLOT, fp_rep, s3_slot);
++
++    // Initialize every pointer-sized sub-slot of s0..s3, then load fp0 from s0
++    // in the END gap so both kFloat64 and kSimd128 work uniformly.
++    Instruction* init_nop = Instruction::New(zone, kArchNop);
++    ParallelMove* init_moves =
++        init_nop->GetOrCreateParallelMove(Instruction::START, zone);
++    auto InitFpSlot = [&](int slot_end, uint64_t base_val) {
++      for (int i = 0; i < fp_slots; ++i) {
++        init_moves->AddMove(
++            h.AddPtrConstant(static_cast<intptr_t>(base_val + i)),
++            AllocatedOperand(LocationOperand::STACK_SLOT,
++                             MachineType::PointerRepresentation(),
++                             slot_end - i));
++      }
++    };
++    InitFpSlot(s0_slot, kGapTempVal0);
++    InitFpSlot(s1_slot, kGapTempVal1);
++    InitFpSlot(s2_slot, kGapTempVal2);
++    InitFpSlot(s3_slot, 0);
++    h.InitMultiSlots(init_moves);
++    init_nop->GetOrCreateParallelMove(Instruction::END, zone)->AddMove(s0, fp0);
++    h.sequence.AddInstruction(init_nop);
++
++    auto EmitPrepareCallC = [&](int params) {
++#if V8_TARGET_ARCH_IA32
++      InstructionOperand temp = AllocatedOperand(
++          LocationOperand::REGISTER, MachineType::PointerRepresentation(),
++          h.config->GetAllocatableGeneralCode(0));
++      h.sequence.AddInstruction(Instruction::New(
++          zone, kArchPrepareCallCFunction | MiscField::encode(params), 0,
++          nullptr, 0, nullptr, 1, &temp));
++#else
++      h.sequence.AddInstruction(Instruction::New(
++          zone, kArchPrepareCallCFunction | MiscField::encode(params)));
++#endif
++    };
++
++    auto CreateCallC = [&](int params) {
++      InstructionOperand call_inputs[] = {
++          callee_op, ImmediateOperand(
++                         ImmediateOperand::INLINE_INT32,
++                         ParamField::encode(params) | FPParamField::encode(0))};
++      Instruction* call =
++          Instruction::New(zone, kArchCallCFunction, 0, nullptr,
++                           arraysize(call_inputs), call_inputs, 0, nullptr);
++      call->MarkAsCall();
++      return call;
++    };
++
++    EmitPrepareCallC(num_c_params);
++
++    Instruction* call1 = CreateCallC(num_c_params);
++    if (pattern == Pattern::kPushFpSlotPopFpReg) {
++      // Spill fp0 in the END gap before CallCFunction clobbers caller-saved
++      // FP registers.
++      Instruction* cycle_nop = Instruction::New(zone, kArchNop);
++      ParallelMove* gap =
++          cycle_nop->GetOrCreateParallelMove(Instruction::START, zone);
++      gap->AddMove(s2, s1);
++      gap->AddMove(s1, fp0);
++      gap->AddMove(fp0, s2);
++      cycle_nop->GetOrCreateParallelMove(Instruction::END, zone)
++          ->AddMove(fp0, s3);
++      h.sequence.AddInstruction(cycle_nop);
++    } else if (pattern == Pattern::kPushFpRegPopFpSlot) {
++      ParallelMove* gap =
++          call1->GetOrCreateParallelMove(Instruction::START, zone);
++      gap->AddMove(s1, fp0);
++      gap->AddMove(fp0, s2);
++      gap->AddMove(s2, s1);
++    } else {
++      h.AddMultiCycleMoves(
++          call1->GetOrCreateParallelMove(Instruction::START, zone));
++    }
++    h.sequence.AddInstruction(call1);
++
++    // Emit a second C call so any stack pointer corruption left behind by the
++    // first call is immediately observed instead of being masked by the
++    // frame epilogue's mov sp, fp.
++    EmitPrepareCallC(1);
++    h.sequence.AddInstruction(CreateCallC(1));
++
++    const auto [read_slot, expected] = [&]() -> std::pair<int, intptr_t> {
++      if (pattern == Pattern::kMultiCycleBailout) {
++        return h.MultiCycleCheck(check_idx);
++      }
++      const std::pair<int, intptr_t> checks[] = {
++          {s1_slot, static_cast<intptr_t>(kGapTempVal2)},
++          {s2_slot, static_cast<intptr_t>(kGapTempVal0)},
++          {s3_slot, static_cast<intptr_t>(kGapTempVal1)},
++      };
++      return checks[check_idx];
++    }();
++    h.FinalizeAndRun("gap_temp_after_prepare_c_call", read_slot, expected);
++  };
++
++  for (bool extra_pad_slot : {false, true}) {
++    for (int num_c_params : {1, 7}) {
++      // Include kSimd128 alongside kFloat64: on ARM with VFP32DREGS, two
++      // scratch D registers are available so kFloat64 cycles still fit in a
++      // scratch register, whereas kSimd128 exhausts the single scratch Q
++      // register and exercises the sub sp / AssembleMove Push()/Pop() paths.
++      for (MachineRepresentation fp_rep :
++           {MachineRepresentation::kFloat64, MachineRepresentation::kSimd128}) {
++        if (fp_rep == MachineRepresentation::kSimd128 && !TestSimd128Moves()) {
++          continue;
++        }
++        for (int i : {0, 1}) {
++          RunCheck(Pattern::kPushFpRegPopFpSlot, fp_rep, extra_pad_slot,
++                   num_c_params, i);
++        }
++        for (int i : {0, 1, 2}) {
++          RunCheck(Pattern::kPushFpSlotPopFpReg, fp_rep, extra_pad_slot,
++                   num_c_params, i);
++        }
++      }
++      if (kSystemPointerSize != 8 || TestSimd128Moves()) {
++        for (int i : {0, 1, 2, 3}) {
++          RunCheck(Pattern::kMultiCycleBailout, MachineRepresentation::kFloat64,
++                   extra_pad_slot, num_c_params, i);
++        }
++      }
++    }
++  }
++}
++#endif  // V8_TARGET_ARCH_X64 || V8_TARGET_ARCH_IA32 || V8_TARGET_ARCH_ARM
++
++#if V8_ENABLE_WEBASSEMBLY && (V8_TARGET_ARCH_X64 || V8_TARGET_ARCH_IA32 || \
++                              V8_TARGET_ARCH_ARM || V8_TARGET_ARCH_ARM64)
++// Regression test for GapResolver temporary stack slots while SP has been
++// switched away from FP via kArchSetStackPointer (as in Wasm stack switching).
++TEST(GapMoveTempStackSlotAfterSetStackPointer) {
++  if (kSystemPointerSize == 8 && !TestSimd128Moves()) return;
++
++  HandleAndZoneScope scope;
++  Isolate* isolate = scope.main_isolate();
++
++  constexpr int32_t kSpShiftBytes = 64;
++
++  for (int check_idx : {0, 1, 2, 3}) {
++    GapMoveTempSlotHarness h(isolate, /*invalidates_sp=*/true);
++    Zone* zone = &h.zone;
++
++    int saved_sp_slot = h.frame.AllocateSpillSlot(kSystemPointerSize);
++    int gp0_code = h.config->GetAllocatableGeneralCode(0);
++    h.allocated_regs->Add(gp0_code);
++
++    AllocatedOperand gp0(LocationOperand::REGISTER,
++                         MachineType::PointerRepresentation(), gp0_code);
++    AllocatedOperand saved_sp(LocationOperand::STACK_SLOT,
++                              MachineType::PointerRepresentation(),
++                              saved_sp_slot);
++
++    // Initialize slots and read current SP into gp0.
++    InstructionOperand sp_out = gp0;
++    Instruction* load_sp = Instruction::New(zone, kArchStackPointer, 1, &sp_out,
++                                            0, nullptr, 0, nullptr);
++    h.InitMultiSlots(
++        load_sp->GetOrCreateParallelMove(Instruction::START, zone));
++    h.sequence.AddInstruction(load_sp);
++
++    // Spill the original SP in the START gap (after load_sp has executed), then
++    // shift SP downward by kSpShiftBytes without updating sp_delta. Staying on
++    // the same stack below FP also keeps simulator stack-bounds checks valid.
++    InstructionOperand sub_out = gp0;
++    InstructionOperand sub_inputs[] = {
++        gp0, ImmediateOperand(ImmediateOperand::INLINE_INT32, kSpShiftBytes)};
++#if V8_TARGET_ARCH_X64
++    InstructionCode sub_op = kX64Sub;
++#elif V8_TARGET_ARCH_IA32
++    InstructionCode sub_op = kIA32Sub;
++#elif V8_TARGET_ARCH_ARM
++    InstructionCode sub_op =
++        kArmSub | AddressingModeField::encode(kMode_Operand2_I);
++#elif V8_TARGET_ARCH_ARM64
++    InstructionCode sub_op = kArm64Sub;
++#endif
++    Instruction* sub_sp =
++        Instruction::New(zone, sub_op, 1, &sub_out, arraysize(sub_inputs),
++                         sub_inputs, 0, nullptr);
++    sub_sp->GetOrCreateParallelMove(Instruction::START, zone)
++        ->AddMove(gp0, saved_sp);
++    h.sequence.AddInstruction(sub_sp);
++
++    InstructionOperand set_sp_in = gp0;
++    h.sequence.AddInstruction(Instruction::New(
++        zone, kArchSetStackPointer, 0, nullptr, 1, &set_sp_in, 0, nullptr));
++
++    Instruction* cycle_nop = Instruction::New(zone, kArchNop);
++    h.AddMultiCycleMoves(
++        cycle_nop->GetOrCreateParallelMove(Instruction::START, zone));
++    h.sequence.AddInstruction(cycle_nop);
++
++    // Restore original SP before returning (epilogue pops callee-saved regs).
++    Instruction* restore_sp = Instruction::New(
++        zone, kArchSetStackPointer, 0, nullptr, 1, &set_sp_in, 0, nullptr);
++    restore_sp->GetOrCreateParallelMove(Instruction::START, zone)
++        ->AddMove(saved_sp, gp0);
++    h.sequence.AddInstruction(restore_sp);
++
++    const auto [read_slot, expected] = h.MultiCycleCheck(check_idx);
++    h.FinalizeAndRun("gap_temp_after_set_sp", read_slot, expected);
++  }
++}
++#endif  // V8_ENABLE_WEBASSEMBLY && ...
++
+ #if V8_ENABLE_WEBASSEMBLY
+ namespace {
+ 

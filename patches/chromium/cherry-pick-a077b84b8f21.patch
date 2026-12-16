@@ -1,0 +1,130 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Aman Verma <amanvr@google.com>
+Date: Mon, 14 Dec 2026 11:02:16 -0800
+Subject: [M150] [content] Guard RenderWidgetHostImpl::OnWheelEventAck against
+ deletion
+
+Original change's description:
+> [content] Guard RenderWidgetHostImpl::OnWheelEventAck against deletion
+>
+> HandleWheelEvent() can show browser UI, such as the zoom bubble on
+> Ctrl+wheel, that closes a popup and deletes its self-owned
+> RenderWidgetHostImpl. OnWheelEventAck() then read view_ from the freed
+> host. Check a WeakPtr after HandleWheelEvent(), as OnMouseEventAck()
+> and OnKeyboardEventAck() already do.
+>
+> Bug: 590106538
+> Change-Id: Ia1762e8df894591a9e2ad1fed9933a30eea8125c
+> Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8892117
+> Auto-Submit: Aman Verma <amanvr@google.com>
+> Reviewed-by: Dave Tapuska <dtapuska@chromium.org>
+> Commit-Queue: Dave Tapuska <dtapuska@chromium.org>
+> Cr-Commit-Position: refs/heads/main@{#1760276}
+
+(cherry picked from commit d73df716f79626d2c6583d887f9f5b0d53fbc277)
+
+Bug: 594972122,590106538
+Change-Id: Ia1762e8df894591a9e2ad1fed9933a30eea8125c
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8982416
+Auto-Submit: chrome-cherry-picker@chops-service-accounts.iam.gserviceaccount.com <chrome-cherry-picker@chops-service-accounts.iam.gserviceaccount.com>
+Commit-Queue: rubber-stamper@appspot.gserviceaccount.com <rubber-stamper@appspot.gserviceaccount.com>
+Pure-Cherry-Pick: rubber-stamper@appspot.gserviceaccount.com <rubber-stamper@appspot.gserviceaccount.com>
+Cr-Commit-Position: refs/branch-heads/7871@{#4820}
+Cr-Branched-From: f542126b8c1b3e80104b26bb05ec830bd1206f29-refs/heads/main@{#1639810}
+
+diff --git a/content/browser/renderer_host/render_widget_host_impl.cc b/content/browser/renderer_host/render_widget_host_impl.cc
+index cecd109144c4215eef88e6c63714924454c91b55..1e210c8aaa439c12afd76a4c3f60fa902eb6b26a 100644
+--- a/content/browser/renderer_host/render_widget_host_impl.cc
++++ b/content/browser/renderer_host/render_widget_host_impl.cc
+@@ -3699,13 +3699,23 @@ void RenderWidgetHostImpl::OnWheelEventAck(
+     const input::MouseWheelEventWithLatencyInfo& wheel_event,
+     blink::mojom::InputEventResultSource ack_source,
+     blink::mojom::InputEventResultState ack_result) {
+-  if (!IsHidden() && view_) {
+-    if (ack_result != blink::mojom::InputEventResultState::kConsumed &&
+-        delegate_ && delegate_->HandleWheelEvent(wheel_event.event)) {
++  if (IsHidden() || !view_) {
++    return;
++  }
++  if (ack_result != blink::mojom::InputEventResultState::kConsumed &&
++      delegate_) {
++    const auto weak_this = weak_factory_.GetWeakPtr();
++    const bool handled = delegate_->HandleWheelEvent(wheel_event.event);
++    // HandleWheelEvent() can show browser UI (e.g. the zoom bubble) that
++    // closes a popup and deletes `this`, or destroys `view_`.
++    if (!weak_this || !view_) {
++      return;
++    }
++    if (handled) {
+       ack_result = blink::mojom::InputEventResultState::kConsumed;
+     }
+-    view_->WheelEventAck(wheel_event.event, ack_result);
+   }
++  view_->WheelEventAck(wheel_event.event, ack_result);
+ }
+ 
+ bool RenderWidgetHostImpl::IsIgnoringWebInputEvents(
+diff --git a/content/browser/renderer_host/render_widget_host_unittest.cc b/content/browser/renderer_host/render_widget_host_unittest.cc
+index 3f435469b6f035a5c284bb00b45a73cbce383071..9a92531321afc4455f6c3318c343251fffe7c889 100644
+--- a/content/browser/renderer_host/render_widget_host_unittest.cc
++++ b/content/browser/renderer_host/render_widget_host_unittest.cc
+@@ -411,6 +411,10 @@ class MockRenderWidgetHostDelegate : public RenderWidgetHostDelegate {
+     handle_wheel_event_ = handle;
+   }
+ 
++  void set_handle_wheel_event_closure(base::OnceClosure closure) {
++    handle_wheel_event_closure_ = std::move(closure);
++  }
++
+   void set_prehandle_keyboard_event_is_shortcut(bool is_shortcut) {
+     prehandle_keyboard_event_is_shortcut_ = is_shortcut;
+   }
+@@ -490,6 +494,9 @@ class MockRenderWidgetHostDelegate : public RenderWidgetHostDelegate {
+ 
+   bool HandleWheelEvent(const blink::WebMouseWheelEvent& event) override {
+     handle_wheel_event_called_ = true;
++    if (handle_wheel_event_closure_) {
++      std::move(handle_wheel_event_closure_).Run();
++    }
+     return handle_wheel_event_;
+   }
+ 
+@@ -531,6 +538,7 @@ class MockRenderWidgetHostDelegate : public RenderWidgetHostDelegate {
+ 
+   bool handle_wheel_event_;
+   bool handle_wheel_event_called_;
++  base::OnceClosure handle_wheel_event_closure_;
+ 
+   bool unresponsive_timer_fired_;
+ 
+@@ -1779,6 +1787,30 @@ TEST_F(RenderWidgetHostTest, HandleWheelEvent) {
+   EXPECT_EQ(0, view_->unhandled_wheel_event_count());
+ }
+ 
++// Regression test for b/590106538: HandleWheelEvent() can delete the host
++// (e.g. a popup closed by browser UI); the ack must not touch it afterwards.
++TEST_F(RenderWidgetHostTest, DestroyingHostDuringHandleWheelEvent) {
++  delegate_->set_handle_wheel_event(true);
++  delegate_->set_handle_wheel_event_closure(
++      base::BindLambdaForTesting([this]() {
++        view_.reset();
++        host_.reset();
++      }));
++
++  SimulateWheelEvent(-5, 0, 0, true, WebMouseWheelEvent::kPhaseBegan);
++
++  MockWidgetInputHandler::MessageVector dispatched_events =
++      host_->mock_render_input_router()->GetAndResetDispatchedMessages();
++  ASSERT_EQ(1u, dispatched_events.size());
++  ASSERT_TRUE(dispatched_events[0]->ToEvent());
++
++  dispatched_events[0]->ToEvent()->CallCallback(
++      blink::mojom::InputEventResultState::kNotConsumed);
++
++  EXPECT_TRUE(delegate_->handle_wheel_event_called());
++  EXPECT_FALSE(host_);
++}
++
+ TEST_F(RenderWidgetHostTest, EventsCausingFocus) {
+   SimulateMouseEvent(WebInputEvent::Type::kMouseDown);
+   EXPECT_EQ(1, delegate_->GetFocusOwningWebContentsCallCount());

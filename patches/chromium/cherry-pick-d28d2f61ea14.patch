@@ -1,0 +1,252 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Gyuyoung Kim <qkim@google.com>
+Date: Thu, 10 Dec 2026 21:13:43 -0800
+Subject: [M150-LTS] Delete RenderProcessHostIsReadyObserver before running its
+ task
+
+RenderProcessHostIsReadyObserver::CallTask() previously ran task_ before
+deleting itself. If task_ synchronously destroyed the RenderProcessHost,
+RenderProcessHostDestroyed() also deleted the observer, causing a
+double-delete when CallTask() returned.
+
+This CL deletes the observer before running task_ so it is already
+unregistered if the callback tears down the RenderProcessHost.
+
+NO_IFTTT=This CL is to cherry-pick the patch to the M150 branch.
+
+(cherry picked from commit 12f5e29455a6bb1bc38461fe875c3e7cecbc2215)
+
+Bug: 589891956
+Change-Id: I2db36a49fc2bf762aade689ca9dad3d2ec636234
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8896725
+Reviewed-by: Alex Moshchuk <alexmos@chromium.org>
+Commit-Queue: Nasko Oskov <nasko@chromium.org>
+Cr-Original-Commit-Position: refs/heads/main@{#1763454}
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8941212
+Commit-Queue: Gyuyoung Kim (xWF) <qkim@google.com>
+Reviewed-by: Giovanni Pezzino <giovax@google.com>
+Reviewed-by: Nasko Oskov <nasko@chromium.org>
+Cr-Commit-Position: refs/branch-heads/7871@{#4796}
+Cr-Branched-From: f542126b8c1b3e80104b26bb05ec830bd1206f29-refs/heads/main@{#1639810}
+
+diff --git a/content/browser/renderer_host/render_process_host_browsertest.cc b/content/browser/renderer_host/render_process_host_browsertest.cc
+index 49012b5d68b072f069cf27471352f8c9eb53f5ab..3fe9ff31a7e2e04fc895f398d49af2d6ebfe9390 100644
+--- a/content/browser/renderer_host/render_process_host_browsertest.cc
++++ b/content/browser/renderer_host/render_process_host_browsertest.cc
+@@ -47,6 +47,7 @@
+ #include "content/public/browser/render_frame_host.h"
+ #include "content/public/browser/render_process_host_creation_observer.h"
+ #include "content/public/browser/render_process_host_observer.h"
++#include "content/public/browser/spare_render_process_host_manager.h"
+ #include "content/public/browser/web_contents.h"
+ #include "content/public/browser/web_contents_observer.h"
+ #include "content/public/common/content_client.h"
+@@ -2991,4 +2992,142 @@ IN_PROC_BROWSER_TEST_P(RenderProcessHostTest, ForTopChromeWebUIAppliedToHosts) {
+ 
+ #endif  // BUILDFLAG(ALLOW_OOP_VIDEO_DECODER)
+ 
++namespace {
++
++// Helper for https://crbug.com/589891956 that mimics `SadTabHelper` in the
++// //chrome/ layer: in production Chrome, `SadTabHelper::RenderViewReady()`
++// tears down `SadTabController`, which detaches the crashed overlay view and
++// makes the `WebContents` visible, synchronously triggering
++// `NavigationControllerImpl::LoadIfNecessary()` and an early swap of the
++// non-live `RenderFrameHost`. Because `content_shell` has no `SadTabHelper`,
++// this observer reproduces that realistic browser behavior in //content/ by
++// navigating `shell` cross-site inside `WebContentsObserver::RenderViewReady()`
++// (invoked from `RenderProcessHostIsReadyObserver::CallTask()`), triggering
++// synchronous `RenderProcessHost::Cleanup()` of `target_process`.
++class EarlySwapOnRenderViewReadyObserver : public WebContentsObserver,
++                                           public RenderProcessHostObserver {
++ public:
++  EarlySwapOnRenderViewReadyObserver(Shell* shell,
++                                     RenderProcessHost* target_process,
++                                     const GURL& swap_url)
++      : WebContentsObserver(shell->web_contents()),
++        shell_(shell),
++        target_process_(target_process),
++        swap_url_(swap_url) {}
++
++  [[nodiscard]] bool Wait() { return future_.Wait(); }
++  bool host_destroyed_synchronously() const {
++    return host_destroyed_synchronously_;
++  }
++
++  // WebContentsObserver:
++  void RenderViewReady() override {
++    Observe(nullptr);
++    rph_observation_.Observe(target_process_);
++    target_process_ = nullptr;
++    shell_->LoadURL(swap_url_);
++    host_destroyed_synchronously_ = host_destroyed_;
++    rph_observation_.Reset();
++    future_.SetValue();
++  }
++
++  // RenderProcessHostObserver:
++  void RenderProcessHostDestroyed(RenderProcessHost* host) override {
++    host_destroyed_ = true;
++    rph_observation_.Reset();
++  }
++
++ private:
++  raw_ptr<Shell> shell_;
++  raw_ptr<RenderProcessHost> target_process_;
++  const GURL swap_url_;
++  base::ScopedObservation<RenderProcessHost, RenderProcessHostObserver>
++      rph_observation_{this};
++  bool host_destroyed_ = false;
++  bool host_destroyed_synchronously_ = false;
++  base::test::TestFuture<void> future_;
++};
++
++}  // namespace
++
++// Regression test for https://crbug.com/589891956: verify that if
++// `WebContentsObserver::RenderViewReady()` triggers an early swap of a non-live
++// main frame that removes the last route on its `RenderProcessHost` (running
++// `RenderProcessHostImpl::Cleanup()` and `RenderProcessHostDestroyed()`
++// synchronously inside `RenderProcessHostIsReadyObserver::CallTask()`),
++// `RenderProcessHostIsReadyObserver` does not use-after-free or double-delete
++// itself when `CallTask()` unwinds.
++// TODO(https://crbug.com/592434803): Remove this test once both
++// `kSkipEarlyCommitPendingForCrashedFrame` and posting the crashed-tab reload
++// on visibility change (https://crbug.com/592511776) ship.
++IN_PROC_BROWSER_TEST_F(RenderProcessHostTestBase,
++                       EarlySwapCrashedFrameInRenderViewReady) {
++  if (ShouldSkipEarlyCommitPendingForCrashedFrame()) {
++    return;
++  }
++
++  IsolateAllSitesForTesting(base::CommandLine::ForCurrentProcess());
++  EXPECT_TRUE(embedded_test_server()->Start());
++
++  const GURL url_a =
++      embedded_test_server()->GetURL("a.com", "/page_with_blank_iframe.html");
++  const GURL url_b = embedded_test_server()->GetURL("b.com", "/title1.html");
++  const GURL url_c = embedded_test_server()->GetURL("c.com", "/title1.html");
++
++  // 1. Navigate `shell()` to a.com (which also has a same-process child frame)
++  // and open a related popup on b.com.
++  EXPECT_TRUE(NavigateToURL(shell(), url_a));
++  ShellAddedObserver shell_added_observer;
++  EXPECT_TRUE(ExecJs(shell(), JsReplace("window.open($1, 'popup')", url_b)));
++  Shell* popup = shell_added_observer.GetShell();
++  ASSERT_TRUE(popup);
++  EXPECT_TRUE(WaitForLoadStop(popup->web_contents()));
++
++  // 2. Shut down b.com's renderer process so `popup`'s main frame becomes
++  // non-live (`must_be_replaced_for_crash()`).
++  RenderProcessHost* process_b =
++      popup->web_contents()->GetPrimaryMainFrame()->GetProcess();
++  EXPECT_TRUE(
++      process_b->FastShutdownIfPossible(0, /*skip_unload_handlers=*/true));
++  EXPECT_FALSE(
++      popup->web_contents()->GetPrimaryMainFrame()->IsRenderFrameLive());
++
++  // 3. Start navigating `popup` cross-site to c.com without a warm spare
++  // renderer. Because `popup`'s main frame is non-live, c.com's RenderFrameHost
++  // and RenderViewHost swap in immediately and register a
++  // `RenderProcessHostIsReadyObserver` via `PostRenderViewReady()` while
++  // `process_c` is still launching (`!IsReady()`). Shut down `process_c`
++  // immediately before its channel connects so `RenderProcessReady()` does not
++  // fire yet and the observer remains registered on `process_c`, while
++  // `popup`'s main frame on c.com becomes non-live.
++  SpareRenderProcessHostManager::Get().CleanupSparesForTesting();
++  popup->LoadURL(url_c);
++  RenderProcessHost* process_c =
++      popup->web_contents()->GetPrimaryMainFrame()->GetProcess();
++  EXPECT_NE(process_b, process_c);
++  EXPECT_FALSE(process_c->IsReady());
++  EXPECT_TRUE(
++      process_c->FastShutdownIfPossible(0, /*skip_unload_handlers=*/true));
++  popup->Stop();
++  EXPECT_FALSE(
++      popup->web_contents()->GetPrimaryMainFrame()->IsRenderFrameLive());
++
++  // 4. Change `popup`'s opener to `shell()`'s child frame via `window.open('',
++  // 'popup')`. Updating opener proxies in c.com's SiteInstanceGroup launches a
++  // new renderer process for `process_c` while `popup`'s main frame on c.com
++  // stays non-live. When `process_c` becomes ready, the waiting
++  // `RenderProcessHostIsReadyObserver` invokes `RenderViewReady()`, where
++  // `observer` navigates `popup` back to b.com, early-swapping out the dead
++  // c.com frame and synchronously running `process_c->Cleanup()`.
++  EarlySwapOnRenderViewReadyObserver observer(popup, process_c, url_b);
++  RenderFrameHost* child_frame =
++      ChildFrameAt(shell()->web_contents()->GetPrimaryMainFrame(), 0);
++  ASSERT_TRUE(child_frame);
++  EXPECT_TRUE(ExecJs(child_frame, "window.open('', 'popup')"));
++
++  EXPECT_TRUE(observer.Wait());
++  EXPECT_TRUE(observer.host_destroyed_synchronously());
++  EXPECT_TRUE(WaitForLoadStop(popup->web_contents()));
++}
++
+ }  // namespace content
+diff --git a/content/browser/renderer_host/render_process_host_impl.cc b/content/browser/renderer_host/render_process_host_impl.cc
+index 9454ce3390e34e16276d1c2417131fb75eddd821..16b863b0dc005500688ce30cd7ccbd799421ed53 100644
+--- a/content/browser/renderer_host/render_process_host_impl.cc
++++ b/content/browser/renderer_host/render_process_host_impl.cc
+@@ -483,10 +483,16 @@ class RenderProcessHostIsReadyObserver : public RenderProcessHostObserver {
+ 
+   void CallTask() {
+     DCHECK_CURRENTLY_ON(BrowserThread::UI);
+-    if (render_process_host_->IsReady())
+-      std::move(task_).Run();
+-
++    // Destroy `this` before running `task_` so that if `task_` synchronously
++    // triggers `RenderProcessHostDestroyed()`, this observer is already
++    // unregistered and won't be deleted a second time.
++    const bool is_ready = render_process_host_->IsReady();
++    base::OnceClosure task = std::move(task_);
+     delete this;
++
++    if (is_ready) {
++      std::move(task).Run();
++    }
+   }
+ 
+   raw_ptr<RenderProcessHost> render_process_host_;
+diff --git a/content/browser/renderer_host/render_process_host_unittest.cc b/content/browser/renderer_host/render_process_host_unittest.cc
+index 6a900cb116ef789a66a206b54da84d237943aeb1..dfe29510578552f2980af5a6f94d7a748b66ef83 100644
+--- a/content/browser/renderer_host/render_process_host_unittest.cc
++++ b/content/browser/renderer_host/render_process_host_unittest.cc
+@@ -10,6 +10,7 @@
+ 
+ #include "base/command_line.h"
+ #include "base/run_loop.h"
++#include "base/test/bind.h"
+ #include "base/test/metrics/histogram_tester.h"
+ #include "base/test/scoped_feature_list.h"
+ #include "build/build_config.h"
+@@ -1067,6 +1068,29 @@ TEST_F(RenderProcessHostUnitTest, GetPendingReuseRefCount) {
+   EXPECT_EQ(0, mock_host.GetPendingReuseRefCountForTesting());
+ }
+ 
++// Regression test for https://crbug.com/589891956: verify that if a task posted
++// via `PostTaskWhenProcessIsReady()` synchronously triggers `Cleanup()` (which
++// dispatches `RenderProcessHostDestroyed()`), the
++// `RenderProcessHostIsReadyObserver` does not double-delete itself when
++// `CallTask()` returns.
++TEST_F(RenderProcessHostUnitTest, PostTaskWhenProcessIsReadyCleanupDuringTask) {
++  MockRenderProcessHost host(browser_context());
++  host.Init();
++  EXPECT_FALSE(host.IsReady());
++
++  bool task_ran = false;
++  base::RunLoop run_loop;
++  host.PostTaskWhenProcessIsReady(base::BindLambdaForTesting([&]() {
++    task_ran = true;
++    host.Cleanup();
++    run_loop.Quit();
++  }));
++
++  host.SimulateReady();
++  run_loop.Run();
++  EXPECT_TRUE(task_ran);
++}
++
+ class SpareRenderProcessHostUnitTest : public RenderViewHostImplTestHarness {
+  public:
+   SpareRenderProcessHostUnitTest() {}

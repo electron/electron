@@ -1,0 +1,104 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Victor Gomes <victorgomes@chromium.org>
+Date: Thu, 3 Dec 2026 11:40:31 +0100
+Subject: [M150] [turbofan] Remove unsound ChangeFloat64ToTagged folding
+
+Original change's description:
+> [turbofan] Remove unsound ChangeFloat64ToTagged folding
+>
+> ChangeFloat64ToTagged canonicalizes Smi-range integers to Smis, while
+> ChangeTaggedToFloat64 can accept a HeapNumber holding a Smi-range value.
+>
+> Fixed: 592434809
+> Change-Id: I2a66b28b50ad353cb8855d3c9ff42bf68af3e765
+> Reviewed-on: https://chromium-review.googlesource.com/c/v8/v8/+/8896805
+> Commit-Queue: Arash Kazemi <arashk@chromium.org>
+> Reviewed-by: Arash Kazemi <arashk@chromium.org>
+> Auto-Submit: Victor Gomes <victorgomes@chromium.org>
+> Cr-Commit-Position: refs/heads/main@{#113087}
+
+(cherry picked from commit 06bca4a4ab04bc674045feee553edcafd4798bb1)
+
+Bug: 594927124,592434809
+Change-Id: I2a66b28b50ad353cb8855d3c9ff42bf68af3e765
+Reviewed-on: https://chromium-review.googlesource.com/c/v8/v8/+/8982877
+Commit-Queue: rubber-stamper@appspot.gserviceaccount.com <rubber-stamper@appspot.gserviceaccount.com>
+Pure-Cherry-Pick: rubber-stamper@appspot.gserviceaccount.com <rubber-stamper@appspot.gserviceaccount.com>
+Auto-Submit: chrome-cherry-picker@chops-service-accounts.iam.gserviceaccount.com <chrome-cherry-picker@chops-service-accounts.iam.gserviceaccount.com>
+Cr-Commit-Position: refs/branch-heads/15.0@{#207}
+Cr-Branched-From: 0c6c73eea6994260f0a1d88469708360ea60c660-refs/heads/15.0.245@{#1}
+Cr-Branched-From: 03d64f40934c058cd1c6d7e5cead5b757a4faedd-refs/heads/main@{#107679}
+
+diff --git a/src/compiler/simplified-operator-reducer.cc b/src/compiler/simplified-operator-reducer.cc
+index f362b5b3a69d709a2fff57e7f0d650f45ab85aef..bd337ffc76298a771d19e207c364d55b07c7cb60 100644
+--- a/src/compiler/simplified-operator-reducer.cc
++++ b/src/compiler/simplified-operator-reducer.cc
+@@ -89,7 +89,6 @@ Reduction SimplifiedOperatorReducer::Reduce(Node* node) {
+     case IrOpcode::kChangeFloat64ToTagged: {
+       Float64Matcher m(node->InputAt(0));
+       if (m.HasResolvedValue()) return ReplaceNumber(m.ResolvedValue());
+-      if (m.IsChangeTaggedToFloat64()) return Replace(m.node()->InputAt(0));
+       break;
+     }
+     case IrOpcode::kChangeFloat64OrUndefinedToTagged: {
+diff --git a/test/mjsunit/compiler/regress-592434809.js b/test/mjsunit/compiler/regress-592434809.js
+new file mode 100644
+index 0000000000000000000000000000000000000000..ea74d581519085d4b3f0fb167cf7a472400f58c2
+--- /dev/null
++++ b/test/mjsunit/compiler/regress-592434809.js
+@@ -0,0 +1,33 @@
++// Copyright 2026 the V8 project authors. All rights reserved.
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++// Flags: --allow-natives-syntax
++
++function loop(o, s, exit) {
++  while (true) {
++    o.y = s.charCodeAt(0) * 100000 + 12;
++    o.z = Math.abs(o.y);
++    const v = o.z;
++    if (exit) return v;
++    for (let j = 0; j < 1; j++) Array.isArray(v);
++    exit = true;
++  }
++}
++
++function victim(o, s, exit) {
++  const n = loop(o, s, exit);
++  Array.isArray(n);
++  return n;
++}
++
++const o = {y: '', z: null};
++o.y = '!';
++o.z = 1;
++
++%PrepareFunctionForOptimization(loop);
++%PrepareFunctionForOptimization(victim);
++victim(o, '\uffff', false);
++victim(o, '\uffff', false);
++%OptimizeFunctionOnNextCall(victim);
++assertEquals(12, victim(o, '\0', true));
+diff --git a/test/unittests/compiler/simplified-operator-reducer-unittest.cc b/test/unittests/compiler/simplified-operator-reducer-unittest.cc
+index c1f5e448f615f677ba4407073875ff1413c20078..ad09deba40a16ea7032821e09ba2d99120668229 100644
+--- a/test/unittests/compiler/simplified-operator-reducer-unittest.cc
++++ b/test/unittests/compiler/simplified-operator-reducer-unittest.cc
+@@ -201,6 +201,17 @@ TEST_F(SimplifiedOperatorReducerTest, ChangeFloat64ToTaggedWithConstant) {
+   }
+ }
+ 
++TEST_F(SimplifiedOperatorReducerTest,
++       ChangeFloat64ToTaggedWithChangeTaggedToFloat64) {
++  Node* param0 = Parameter(0);
++  TRACED_FOREACH(CheckForMinusZeroMode, mode, kCheckForMinusZeroModes) {
++    Reduction reduction = Reduce(graph()->NewNode(
++        simplified()->ChangeFloat64ToTagged(mode),
++        graph()->NewNode(simplified()->ChangeTaggedToFloat64(), param0)));
++    EXPECT_FALSE(reduction.Changed());
++  }
++}
++
+ // -----------------------------------------------------------------------------
+ // ChangeInt32ToTagged
+ 

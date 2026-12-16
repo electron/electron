@@ -1,0 +1,123 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Fran=C3=A7ois=20Doray?= <fdoray@chromium.org>
+Date: Mon, 14 Dec 2026 12:33:53 -0800
+Subject: [M156] [base] Widen SequenceToken and TaskToken to 64-bit
+
+Original change's description:
+> [base] Widen SequenceToken and TaskToken to 64-bit
+>
+> SequenceToken and TaskToken use 32-bit AtomicSequenceNumber generators,
+> which can wrap around after 2^32 creations and re-issue tokens already
+> bound to live threads or sequences.
+>
+> This CL widens SequenceToken, TaskToken, and their generators to int64_t
+> using AtomicSequenceNumberT<int64_t>.
+>
+> Fixed: 584004150
+> Change-Id: I6cd7af5b9ddc08b5a1708dfb1dde50fe629fa5e8
+> Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8871811
+> Commit-Queue: Etienne Pierre-Doray <etiennep@chromium.org>
+> Auto-Submit: Francois Pierre Doray <fdoray@chromium.org>
+> Reviewed-by: Etienne Pierre-Doray <etiennep@chromium.org>
+> Commit-Queue: Francois Pierre Doray <fdoray@chromium.org>
+> Cr-Commit-Position: refs/heads/main@{#1757771}
+
+(cherry picked from commit c015900464f5bee203d54681b4c97d63652feb2c)
+
+Bug: 592051936,584004150
+Change-Id: I6cd7af5b9ddc08b5a1708dfb1dde50fe629fa5e8
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8956627
+Reviewed-by: Francois Pierre Doray <fdoray@chromium.org>
+Commit-Queue: Francois Pierre Doray <fdoray@chromium.org>
+Reviewed-by: Etienne Pierre-Doray <etiennep@chromium.org>
+Cr-Commit-Position: refs/branch-heads/8078@{#2746}
+Cr-Branched-From: c50edc4214d81e4f944c3415d55104a49e46d214-refs/heads/main@{#1706539}
+
+diff --git a/base/sequence_token.cc b/base/sequence_token.cc
+index 4669f2755f595004cf869301c606f3e681c23b29..aeadd495e736aee42dcca0c3c59f1cd8ea8b8147 100644
+--- a/base/sequence_token.cc
++++ b/base/sequence_token.cc
+@@ -4,6 +4,8 @@
+ 
+ #include "base/sequence_token.h"
+ 
++#include <cstdint>
++
+ #include "base/atomic_sequence_num.h"
+ #include "base/check.h"
+ 
+@@ -12,9 +14,9 @@ namespace internal {
+ 
+ namespace {
+ 
+-base::AtomicSequenceNumber g_sequence_token_generator;
++base::AtomicSequenceNumberT<int64_t> g_sequence_token_generator;
+ 
+-base::AtomicSequenceNumber g_task_token_generator;
++base::AtomicSequenceNumberT<int64_t> g_task_token_generator;
+ 
+ constinit thread_local SequenceToken current_sequence_token;
+ constinit thread_local TaskToken current_task_token;
+@@ -31,7 +33,7 @@ bool SequenceToken::IsValid() const {
+   return token_ != kInvalidSequenceToken;
+ }
+ 
+-int SequenceToken::ToInternalValue() const {
++int64_t SequenceToken::ToInternalValue() const {
+   return token_;
+ }
+ 
+diff --git a/base/sequence_token.h b/base/sequence_token.h
+index cf532ef16c22863644b9f1d2bb301ebd48deb1f7..62f69f779d616fdca82878623e80296421937e9b 100644
+--- a/base/sequence_token.h
++++ b/base/sequence_token.h
+@@ -5,6 +5,8 @@
+ #ifndef BASE_SEQUENCE_TOKEN_H_
+ #define BASE_SEQUENCE_TOKEN_H_
+ 
++#include <cstdint>
++
+ #include "base/base_export.h"
+ 
+ namespace base {
+@@ -31,7 +33,7 @@ class BASE_EXPORT SequenceToken {
+ 
+   // Returns the integer uniquely representing this SequenceToken. This method
+   // should only be used for tracing and debugging.
+-  int ToInternalValue() const;
++  int64_t ToInternalValue() const;
+ 
+   // Returns a valid SequenceToken which isn't equal to any previously returned
+   // SequenceToken.
+@@ -43,10 +45,10 @@ class BASE_EXPORT SequenceToken {
+   static SequenceToken GetForCurrentThread();
+ 
+  private:
+-  explicit SequenceToken(int token) : token_(token) {}
++  explicit SequenceToken(int64_t token) : token_(token) {}
+ 
+-  static constexpr int kInvalidSequenceToken = -1;
+-  int token_ = kInvalidSequenceToken;
++  static constexpr int64_t kInvalidSequenceToken = -1;
++  int64_t token_ = kInvalidSequenceToken;
+ };
+ 
+ // A token that identifies a task.
+@@ -80,14 +82,14 @@ class BASE_EXPORT TaskToken {
+  private:
+   friend class TaskScope;
+ 
+-  explicit TaskToken(int token) : token_(token) {}
++  explicit TaskToken(int64_t token) : token_(token) {}
+ 
+   // Returns a valid `TaskToken` which isn't equal to any previously returned
+   // `TaskToken`. Private as it is only meant to be instantiated by `TaskScope`.
+   static TaskToken Create();
+ 
+-  static constexpr int kInvalidTaskToken = -1;
+-  int token_ = kInvalidTaskToken;
++  static constexpr int64_t kInvalidTaskToken = -1;
++  int64_t token_ = kInvalidTaskToken;
+ };
+ 
+ // Returns true if a thread checker bound in a different task than the current

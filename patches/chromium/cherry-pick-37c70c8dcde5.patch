@@ -1,0 +1,403 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Matt Menke <mmenke@chromium.org>
+Date: Thu, 3 Dec 2026 07:55:44 -0800
+Subject: Fix case where ConnectJobs cancel other ConnectJobs on destruction.
+
+When FlushWithError() was called, it would call jobs_.clear() on every
+group. In the case of DoH, destroying non-DoH ConnectJobs can
+reentrantly result in other DoH ConnectJobs being destroyed. This could
+then result in deleting the group whose ConnectJobs were just destroyed.
+When we got back up the stack to the layer that called jobs_.clear(),
+we'd then try and dereference the group we just deleted (and continue to
+walk through groups, resuming where we left off), both of which
+could result in UAFs.
+
+This CL fixes that by maintaining a list of pending ConnectJobs to be
+deleted, and adding all deletions to that list. All pending deletions
+are then handled just before returning from any public
+TransportClientSocketPool method. Recursive queued deletions are handled
+at the higher layer, by keeping track of depth within
+TransportClientSocketPool's public APIs.
+
+This fixes reentrant ConnectJob destruction in at least one other case
+as well: when a ConnectJob with no associated
+request completes successfully, and we delete the ConnectJob, it could
+cancel a still pending DoH ConnectJob, which can also delete the group
+with the just-completed ConnectJob out from under us, after closing the
+just connected idle socket (Pool has to be at the socket limit for
+that). This requires TcpConnectJob with async DNS responses to be
+enabled for a ConnectJob to complete while still performing DNS - the
+latter is not yet enabled by default, and the requirement that we have
+DNS results, but some DoH requests are still establishing connections
+for the same lookup is probably not common, but it's good to get this
+fixed now.
+
+There may be other cases this helps fix as well.
+
+Fixed: 589666177
+Change-Id: I4b0c00b4f6aa97cc026e0ae0ce4666a33467c48d
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8858318
+Reviewed-by: Nidhi Jaju <nidhijaju@chromium.org>
+Commit-Queue: mmenke <mmenke@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#1761613}
+
+Electron adaptation notes (43-x-y):
+- net/socket/connect_job.cc: the include hunk's context line #include "base/containers/flat_set.h" is not present on this branch; added only #include "base/check.h" in sorted position.
+- net/socket/transport_client_socket_pool.cc: in OnConnectJobComplete(), the branch spells the trailing `if (!bound_request) RemoveConnectJob(job, group);` without braces, so the removal hunk conflicted; deleted it by hand (the job is now removed right after PopNextUnboundRequest(), as upstream). All other hunks (ScopedDeferConnectJobDestruction, DestroyConnectJobLater, guards in CancelRequest/OnSSLConfigChanged/OnSSLConfigForServersChanged/FlushWithError/OnConnectJobComplete, Group changes) applied as upstream; verified the set of ConnectJob-removal call paths on this branch matches upstream main.
+- net/socket/transport_client_socket_pool.h: comment-only conflict (branch comments use |connect_job| / |client_socket_handle| quoting); took the upstream comment text.
+- net/socket/client_socket_pool_base_unittest.cc: test-only file with conflicts; kept the branch version (new regression tests dropped).
+
+diff --git a/net/socket/connect_job.cc b/net/socket/connect_job.cc
+index 7306f3adf66c24e7e021629675761744c63ce581..de80a2abd04a10419913c0d15a48a7f8900ea6fa 100644
+--- a/net/socket/connect_job.cc
++++ b/net/socket/connect_job.cc
+@@ -7,6 +7,7 @@
+ #include <set>
+ #include <utility>
+ 
++#include "base/check.h"
+ #include "base/trace_event/trace_event.h"
+ #include "net/base/connection_endpoint_metadata.h"
+ #include "net/base/net_errors.h"
+@@ -102,8 +103,9 @@ ConnectJob::ConnectJob(RequestPriority priority,
+ 
+ ConnectJob::~ConnectJob() {
+   // Log end of Connect event if ConnectJob was still in-progress when
+-  // destroyed.
+-  if (delegate_) {
++  // destroyed. `net_error_` is used instead of `delegate_`, since the delegate
++  // may have been detached.
++  if (!net_error_.has_value()) {
+     StopTimerAndLogConnectCompletion(ERR_ABORTED);
+   }
+   if (top_level_job_) {
+@@ -120,6 +122,13 @@ void ConnectJob::ChangePriority(RequestPriority priority) {
+   ChangePriorityInternal(priority);
+ }
+ 
++void ConnectJob::DetachDelegate() {
++  // Completion isn't logged until destruction, so subclasses can destroy nested
++  // ConnectJobs that share `net_log_` first, and their events end first.
++  timer_.Stop();
++  delegate_ = nullptr;
++}
++
+ int ConnectJob::Connect() {
+   if (!timeout_duration_.is_zero()) {
+     timer_.Start(FROM_HERE, timeout_duration_, this, &ConnectJob::OnTimeout);
+@@ -186,6 +195,9 @@ void ConnectJob::SetSocket(std::unique_ptr<StreamSocket> socket,
+ }
+ 
+ void ConnectJob::NotifyDelegateOfCompletion(int rv) {
++  // Not valid after completion or DetachDelegate().
++  CHECK(delegate_);
++
+   TRACE_EVENT0(NetTracingCategory(), "ConnectJob::NotifyDelegateOfCompletion");
+   // The delegate will own |this|.
+   Delegate* delegate = delegate_;
+@@ -199,6 +211,8 @@ void ConnectJob::NotifyDelegateOfProxyAuth(
+     const HttpResponseInfo& response,
+     HttpAuthController* auth_controller,
+     base::OnceClosure restart_with_auth_callback) {
++  // Not valid after completion or DetachDelegate().
++  CHECK(delegate_);
+   delegate_->OnNeedsProxyAuth(response, auth_controller,
+                               std::move(restart_with_auth_callback), this);
+ }
+diff --git a/net/socket/connect_job.h b/net/socket/connect_job.h
+index fb63230d4347f5583c4dfee40ca00d369b3e95d3..966b2e29c8538c23f35a992e34af98dfc53a0d46 100644
+--- a/net/socket/connect_job.h
++++ b/net/socket/connect_job.h
+@@ -223,6 +223,14 @@ class NET_EXPORT_PRIVATE ConnectJob {
+ 
+   void ChangePriority(RequestPriority priority);
+ 
++  // Detaches the ConnectJob from its delegate, which will not be notified of
++  // anything else, and stops the timeout timer. If the ConnectJob is still in
++  // progress, it logs that it was aborted when destroyed. Used when the
++  // ConnectJob may be destroyed after its delegate. The ConnectJob must be
++  // destroyed before returning to the message loop, as it will CHECK if it
++  // tries to notify the delegate.
++  void DetachDelegate();
++
+   // Begins connecting the socket.  Returns OK on success, ERR_IO_PENDING if it
+   // cannot complete synchronously without blocking, or another net error code
+   // on error.  In asynchronous completion, the ConnectJob will notify
+diff --git a/net/socket/transport_client_socket_pool.cc b/net/socket/transport_client_socket_pool.cc
+index 52006cfae0c9c5fb4c8195768927e8dbfbb3e0c6..fbf52bec2c0541f3a2b028c23304e6e01c862ac7 100644
+--- a/net/socket/transport_client_socket_pool.cc
++++ b/net/socket/transport_client_socket_pool.cc
+@@ -17,6 +17,7 @@
+ #include "base/functional/callback_helpers.h"
+ #include "base/location.h"
+ #include "base/memory/ptr_util.h"
++#include "base/memory/stack_allocated.h"
+ #include "base/notreached.h"
+ #include "base/strings/string_util.h"
+ #include "base/task/bind_post_task.h"
+@@ -128,6 +129,41 @@ struct TransportClientSocketPool::IdleSocket {
+   base::TimeTicks start_time;
+ };
+ 
++class TransportClientSocketPool::ScopedDeferConnectJobDestruction {
++  STACK_ALLOCATED();
++
++ public:
++  explicit ScopedDeferConnectJobDestruction(TransportClientSocketPool* pool)
++      : pool_(pool) {
++    ++pool_->defer_connect_job_destruction_depth_;
++  }
++
++  ScopedDeferConnectJobDestruction(const ScopedDeferConnectJobDestruction&) =
++      delete;
++  ScopedDeferConnectJobDestruction& operator=(
++      const ScopedDeferConnectJobDestruction&) = delete;
++
++  ~ScopedDeferConnectJobDestruction() {
++    // Only the outermost instance destroys ConnectJobs. Destroy them before
++    // decrementing the depth, so ConnectJobs removed by re-entrant calls
++    // during destruction are also queued, and destroyed by the loop below,
++    // rather than by the re-entrant calls themselves.
++    if (pool_->defer_connect_job_destruction_depth_ == 1) {
++      while (!pool_->connect_jobs_to_destroy_.empty()) {
++        // Move into a local vector before destroying jobs, in case a
++        // ConnectJob's destructor re-entrantly queues more ConnectJobs.
++        std::vector<std::unique_ptr<ConnectJob>> jobs =
++            std::move(pool_->connect_jobs_to_destroy_);
++        pool_->connect_jobs_to_destroy_.clear();
++      }
++    }
++    --pool_->defer_connect_job_destruction_depth_;
++  }
++
++ private:
++  TransportClientSocketPool* const pool_;
++};
++
+ TransportClientSocketPool::TransportClientSocketPool(
+     size_t socket_soft_cap,
+     size_t max_sockets_per_group,
+@@ -151,10 +187,15 @@ TransportClientSocketPool::TransportClientSocketPool(
+                                 /*connect_backup_jobs_enabled=*/true) {}
+ 
+ TransportClientSocketPool::~TransportClientSocketPool() {
++  // `this` must not be destroyed re-entrantly, e.g. by a ConnectJob it's
++  // destroying.
++  CHECK_EQ(defer_connect_job_destruction_depth_, 0u);
++
+   // Clean up any idle sockets and pending connect jobs.  Assert that we have no
+   // remaining active sockets or pending requests.  They should have all been
+   // cleaned up prior to |this| being destroyed.
+   FlushWithError(ERR_ABORTED, kSocketPoolDestroyed);
++  DCHECK(connect_jobs_to_destroy_.empty());
+   DCHECK(group_map_.empty());
+   DCHECK(pending_callback_map_.empty());
+   DCHECK_EQ(0u, connecting_socket_count_);
+@@ -622,6 +663,7 @@ void TransportClientSocketPool::SetPriority(const GroupId& group_id,
+ void TransportClientSocketPool::CancelRequest(const GroupId& group_id,
+                                               ClientSocketHandle* handle,
+                                               bool cancel_connect_job) {
++  ScopedDeferConnectJobDestruction defer_connect_job_destruction(this);
+   auto callback_it = pending_callback_map_.find(handle);
+   if (callback_it != pending_callback_map_.end()) {
+     int result = callback_it->second.result;
+@@ -882,6 +924,7 @@ void TransportClientSocketPool::OnSSLConfigChanged(
+       break;
+   };
+ 
++  ScopedDeferConnectJobDestruction defer_connect_job_destruction(this);
+   base::TimeTicks now = base::TimeTicks::Now();
+   for (auto it = group_map_.begin(); it != group_map_.end();) {
+     it = RefreshGroup(it, now, message);
+@@ -892,6 +935,8 @@ void TransportClientSocketPool::OnSSLConfigChanged(
+ // TODO(crbug.com/40181080): Get `server` as SchemeHostPort?
+ void TransportClientSocketPool::OnSSLConfigForServersChanged(
+     const base::flat_set<HostPortPair>& servers) {
++  ScopedDeferConnectJobDestruction defer_connect_job_destruction(this);
++
+   // Current time value. Retrieving it once at the function start rather than
+   // inside the inner loop, since it shouldn't change by any meaningful amount.
+   //
+@@ -1168,6 +1213,7 @@ void TransportClientSocketPool::OnIPAddressChanged(
+ void TransportClientSocketPool::FlushWithError(
+     int error,
+     const char* net_log_reason_utf8) {
++  ScopedDeferConnectJobDestruction defer_connect_job_destruction(this);
+   CancelAllConnectJobs();
+   CloseIdleSockets(net_log_reason_utf8);
+   CancelAllRequestsWithError(error);
+@@ -1183,7 +1229,17 @@ void TransportClientSocketPool::RemoveConnectJob(ConnectJob* job,
+   connecting_socket_count_--;
+ 
+   DCHECK(group);
+-  group->RemoveUnboundJob(job);
++  DestroyConnectJobLater(group->RemoveUnboundJob(job));
++}
++
++void TransportClientSocketPool::DestroyConnectJobLater(
++    std::unique_ptr<ConnectJob> job) {
++  // A missing ScopedDeferConnectJobDestruction would leave `job` detached from
++  // its delegate, but alive across message loop iterations.
++  CHECK_GT(defer_connect_job_destruction_depth_, 0u);
++  // The job's delegate is a Group, which may be deleted before `job` is.
++  job->DetachDelegate();
++  connect_jobs_to_destroy_.push_back(std::move(job));
+ }
+ 
+ void TransportClientSocketPool::OnAvailableSocketSlot(const GroupId& group_id,
+@@ -1344,8 +1400,11 @@ void TransportClientSocketPool::OnConnectJobComplete(Group* group,
+   DCHECK_EQ(group, &group_map_.find(group->group_id())->second);
+   DCHECK(result != OK || job->socket() != nullptr);
+ 
++  ScopedDeferConnectJobDestruction defer_connect_job_destruction(this);
++
+   // Check if the ConnectJob is already bound to a Request. If so, result is
+-  // returned to that specific request.
++  // returned to that specific request. Either this or RemoveConnectJob() below
++  // queues `job` for destruction, so it remains usable until this returns.
+   std::optional<Group::BoundRequest> bound_request =
+       group->FindAndRemoveBoundRequestForConnectJob(job);
+   Request* request = nullptr;
+@@ -1380,15 +1439,20 @@ void TransportClientSocketPool::OnConnectJobComplete(Group* group,
+ 
+     request = bound_request->request.get();
+   } else {
+-    // In this case, RemoveConnectJob(job, _) must be called before exiting this
+-    // method. Otherwise, |job| will be leaked.
+     owned_request = group->PopNextUnboundRequest();
+     request = owned_request.get();
+ 
++    // `job` isn't bound to a request, so remove it from `group`. This only
++    // queues it for destruction, so it can still be used below. This must
++    // happen after popping the request: If the popped request was assigned
++    // `job`, popping it passes `job` on to the next request without a job, or
++    // to the unassigned job list. Removing `job` then won't take a job from a
++    // lower priority request, needlessly changing that job's priority.
++    RemoveConnectJob(job, group);
++
+     if (!request) {
+       if (result == OK)
+         AddIdleSocket(job->PassSocket(), group);
+-      RemoveConnectJob(job, group);
+       if (result != OK) {
+         UpdateStateAfterRelease();
+       }
+@@ -1415,8 +1479,6 @@ void TransportClientSocketPool::OnConnectJobComplete(Group* group,
+                                               result);
+   InvokeUserCallbackLater(request->handle(), request->release_callback(),
+                           result, request->socket_tag());
+-  if (!bound_request)
+-    RemoveConnectJob(job, group);
+   // If no socket was handed out, there's a new socket slot available.
+   if (!request->handle()->socket()) {
+     UpdateStateAfterRelease();
+@@ -1838,7 +1900,11 @@ void TransportClientSocketPool::Group::RemoveAllUnboundJobs() {
+   // fails, `this` has been deleted, likely through some reentrancy issue.
+   CHECK(client_socket_pool_->HasGroup(group_id_));
+ 
+-  // Delete active jobs.
++  // Remove active jobs. They're destroyed later, as their destructors may
++  // re-enter the socket pool.
++  for (auto& job : jobs_) {
++    client_socket_pool_->DestroyConnectJobLater(std::move(job));
++  }
+   jobs_.clear();
+   // Stop backup job timer.
+   backup_job_timer_.Stop();
+@@ -1970,6 +2036,7 @@ TransportClientSocketPool::Group::FindAndRemoveBoundRequestForConnectJob(
+       continue;
+     BoundRequest ret = std::move(*bound_pair);
+     bound_requests_.erase(bound_pair);
++    client_socket_pool_->DestroyConnectJobLater(std::move(ret.connect_job));
+     return std::move(ret);
+   }
+   return std::nullopt;
+@@ -1983,6 +2050,8 @@ TransportClientSocketPool::Group::FindAndRemoveBoundRequest(
+     if (bound_pair->request->handle() != client_socket_handle)
+       continue;
+     std::unique_ptr<Request> request = std::move(bound_pair->request);
++    client_socket_pool_->DestroyConnectJobLater(
++        std::move(bound_pair->connect_job));
+     bound_requests_.erase(bound_pair);
+     return request;
+   }
+diff --git a/net/socket/transport_client_socket_pool.h b/net/socket/transport_client_socket_pool.h
+index 362b17cb1ac9ea4803784ade41e8445f60a4c453..a5927bdda2a9c272dc25565ffa6388827d9f0418 100644
+--- a/net/socket/transport_client_socket_pool.h
++++ b/net/socket/transport_client_socket_pool.h
+@@ -396,6 +396,8 @@ class NET_EXPORT_PRIVATE TransportClientSocketPool
+     // Remove |job| from this group, which must already own |job|. Returns the
+     // removed ConnectJob.
+     std::unique_ptr<ConnectJob> RemoveUnboundJob(ConnectJob* job);
++    // Removes all unbound ConnectJobs, and passes them to the pool's
++    // DestroyConnectJobLater().
+     void RemoveAllUnboundJobs();
+ 
+     bool has_unbound_requests() const { return !unbound_requests_.empty(); }
+@@ -438,14 +440,16 @@ class NET_EXPORT_PRIVATE TransportClientSocketPool
+     // callback, returns nullptr.
+     const Request* BindRequestToConnectJob(ConnectJob* connect_job);
+ 
+-    // Finds the request, if any, bound to |connect_job|, and returns the
+-    // BoundRequest or std::nullopt if there was none.
++    // Finds the request, if any, bound to `connect_job`, and returns the
++    // BoundRequest or std::nullopt if there was none. Passes `connect_job` to
++    // the pool's DestroyConnectJobLater(), so the returned BoundRequest's
++    // `connect_job` is null.
+     std::optional<BoundRequest> FindAndRemoveBoundRequestForConnectJob(
+         ConnectJob* connect_job);
+ 
+-    // Finds the bound request, if any, corresponding to |client_socket_handle|
+-    // and returns it. Destroys the ConnectJob bound to the request, if there
+-    // was one.
++    // Finds the bound request, if any, corresponding to `client_socket_handle`
++    // and returns it. Passes the ConnectJob bound to the request to the pool's
++    // DestroyConnectJobLater().
+     std::unique_ptr<Request> FindAndRemoveBoundRequest(
+         ClientSocketHandle* client_socket_handle);
+ 
+@@ -658,9 +662,22 @@ class NET_EXPORT_PRIVATE TransportClientSocketPool
+   // by `this`.
+   bool FindTopStalledGroup(Group** group, GroupId* group_id);
+ 
+-  // Removes |job| from |group|, which must already own |job|.
++  // Removes |job| from |group|, which must already own |job|, and queues it for
++  // destruction with DestroyConnectJobLater().
+   void RemoveConnectJob(ConnectJob* job, Group* group);
+ 
++  // Destroying a ConnectJob may synchronously re-enter `this`. For example,
++  // destroying a TCP ConnectJob waiting on a DNS-over-HTTPS lookup may cancel
++  // the DoH request, which may be waiting on a socket from `this`.
++  //
++  // To avoid this, ConnectJobs removed from Groups are detached from their
++  // delegate and queued. They're destroyed when the outermost
++  // ScopedDeferConnectJobDestruction goes away, once nothing is iterating over
++  // `group_map_` or holding Group pointers. Public methods and
++  // ConnectJob::Delegate callbacks that may remove ConnectJobs must create one.
++  class ScopedDeferConnectJobDestruction;
++  void DestroyConnectJobLater(std::unique_ptr<ConnectJob> job);
++
+   // Tries to see if we can handle any more requests for |group|.
+   void OnAvailableSocketSlot(const GroupId& group_id, Group* group);
+ 
+@@ -754,7 +771,7 @@ class NET_EXPORT_PRIVATE TransportClientSocketPool
+   // Closes all idle sockets and cancels all unbound ConnectJobs associated with
+   // |it->second|. Also increments the group's generation number, ensuring any
+   // currently existing handed out socket will be silently closed when it is
+-  // returned to the socket pool. Bound ConnectJobs will only be destroyed on
++  // returned to the socket pool. Bound ConnectJobs will only be destroyed
+   // once they complete, as they may be waiting on user input. No request
+   // (including bound ones) will be failed as a result of this call - instead,
+   // new ConnectJobs will be created.
+@@ -818,6 +835,11 @@ class NET_EXPORT_PRIVATE TransportClientSocketPool
+ 
+   std::vector<std::unique_ptr<StreamSocket>> sockets_queued_for_destruction_;
+ 
++  // ConnectJobs waiting to be destroyed. See DestroyConnectJobLater().
++  std::vector<std::unique_ptr<ConnectJob>> connect_jobs_to_destroy_;
++  // Number of live ScopedDeferConnectJobDestructions.
++  size_t defer_connect_job_destruction_depth_ = 0;
++
+ #if DCHECK_IS_ON()
+   // Reentrancy guard for RequestSocketInternal().
+   bool request_in_process_ = false;

@@ -1,0 +1,343 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Jonathan Ross <jonross@chromium.org>
+Date: Wed, 25 Nov 2026 08:54:37 -0800
+Subject: Evict BFCached pages on non-NONE TextInputStateChanged
+
+If a widget in the back-forward cache (main frame, subframe, fenced
+frame, or popup) receives a non-NONE TextInputStateChanged IPC, evict
+the page (DisallowActivationReasonId::kTextInputStateChanged) and ignore
+the update rather than leaving cached TextInputState out of sync on
+restore.
+
+Allow TEXT_INPUT_TYPE_NONE updates during freeze/blur.
+
+Bug: 574410501
+Test: BackForwardCacheBrowserTest.CachedPageCannotBecomeActiveTextInputView
+Test: BackForwardCacheBrowserTest.CachedSubframeNonNoneTextInputStateEvictsPage
+Change-Id: I350aad8e0e176dca5829339a3aa67392ba809012
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8792160
+Reviewed-by: Kartar Singh <kartarsingh@google.com>
+Reviewed-by: Rakina Zata Amni <rakina@chromium.org>
+Commit-Queue: Jonathan Ross <jonross@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#1754685}
+
+Electron adaptation notes (43-x-y):
+- content/browser/renderer_host/render_view_host_impl.cc: this branch has no RenderFrameHostDelegate::GetBackForwardCache() (upstream added it when BackForwardCacheImpl ownership moved into WebContentsImpl; here it is still owned by each FrameTree's NavigationControllerImpl and NavigationControllerImpl::GetBackForwardCache() has no is_primary() CHECK). Inlined the WebContents-level lookup in EvictIfInBackForwardCache() by going through the frame tree root's current RenderFrameHostImpl -> GetOutermostMainFrame()->frame_tree()->controller().GetBackForwardCache() (the same idiom RenderFrameHostImpl::GetBackForwardCache() uses here), with a null root RFH guard replacing upstream's null render_frame_delegate() guard. renderer_host DEPS forbids web_contents*.h so WebContents::FromRenderViewHost() was not an option. Semantics unchanged: OOPIF and fenced-frame RenderViewHosts evict the owning primary-tree entry.
+- content/browser/renderer_host/render_widget_host_impl.cc: added #include "content/public/browser/disallow_activation_reason.h" (upstream already includes it directly; nothing in this branch's include graph provides DisallowActivationReasonId to this file).
+- content/browser/renderer_host/frame_connector.h, cross_process_frame_connector.h/.cc, surface_embed_connector_impl.h/.cc, render_widget_host_view_child_frame.cc: the upstream context lines reference GetPinchZoomTarget(), which does not exist on this branch; re-applied only the EvictIfInBackForwardCache() declarations/definitions by hand next to GetRootRenderWidgetHostView()/GetRootView(). Kept the branch's own GetRootRenderWidgetHostView() bodies in cross_process_frame_connector.cc and surface_embed_connector_impl.cc (upstream context differs there).
+- content/public/browser/disallow_activation_reason.h: the branch enum ends at kDidCommitNavigation = 44 (entries 45-52 do not exist here); added kTextInputStateChanged = 53 keeping the upstream value.
+- tools/metrics/histograms/enums.xml: added only the value 53 entry after the branch's last entry (43); the 44-52 entries from upstream context are not on this branch.
+- content/browser/back_forward_cache_browsertest.cc: test-only file with conflicts; kept the branch version (the two new browser tests were dropped).
+
+diff --git a/content/browser/renderer_host/cross_process_frame_connector.cc b/content/browser/renderer_host/cross_process_frame_connector.cc
+index ecedc44d38730a31bb989bb312b323e6619f1451..36fcb00f4fc37a3ad73f5075d0473e989ab42d61 100644
+--- a/content/browser/renderer_host/cross_process_frame_connector.cc
++++ b/content/browser/renderer_host/cross_process_frame_connector.cc
+@@ -465,6 +465,12 @@ CrossProcessFrameConnector::GetRootRenderWidgetHostView() {
+   return static_cast<RenderWidgetHostViewBase*>(root->GetView());
+ }
+ 
++bool CrossProcessFrameConnector::EvictIfInBackForwardCache(uint64_t reason) {
++  RenderFrameHostImpl* child_rfh = current_child_frame_host();
++  return child_rfh &&
++         child_rfh->render_view_host()->EvictIfInBackForwardCache(reason);
++}
++
+ RenderWidgetHostViewBase*
+ CrossProcessFrameConnector::GetParentRenderWidgetHostView() {
+   // Input always hits the parent view if there is one so we should
+diff --git a/content/browser/renderer_host/cross_process_frame_connector.h b/content/browser/renderer_host/cross_process_frame_connector.h
+index ff499defbc7992d39924f9a88b8c0bb8b24fc7d5..0ece34efc680f878226369eaf9a5497176ae88a3 100644
+--- a/content/browser/renderer_host/cross_process_frame_connector.h
++++ b/content/browser/renderer_host/cross_process_frame_connector.h
+@@ -108,6 +108,7 @@ class CONTENT_EXPORT CrossProcessFrameConnector : public FrameConnector {
+   RenderWidgetHostViewBase* GetParentRenderWidgetHostView() override;
+ 
+   RenderWidgetHostViewBase* GetRootRenderWidgetHostView() override;
++  bool EvictIfInBackForwardCache(uint64_t reason) override;
+ 
+   void RenderProcessGone() override;
+ 
+diff --git a/content/browser/renderer_host/frame_connector.h b/content/browser/renderer_host/frame_connector.h
+index 812aae531c97f8f75e61c613fa0fe679b62a8dd3..1e1078b164346eaa21a20cf176df657eecfc2cea 100644
+--- a/content/browser/renderer_host/frame_connector.h
++++ b/content/browser/renderer_host/frame_connector.h
+@@ -90,6 +90,11 @@ class FrameConnector : public input::ChildFrameInputHelper::Delegate {
+   // Returns the view for the top-level frame under the same WebContents.
+   virtual RenderWidgetHostViewBase* GetRootRenderWidgetHostView() = 0;
+ 
++  // If the child frame is in the back-forward cache, evicts the cached page
++  // with `reason` (a DisallowActivationReasonId) and returns true. Otherwise
++  // returns false.
++  virtual bool EvictIfInBackForwardCache(uint64_t reason) = 0;
++
+   // Notify the frame connector that the renderer process has terminated.
+   virtual void RenderProcessGone() = 0;
+ 
+diff --git a/content/browser/renderer_host/render_view_host_impl.cc b/content/browser/renderer_host/render_view_host_impl.cc
+index 6262fe5a6b33b437db8217f789469b1e94021fad..79b6b62cbf4089bc548545c2aab4141ed4ccbe4c 100644
+--- a/content/browser/renderer_host/render_view_host_impl.cc
++++ b/content/browser/renderer_host/render_view_host_impl.cc
+@@ -759,6 +759,31 @@ bool RenderViewHostImpl::IsMainFrameActive() {
+   return is_active();
+ }
+ 
++bool RenderViewHostImpl::EvictIfInBackForwardCache(uint64_t reason) {
++  if (!is_in_back_forward_cache_) {
++    return false;
++  }
++  // Query the WebContents-level BackForwardCache (owned by the outermost
++  // FrameTree's NavigationController) rather than
++  // `frame_tree_->controller().GetBackForwardCache()` so inner FrameTrees
++  // stored in a BFCached page (such as fenced frames) as well as OOPIF
++  // RenderViewHosts also evict the owning BFCache entry.
++  RenderFrameHostImpl* root_rfh = frame_tree_->root()->current_frame_host();
++  if (!root_rfh) {
++    return false;
++  }
++  for (auto* entry : root_rfh->GetOutermostMainFrame()
++                         ->frame_tree()
++                         ->controller()
++                         .GetBackForwardCache()
++                         .GetEntriesForRenderViewHostImpl(this)) {
++    if (RenderFrameHostImpl* rfh = entry->render_frame_host()) {
++      rfh->IsInactiveAndDisallowActivation(reason);
++    }
++  }
++  return true;
++}
++
+ blink::web_pref::WebPreferences
+ RenderViewHostImpl::GetWebkitPreferencesForWidget() {
+   if (!delegate_)
+diff --git a/content/browser/renderer_host/render_view_host_impl.h b/content/browser/renderer_host/render_view_host_impl.h
+index 39d3a3e107799d656d12150577eb457ad658790a..962c8c0af3a1dc8e6cadd4236371268ef6427cf4 100644
+--- a/content/browser/renderer_host/render_view_host_impl.h
++++ b/content/browser/renderer_host/render_view_host_impl.h
+@@ -275,6 +275,8 @@ class CONTENT_EXPORT RenderViewHostImpl
+   void OnBackForwardCacheTimeout();
+   void MaybeEvictFromBackForwardCache();
+   void EnforceBackForwardCacheSizeLimit();
++  // RenderWidgetHostOwnerDelegate:
++  bool EvictIfInBackForwardCache(uint64_t reason) override;
+ 
+   PageLifecycleStateManager* GetPageLifecycleStateManager() {
+     return page_lifecycle_state_manager_.get();
+diff --git a/content/browser/renderer_host/render_widget_host_impl.cc b/content/browser/renderer_host/render_widget_host_impl.cc
+index db0580802f783742692578726f17b2fc5b129c77..d932ef3ad89f323198996f6e7dcd370f9e69b7bd 100644
+--- a/content/browser/renderer_host/render_widget_host_impl.cc
++++ b/content/browser/renderer_host/render_widget_host_impl.cc
+@@ -94,6 +94,7 @@
+ #include "content/public/browser/browser_thread.h"
+ #include "content/public/browser/content_browser_client.h"
+ #include "content/public/browser/device_service.h"
++#include "content/public/browser/disallow_activation_reason.h"
+ #include "content/public/browser/keyboard_event_processing_result.h"
+ #include "content/public/browser/peak_gpu_memory_tracker_factory.h"
+ #include "content/public/browser/render_frame_metadata_provider.h"
+@@ -3320,6 +3321,23 @@ TouchEmulatorImpl* RenderWidgetHostImpl::GetTouchEmulator(
+ 
+ void RenderWidgetHostImpl::TextInputStateChanged(
+     ui::mojom::TextInputStatePtr state) {
++  // A page in the back-forward cache must not claim text input. If any widget
++  // in a cached page (main frame, subframe, fenced frame, or popup) sends a
++  // non-NONE state, evict the page rather than silently dropping the update
++  // (which would leave cached TextInputState out of sync on restore). NONE is
++  // allowed since it cannot make this widget the active text input target.
++  if (state->type != ui::TEXT_INPUT_TYPE_NONE) {
++    const bool evicted =
++        view_ ? view_->EvictIfInBackForwardCache(
++                    DisallowActivationReasonId::kTextInputStateChanged)
++              : (owner_delegate_ &&
++                 owner_delegate_->EvictIfInBackForwardCache(
++                     DisallowActivationReasonId::kTextInputStateChanged));
++    if (evicted) {
++      return;
++    }
++  }
++
+   saved_text_input_state_for_suppression_.reset();
+   if (!view_) {
+     return;
+diff --git a/content/browser/renderer_host/render_widget_host_owner_delegate.h b/content/browser/renderer_host/render_widget_host_owner_delegate.h
+index 08078b248bb4af3bbbfb7ca2544d2bb39306353c..7056a087d778a3787ba86b54c665de1f1b1f228d 100644
+--- a/content/browser/renderer_host/render_widget_host_owner_delegate.h
++++ b/content/browser/renderer_host/render_widget_host_owner_delegate.h
+@@ -55,6 +55,10 @@ class RenderWidgetHostOwnerDelegate {
+   // the main frame.
+   virtual bool IsMainFrameActive() = 0;
+ 
++  // If the page is in the back-forward cache, evicts the page with `reason` (a
++  // DisallowActivationReasonId) and returns true. Otherwise returns false.
++  virtual bool EvictIfInBackForwardCache(uint64_t reason) = 0;
++
+   // Returns the WebkitPreferences for the page. The preferences are shared
+   // between all widgets for the page.
+   virtual blink::web_pref::WebPreferences GetWebkitPreferencesForWidget() = 0;
+diff --git a/content/browser/renderer_host/render_widget_host_view_base.cc b/content/browser/renderer_host/render_widget_host_view_base.cc
+index 39ac5fd0e4e30b1437f311e5d436ae986d80bd09..1f2545b537887b5aa7d859a7ee11a71cb91be538 100644
+--- a/content/browser/renderer_host/render_widget_host_view_base.cc
++++ b/content/browser/renderer_host/render_widget_host_view_base.cc
+@@ -31,6 +31,7 @@
+ #include "content/browser/renderer_host/input/mouse_wheel_phase_handler.h"
+ #include "content/browser/renderer_host/input/synthetic_gesture_target_base.h"
+ #include "content/browser/renderer_host/render_process_host_impl.h"
++#include "content/browser/renderer_host/render_view_host_impl.h"
+ #include "content/browser/renderer_host/render_widget_host_delegate.h"
+ #include "content/browser/renderer_host/render_widget_host_impl.h"
+ #include "content/browser/renderer_host/render_widget_host_owner_delegate.h"
+@@ -137,6 +138,22 @@ RenderWidgetHostViewBase* RenderWidgetHostViewBase::GetRootView() {
+   return this;
+ }
+ 
++bool RenderWidgetHostViewBase::EvictIfInBackForwardCache(uint64_t reason) {
++  if (!host_) {
++    return false;
++  }
++  if (host_->owner_delegate()) {
++    return host_->owner_delegate()->EvictIfInBackForwardCache(reason);
++  }
++  if (auto creator_id = host_->GetPopupCreatorFrameId()) {
++    if (RenderFrameHostImpl* creator_rfh =
++            RenderFrameHostImpl::FromID(*creator_id)) {
++      return creator_rfh->render_view_host()->EvictIfInBackForwardCache(reason);
++    }
++  }
++  return false;
++}
++
+ void RenderWidgetHostViewBase::SelectionChanged(const std::u16string& text,
+                                                 size_t offset,
+                                                 const gfx::Range& range) {
+diff --git a/content/browser/renderer_host/render_widget_host_view_base.h b/content/browser/renderer_host/render_widget_host_view_base.h
+index 48d92d73a8a68e85da6afad5158d494ec8521e42..01a7ea68c312fe1ca5d4e5929e7d6b80bb5a004c 100644
+--- a/content/browser/renderer_host/render_widget_host_view_base.h
++++ b/content/browser/renderer_host/render_widget_host_view_base.h
+@@ -508,6 +508,11 @@ class CONTENT_EXPORT RenderWidgetHostViewBase
+   // Returns the associated RenderWidgetHostImpl.
+   RenderWidgetHostImpl* host() const { return host_; }
+ 
++  // If the frame or page associated with this view is in the back-forward
++  // cache, evicts the cached page with `reason` (a DisallowActivationReasonId)
++  // and returns true. Otherwise returns false.
++  virtual bool EvictIfInBackForwardCache(uint64_t reason);
++
+   // Process swap messages sent before |frame_token| in RenderWidgetHostImpl.
+   void OnFrameTokenChangedForView(uint32_t frame_token,
+                                   base::TimeTicks activation_time);
+diff --git a/content/browser/renderer_host/render_widget_host_view_child_frame.cc b/content/browser/renderer_host/render_widget_host_view_child_frame.cc
+index f5ee1708c18c0bcc531d88506fd81d99aa6a1716..852d911926d6fde1092a4636fe01ac68e3fc9eb3 100644
+--- a/content/browser/renderer_host/render_widget_host_view_child_frame.cc
++++ b/content/browser/renderer_host/render_widget_host_view_child_frame.cc
+@@ -461,6 +461,15 @@ RenderWidgetHostViewBase* RenderWidgetHostViewChildFrame::GetRootView() {
+                           : nullptr;
+ }
+ 
++bool RenderWidgetHostViewChildFrame::EvictIfInBackForwardCache(
++    uint64_t reason) {
++  if (RenderWidgetHostViewBase::EvictIfInBackForwardCache(reason)) {
++    return true;
++  }
++  return frame_connector_ &&
++         frame_connector_->EvictIfInBackForwardCache(reason);
++}
++
+ #if BUILDFLAG(IS_WIN)
+ bool RenderWidgetHostViewChildFrame::ShouldInitiateStylusWriting() {
+   auto* root = GetRootView();
+diff --git a/content/browser/renderer_host/render_widget_host_view_child_frame.h b/content/browser/renderer_host/render_widget_host_view_child_frame.h
+index b263c1bed54f85aab44224768f6cfbadc69d4281..1d99bf6e1b4f40f5aa0ba9e490a3ea730ab654df 100644
+--- a/content/browser/renderer_host/render_widget_host_view_child_frame.h
++++ b/content/browser/renderer_host/render_widget_host_view_child_frame.h
+@@ -188,6 +188,7 @@ class CONTENT_EXPORT RenderWidgetHostViewChildFrame
+   std::unique_ptr<SyntheticGestureTarget> CreateSyntheticGestureTarget()
+       override;
+   bool IsRenderWidgetHostViewChildFrame() const override;
++  bool EvictIfInBackForwardCache(uint64_t reason) override;
+   void InvalidateLocalSurfaceIdAndAllocationGroup() override;
+ 
+ #if BUILDFLAG(IS_MAC)
+diff --git a/content/browser/surface_embed/surface_embed_connector_impl.cc b/content/browser/surface_embed/surface_embed_connector_impl.cc
+index 332cf573bc0597fb418c94e172172b42f7b5d9e1..384a77ca46ec32da2a5e27d525c2da39d0cd15e3 100644
+--- a/content/browser/surface_embed/surface_embed_connector_impl.cc
++++ b/content/browser/surface_embed/surface_embed_connector_impl.cc
+@@ -350,6 +350,12 @@ SurfaceEmbedConnectorImpl::GetRootRenderWidgetHostView() {
+       root_web_contents->GetRenderWidgetHostView());
+ }
+ 
++bool SurfaceEmbedConnectorImpl::EvictIfInBackForwardCache(uint64_t reason) {
++  RenderFrameHostImpl* child_rfh = current_child_frame_host();
++  return child_rfh &&
++         child_rfh->render_view_host()->EvictIfInBackForwardCache(reason);
++}
++
+ void SurfaceEmbedConnectorImpl::RenderProcessGone() {
+   delegate_->ChildProcessGone();
+ 
+diff --git a/content/browser/surface_embed/surface_embed_connector_impl.h b/content/browser/surface_embed/surface_embed_connector_impl.h
+index 4a7c0bb84a1e09b58554ee3472f9fb087628c422..23773dad69fcbab0a00c889fe91c9abde3a9cb2f 100644
+--- a/content/browser/surface_embed/surface_embed_connector_impl.h
++++ b/content/browser/surface_embed/surface_embed_connector_impl.h
+@@ -78,6 +78,7 @@ class CONTENT_EXPORT SurfaceEmbedConnectorImpl
+                bool allow_paint_holding) override;
+   RenderWidgetHostViewBase* GetParentRenderWidgetHostView() override;
+   RenderWidgetHostViewBase* GetRootRenderWidgetHostView() override;
++  bool EvictIfInBackForwardCache(uint64_t reason) override;
+   void RenderProcessGone() override;
+   void FirstSurfaceActivation(const viz::SurfaceInfo& surface_info) override;
+   void SendIntrinsicSizingInfoToParent(
+diff --git a/content/public/browser/disallow_activation_reason.h b/content/public/browser/disallow_activation_reason.h
+index f0c9feda869353edbc32ae7e6068986efb0277eb..362e2caca0a65e49bb786a76a578d3ee5476ded2 100644
+--- a/content/public/browser/disallow_activation_reason.h
++++ b/content/public/browser/disallow_activation_reason.h
+@@ -66,6 +66,7 @@ enum DisallowActivationReasonId : uint64_t {
+   kBrowserInitiatedErrorPage = 42,
+   kDidChangeOpener = 43,
+   kDidCommitNavigation = 44,
++  kTextInputStateChanged = 53,
+   // New entries go above here. New entries should be added to
+   // tools/metrics/histograms/enums.xml .
+   kMinEmbedderDisallowActivationReason = 2 << 16,
+diff --git a/content/test/stub_render_widget_host_owner_delegate.cc b/content/test/stub_render_widget_host_owner_delegate.cc
+index 6a7f9b1690bae3a00481e2cea60b1a7472746610..700c594326951783aa8209d4536cea7b17000bd8 100644
+--- a/content/test/stub_render_widget_host_owner_delegate.cc
++++ b/content/test/stub_render_widget_host_owner_delegate.cc
+@@ -17,6 +17,11 @@ bool StubRenderWidgetHostOwnerDelegate::IsMainFrameActive() {
+   return true;
+ }
+ 
++bool StubRenderWidgetHostOwnerDelegate::EvictIfInBackForwardCache(
++    uint64_t reason) {
++  return false;
++}
++
+ blink::web_pref::WebPreferences
+ StubRenderWidgetHostOwnerDelegate::GetWebkitPreferencesForWidget() {
+   return {};
+diff --git a/content/test/stub_render_widget_host_owner_delegate.h b/content/test/stub_render_widget_host_owner_delegate.h
+index 52c6daed060402a4bfa58494b4f134c430e59673..6e24d1406bdb89e2d4032aeaefac67e9020a3fe1 100644
+--- a/content/test/stub_render_widget_host_owner_delegate.h
++++ b/content/test/stub_render_widget_host_owner_delegate.h
+@@ -19,6 +19,7 @@ class StubRenderWidgetHostOwnerDelegate : public RenderWidgetHostOwnerDelegate {
+       const input::NativeWebKeyboardEvent& key_event) override;
+   void SetBackgroundOpaque(bool opaque) override {}
+   bool IsMainFrameActive() override;
++  bool EvictIfInBackForwardCache(uint64_t reason) override;
+   blink::web_pref::WebPreferences GetWebkitPreferencesForWidget() override;
+   void ZoomToFindInPageRect(const gfx::Rect& rect_to_zoom) override {}
+   void AnimateDoubleTapZoom(const gfx::Point& point,
+diff --git a/tools/metrics/histograms/enums.xml b/tools/metrics/histograms/enums.xml
+index 763216d7c5a96f5c8009c6289f4dd61e42d8105e..8076315ca89ee4213ca3112b437d1c0d9a14350f 100644
+--- a/tools/metrics/histograms/enums.xml
++++ b/tools/metrics/histograms/enums.xml
+@@ -5727,6 +5727,10 @@ Called by update_net_error_codes.py.-->
+   <int value="43" label="kDidChangeOpener">
+     A request was received to change window.opener to a frame in BFCache.
+   </int>
++  <int value="53" label="kTextInputStateChanged">
++    A non-NONE TextInputStateChanged IPC arrived for a widget of a page in
++    BFCache.
++  </int>
+ </enum>
+ 
+ <enum name="IncidentType">

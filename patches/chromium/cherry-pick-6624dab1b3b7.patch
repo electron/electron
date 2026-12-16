@@ -1,0 +1,127 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Gyuyoung Kim <qkim@google.com>
+Date: Fri, 11 Dec 2026 22:10:05 -0800
+Subject: [M150-LTS] bluetooth: Scope and guard device_chooser_controller_
+ reset in OnGetDevice
+
+In WebBluetoothServiceImpl::OnGetDevice(), unconditionally resetting
+`device_chooser_controller_` allowed a delayed callback posted by an
+earlier superseded RequestDevice() call to destroy a newer active
+chooser. Closing that live chooser widget can synchronously trigger
+occlusion/visibility updates and a frame swap that destroys
+`RenderFrameHost` and `WebBluetoothServiceImpl`, causing a
+use-after-free on the subsequent `render_frame_host().IsActive()` call.
+
+Assign a monotonic `device_chooser_request_id_` to each
+RequestDeviceImpl() chooser controller, reset
+`device_chooser_controller_` in OnGetDevice() only when `request_id`
+matches the active request, and check a `WeakPtr` after resetting the
+controller (matching the existing guard in RequestDeviceImpl()).
+
+NO_IFTTT=This CL is to cherry-pick the patch to the M150 branch.
+(cherry picked from commit 633d6dde073f10a7ca67ea37aba148c9923d37eb)
+
+Bug: 591240686
+Test: out/Default/content_unittests --gtest_filter="*Bluetooth*"
+Change-Id: I84e2740befd5603dcfd94bec28b67eb4550ea207
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8883716
+Reviewed-by: Matt Reynolds <mattreynolds@chromium.org>
+Commit-Queue: Alvin Ji <alvinji@chromium.org>
+Cr-Original-Commit-Position: refs/heads/main@{#1760582}
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8926923
+Commit-Queue: Gyuyoung Kim (xWF) <qkim@google.com>
+Reviewed-by: Alvin Ji <alvinji@chromium.org>
+Reviewed-by: Giovanni Pezzino <giovax@google.com>
+Cr-Commit-Position: refs/branch-heads/7871@{#4805}
+Cr-Branched-From: f542126b8c1b3e80104b26bb05ec830bd1206f29-refs/heads/main@{#1639810}
+
+Electron adaptation notes (43-x-y):
+- content/browser/bluetooth/web_bluetooth_service_impl_unittest.cc: conflicting non-shipping (test/doc/build-list or chrome-browser-only) file; kept the branch version, dropping the upstream hunks for this file. The code hunks applied as upstream.
+
+diff --git a/content/browser/bluetooth/web_bluetooth_service_impl.cc b/content/browser/bluetooth/web_bluetooth_service_impl.cc
+index bb2e46af47963fd6c039796656f3d93037493627..0a2e5a2d4768d5f62bc9653e3e4a6317667c2280 100644
+--- a/content/browser/bluetooth/web_bluetooth_service_impl.cc
++++ b/content/browser/bluetooth/web_bluetooth_service_impl.cc
+@@ -1689,13 +1689,14 @@ void WebBluetoothServiceImpl::RequestDeviceImpl(
+     return;
+   }
+ 
++  const uint64_t request_id = ++device_chooser_request_id_;
+   device_chooser_controller_ =
+       std::make_unique<BluetoothDeviceChooserController>(
+           this, render_frame_host(), std::move(adapter));
+   device_chooser_controller_->GetDevice(
+-      std::move(options),
+-      base::BindOnce(&WebBluetoothServiceImpl::OnGetDevice,
+-                     weak_ptr_factory_.GetWeakPtr(), std::move(callback)));
++      std::move(options), base::BindOnce(&WebBluetoothServiceImpl::OnGetDevice,
++                                         weak_ptr_factory_.GetWeakPtr(),
++                                         request_id, std::move(callback)));
+ }
+ 
+ void WebBluetoothServiceImpl::GetDevicesImpl(
+@@ -1910,11 +1911,26 @@ void WebBluetoothServiceImpl::RemoteServerGetPrimaryServicesImpl(
+ }
+ 
+ void WebBluetoothServiceImpl::OnGetDevice(
++    uint64_t request_id,
+     RequestDeviceCallback callback,
+     blink::mojom::WebBluetoothResult result,
+     blink::mojom::WebBluetoothRequestDeviceOptionsPtr options,
+     const std::string& device_address) {
+-  device_chooser_controller_.reset();
++  // Only reset `device_chooser_controller_` if it still belongs to this
++  // request so a delayed callback from a superseded RequestDevice() call does
++  // not dismiss a newer active chooser. Destroying the chooser controller may
++  // synchronously destroy the hosting WebContents (and therefore `this`), so
++  // guard with a WeakPtr.
++  if (device_chooser_controller_ && request_id == device_chooser_request_id_) {
++    base::WeakPtr<WebBluetoothServiceImpl> weak_this =
++        weak_ptr_factory_.GetWeakPtr();
++    device_chooser_controller_.reset();
++    if (!weak_this) {
++      // `this` and `receiver_` were destroyed during controller teardown.
++      // Return before accessing `render_frame_host()` or other members.
++      return;
++    }
++  }
+ 
+   if (result != blink::mojom::WebBluetoothResult::SUCCESS) {
+     // Errors are recorded by |device_chooser_controller_|.
+diff --git a/content/browser/bluetooth/web_bluetooth_service_impl.h b/content/browser/bluetooth/web_bluetooth_service_impl.h
+index b93c155760098774db41f9e7e37c127f121daf76..079dad5a4d882d09a93ccf24a83d7fb0f2e715d5 100644
+--- a/content/browser/bluetooth/web_bluetooth_service_impl.h
++++ b/content/browser/bluetooth/web_bluetooth_service_impl.h
+@@ -5,6 +5,7 @@
+ #ifndef CONTENT_BROWSER_BLUETOOTH_WEB_BLUETOOTH_SERVICE_IMPL_H_
+ #define CONTENT_BROWSER_BLUETOOTH_WEB_BLUETOOTH_SERVICE_IMPL_H_
+ 
++#include <cstdint>
+ #include <memory>
+ #include <optional>
+ #include <string>
+@@ -371,8 +372,10 @@ class CONTENT_EXPORT WebBluetoothServiceImpl
+       RemoteServerGetPrimaryServicesCallback callback,
+       device::BluetoothDevice* device);
+ 
+-  // Callback for BluetoothDeviceChooserController::GetDevice.
+-  void OnGetDevice(RequestDeviceCallback callback,
++  // Callback for BluetoothDeviceChooserController::GetDevice. `request_id`
++  // identifies the controller instance that initiated the request.
++  void OnGetDevice(uint64_t request_id,
++                   RequestDeviceCallback callback,
+                    blink::mojom::WebBluetoothResult result,
+                    blink::mojom::WebBluetoothRequestDeviceOptionsPtr options,
+                    const std::string& device_id);
+@@ -519,6 +522,11 @@ class CONTENT_EXPORT WebBluetoothServiceImpl
+   // Used to open a BluetoothChooser and start a device discovery session.
+   std::unique_ptr<BluetoothDeviceChooserController> device_chooser_controller_;
+ 
++  // Monotonically increasing identifier for `device_chooser_controller_` so a
++  // delayed callback from a superseded request does not reset a newer active
++  // chooser.
++  uint64_t device_chooser_request_id_ = 0;
++
+   // Used to open a BluetoothScanningPrompt.
+   std::unique_ptr<BluetoothDeviceScanningPromptController>
+       device_scanning_prompt_controller_;

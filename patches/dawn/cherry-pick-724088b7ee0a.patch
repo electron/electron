@@ -1,0 +1,124 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Natalie Chouinard <chouinard@google.com>
+Date: Wed, 9 Dec 2026 11:01:37 -0800
+Subject: [M156] Vulkan: Disable integer range analysis on AMD Mesa
+
+Original change's description:
+> Vulkan: Disable integer range analysis on AMD Mesa
+>
+> There is a driver bug on AMD Mesa when integer range analysis omits
+> clamping on array accesses in unreachable branches. Force-disable
+> integer range analysis in robustness on AMD Mesa until a driver fix is
+> available to gate against, and add an end2end regression test.
+>
+> Bug: 591582668
+> Change-Id: I4e36cce845460a016659ce85df440c89ad7c94cf
+> Reviewed-on: https://dawn-review.googlesource.com/c/dawn/+/367279
+> Commit-Queue: Natalie Chouinard <chouinard@google.com>
+> Reviewed-by: dan sinclair <dsinclair@chromium.org>
+
+(cherry picked from commit 850b97c9d258f5255290524207a6fc558559d5dd)
+
+Bug: 593677476,591582668
+Change-Id: I4e36cce845460a016659ce85df440c89ad7c94cf
+Reviewed-on: https://dawn-review.googlesource.com/c/dawn/+/370037
+Reviewed-by: dan sinclair <dsinclair@chromium.org>
+
+diff --git a/src/dawn/native/vulkan/PhysicalDeviceVk.cpp b/src/dawn/native/vulkan/PhysicalDeviceVk.cpp
+index 236133796851f8ed4fce2eea15ecd099cdf48792..6d03d1c5cffde98ac5b6d275dc8695fda79e9311 100644
+--- a/src/dawn/native/vulkan/PhysicalDeviceVk.cpp
++++ b/src/dawn/native/vulkan/PhysicalDeviceVk.cpp
+@@ -1266,9 +1266,16 @@ void PhysicalDevice::SetupBackendDeviceToggles(dawn::platform::Platform* platfor
+ 
+     // Enable the integer range analysis for shader robustness by default if the corresponding
+     // platform feature is enabled.
+-    deviceToggles->Default(
+-        Toggle::EnableIntegerRangeAnalysisInRobustness,
+-        platform->IsFeatureEnabled(platform::Features::kWebGPUEnableRangeAnalysisForRobustness));
++    // TODO(https://crbug.com/593073046): Disabled on AMD Mesa due to a driver bug when integer
++    // range analysis omits clamping on array accesses. Can be re-enabled when we have a driver
++    // version to gate against.
++    if (IsAmdMesa()) {
++        deviceToggles->ForceSet(Toggle::EnableIntegerRangeAnalysisInRobustness, false);
++    } else {
++        deviceToggles->Default(Toggle::EnableIntegerRangeAnalysisInRobustness,
++                               platform->IsFeatureEnabled(
++                                   platform::Features::kWebGPUEnableRangeAnalysisForRobustness));
++    }
+ 
+     // TODO(https://issues.chromium.org/498659375): Re-enable on Android ARM.
+     if (GetDeviceInfo().HasExt(DeviceExt::Spirv14)) {
+diff --git a/src/dawn/tests/end2end/ShaderTests.cpp b/src/dawn/tests/end2end/ShaderTests.cpp
+index e945ab75dbfcd54e58f9c0fe95a4fbc68c34bae5..e911880fa054cfd80305fe2949d50fbea09aebac 100644
+--- a/src/dawn/tests/end2end/ShaderTests.cpp
++++ b/src/dawn/tests/end2end/ShaderTests.cpp
+@@ -26,6 +26,7 @@
+ // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ 
+ #include <algorithm>
++#include <array>
+ #include <numeric>
+ #include <string>
+ #include <vector>
+@@ -3770,6 +3771,61 @@ fn main(@builtin(global_invocation_id) gid : vec3u) {
+     ASSERT_DEVICE_ERROR(CreateComputePipeline(shader, "main"));
+ }
+ 
++// Regression test for crbug.com/591582668: verify a constant store to a struct array member
++// inside an unreachable branch does not hit a driver bug on AMD Mesa.
++// To repro on AMD Linux (with range analysis enabled), run with:
++//   RADV_DEBUG=nocache LD_PRELOAD=libc_malloc_debug.so.0 GLIBC_TUNABLES=glibc.malloc.check=3
++TEST_P(ShaderTests, ConstantStoreToStructArrayInUnreachableBranch) {
++    // FXC fails with E_FAIL when compiling the large local struct array copy inside the loop.
++    DAWN_SUPPRESS_TEST_IF(IsD3D11() || (IsD3D12() && !IsDXC()));
++
++    const char* shader = R"(
++struct S {
++    a : vec3f,
++    v : array<vec4f, 64>,
++    b : f32,
++}
++struct U {
++    k : u32,
++}
++@group(0) @binding(0) var<uniform> u : U;
++@group(0) @binding(1) var<storage, read_write> o : vec4f;
++
++@compute @workgroup_size(1)
++fn main() {
++    for (var i = 0u; i < 64u; i++) {
++        if (i == 64u) {
++            var s : S;
++            s.v[i] = bitcast<vec4f>(vec4u(0x41414141u));
++            o = s.v[u.k];
++        }
++    }
++}
++)";
++
++    wgpu::ComputePipeline pipeline = CreateComputePipeline(shader, "main");
++
++    wgpu::Buffer uniformBuffer = CreateBuffer(1, wgpu::BufferUsage::Uniform);
++    const std::array<float, 4> expected = {1.0f, 2.0f, 3.0f, 4.0f};
++    wgpu::Buffer outputBuffer =
++        utils::CreateBufferFromData(device, expected.data(), sizeof(expected),
++                                    wgpu::BufferUsage::Storage | wgpu::BufferUsage::CopySrc);
++
++    wgpu::BindGroup bindGroup = utils::MakeBindGroup(device, pipeline.GetBindGroupLayout(0),
++                                                     {{0, uniformBuffer}, {1, outputBuffer}});
++
++    wgpu::CommandEncoder encoder = device.CreateCommandEncoder();
++    wgpu::ComputePassEncoder pass = encoder.BeginComputePass();
++    pass.SetPipeline(pipeline);
++    pass.SetBindGroup(0, bindGroup);
++    pass.DispatchWorkgroups(1);
++    pass.End();
++    wgpu::CommandBuffer commands = encoder.Finish();
++    queue.Submit(1, &commands);
++
++    EXPECT_BUFFER_FLOAT_RANGE_EQ(expected.data(), outputBuffer, 0, expected.size());
++}
++
+ DAWN_INSTANTIATE_TEST(ShaderTests,
+                       D3D11Backend(),
+                       D3D12Backend(),

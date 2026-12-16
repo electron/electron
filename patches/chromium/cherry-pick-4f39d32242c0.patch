@@ -1,0 +1,120 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Keishi Hattori <keishi@google.com>
+Date: Tue, 1 Dec 2026 21:18:35 -0800
+Subject: Replace nested_runner_ raw_ptr with OnceClosure in WorkerThread
+
+PauseOrFreezeOnWorkerThread() runs a local
+Platform::NestedMessageLoopRunner on the stack and stores its raw
+pointer in nested_runner_ so ResumeOnWorkerThread() or
+PrepareForShutdownOnWorkerThread() can call QuitNow().
+
+When a paused worker shuts down, PrepareForShutdownOnWorkerThread()
+resets backing_thread_weak_factory_ and calls nested_runner_->QuitNow()
+without clearing nested_runner_. Once Run() returns,
+PauseOrFreezeOnWorkerThread() sees !weak_this and returns early without
+clearing nested_runner_, leaving nested_runner_ dangling when the stack
+runner is destroyed (requiring DanglingUntriaged and triggering
+-Wlifetime-safety-dangling-field).
+
+To avoid leaving a dangling pointer on WorkerThread:
+- Replace nested_runner_ with base::OnceClosure quit_nested_runner_
+  bound to NestedMessageLoopRunner::QuitNow().
+- Consume quit_nested_runner_ via std::move(quit_nested_runner_).Run()
+  in PrepareForShutdownOnWorkerThread() and ResumeOnWorkerThread()
+  before Run() unwinds, and CHECK(!quit_nested_runner_) after Run()
+  when weak_this is still valid.
+
+TAG=agy
+CONV=6d6df2df-016f-4d0f-a91e-0347f62bc2bb
+
+Bug: 570169685
+Change-Id: Id3490fefb2d9e7397d050a2fcd4462bcea074cb3
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8869724
+Reviewed-by: Hiroshige Hayashizaki <hiroshige@chromium.org>
+Commit-Queue: Keishi Hattori <keishi@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#1759824}
+
+Electron adaptation notes (43-x-y):
+- third_party/blink/renderer/core/workers/worker_thread.h: the branch declared nested_runner_ as a plain `Platform::NestedMessageLoopRunner*` rather than the raw_ptr<..., UnprotectedInRelease | DanglingUntriaged> that upstream removed; resolved the conflict by replacing the plain pointer with the upstream `base::OnceClosure quit_nested_runner_` member and comment.
+
+diff --git a/third_party/blink/renderer/core/workers/worker_thread.cc b/third_party/blink/renderer/core/workers/worker_thread.cc
+index 2e0588969f583477b8c97081603b02dec062ea0c..19c193915a0a3406df6ab6cfbe2bcc8d235c2f36 100644
+--- a/third_party/blink/renderer/core/workers/worker_thread.cc
++++ b/third_party/blink/renderer/core/workers/worker_thread.cc
+@@ -798,9 +798,9 @@ void WorkerThread::PrepareForShutdownOnWorkerThread() {
+ 
+   backing_thread_weak_factory_ = std::nullopt;
+   if (pause_or_freeze_count_ > 0) {
+-    DCHECK(nested_runner_);
++    DCHECK(quit_nested_runner_);
+     pause_or_freeze_count_ = 0;
+-    nested_runner_->QuitNow();
++    std::move(quit_nested_runner_).Run();
+   }
+   pause_handle_.reset();
+ 
+@@ -962,19 +962,23 @@ void WorkerThread::PauseOrFreezeOnWorkerThread(
+   {
+     // Since the nested message loop runner needs to be created and destroyed on
+     // the same thread we allocate and destroy a new message loop runner each
+-    // time we pause or freeze. The AutoReset allows a raw ptr to be stored in
+-    // the worker thread such that the resume/terminate can quit this runner.
++    // time we pause or freeze. Store a quit closure on the worker thread so
++    // resume or shutdown can quit this runner.
+     std::unique_ptr<Platform::NestedMessageLoopRunner> nested_runner =
+         Platform::Current()->CreateNestedMessageLoopRunner();
+     auto weak_this = backing_thread_weak_factory_->GetWeakPtr();
+-    nested_runner_ = nested_runner.get();
++    quit_nested_runner_ =
++        blink::BindOnce(&Platform::NestedMessageLoopRunner::QuitNow,
++                        blink::Unretained(nested_runner.get()));
+     nested_runner->Run();
+ 
+     // Careful `this` may be destroyed.
+     if (!weak_this) {
+       return;
+     }
+-    nested_runner_ = nullptr;
++    // `ResumeOnWorkerThread()` or `PrepareForShutdownOnWorkerThread()` has
++    // consumed `quit_nested_runner_` to quit `nested_runner`.
++    CHECK(!quit_nested_runner_);
+   }
+   GlobalScope()->SetDefersLoadingForResourceFetchers(LoaderFreezeMode::kNone);
+   GlobalScope()->SetIsInBackForwardCache(false);
+@@ -985,10 +989,11 @@ void WorkerThread::PauseOrFreezeOnWorkerThread(
+ void WorkerThread::ResumeOnWorkerThread() {
+   DCHECK(IsCurrentThread());
+   if (pause_or_freeze_count_ > 0) {
+-    DCHECK(nested_runner_);
++    DCHECK(quit_nested_runner_);
+     pause_or_freeze_count_--;
+-    if (pause_or_freeze_count_ == 0)
+-      nested_runner_->QuitNow();
++    if (pause_or_freeze_count_ == 0) {
++      std::move(quit_nested_runner_).Run();
++    }
+   }
+ }
+ 
+diff --git a/third_party/blink/renderer/core/workers/worker_thread.h b/third_party/blink/renderer/core/workers/worker_thread.h
+index 827d74c7d538fdce397e75f6bcd99dc0a34ad772..acd2771ac20b5289100186a8b82b650497b454a0 100644
+--- a/third_party/blink/renderer/core/workers/worker_thread.h
++++ b/third_party/blink/renderer/core/workers/worker_thread.h
+@@ -477,9 +477,14 @@ class CORE_EXPORT WorkerThread : public Thread::TaskObserver {
+   // otherwise we will hit a DCHECK.
+   std::unique_ptr<scheduler::WorkerScheduler::PauseHandle> pause_handle_;
+ 
+-  // A nested message loop for handling pausing. Pointer is not owned. Used only
+-  // on the worker thread.
+-  Platform::NestedMessageLoopRunner* nested_runner_ = nullptr;
++  // Quits the nested message loop used for pausing or freezing. Non-null only
++  // while the stack-local `Platform::NestedMessageLoopRunner` in
++  // `PauseOrFreezeOnWorkerThread()` is running with
++  // `pause_or_freeze_count_ > 0`. It binds an unretained pointer to that
++  // runner, so it must be consumed (by `ResumeOnWorkerThread()` or
++  // `PrepareForShutdownOnWorkerThread()`) before the runner is destroyed.
++  // Used only on the worker thread.
++  base::OnceClosure quit_nested_runner_;
+ 
+   CrossThreadPersistent<ConsoleMessageStorage> console_message_storage_;
+   CrossThreadPersistent<WorkerOrWorkletGlobalScope> global_scope_;

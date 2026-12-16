@@ -1,0 +1,251 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Vladimir Levin <vmpstr@chromium.org>
+Date: Fri, 5 Jun 2026 10:56:44 -0700
+Subject: display-lock: Detach needs-reattach elements when skipping style.
+
+This patch detaches elements that need reattach while skipping the
+style recalc for display lock.
+
+The problem is that when we move elements, we typically detach them
+if they are moving into an already locked subtree. This is handled by
+HTMLSlotElement::DetachDisplayLockedAssignedNodesLayoutTreeIfNeeded()
+called during slot assignment.
+
+But in situations where the ancestor is becoming locked in the same
+lifecycle update as the flat tree move, we don't know that this subtree
+will be locked yet because slot assignment runs before style recalc.
+
+This leads to a layout tree corruption where the moved element's
+layout object remains attached to its old parent. When the old parent
+is unlocked, prepaint walks its layout tree and hits the stale layout
+object of the moved element, resulting in a DCHECK failure in
+PhysicalBoxFragment::RecalcInkOverflow():
+DCHECK(!DisplayLockUtilities::LockedAncestorPreventingPrePaint(*layout_object))
+
+The solution is to detach the layout tree for descendants that need
+reattach (marked with kForceReattachLayoutTree) when we are skipping
+style recalc for a blocked display lock.
+
+This still preserves nodes that don't need a reattach from doing
+work.
+
+R=futhark@chromium.org
+
+Change-Id: Ib57651d347e393018edd944b4b973b63977d0f42
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/7904395
+Reviewed-by: Philip Rogers <pdr@chromium.org>
+Commit-Queue: Vladimir Levin <vmpstr@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#1642457}
+
+diff --git a/third_party/blink/renderer/core/dom/element.cc b/third_party/blink/renderer/core/dom/element.cc
+index 4121dbc142ca8c7883cc547fc2f8e8b8257599fc..78115d0f6b80ec17f464ffc76d8967bd5dc274d8 100644
+--- a/third_party/blink/renderer/core/dom/element.cc
++++ b/third_party/blink/renderer/core/dom/element.cc
+@@ -4591,9 +4591,7 @@ void Element::RemovedFrom(ContainerNode& insertion_point) {
+   // We do this outside of the OverscrollCommandTargets check since we could,
+   // for instance, remove the element's id first and then remove it from the
+   // DOM.
+-  if (auto* container = GetOverscrollContainer()) {
+-    container->GetOverscrollAreaTracker()->RemoveOverscroll(this);
+-  }
++  LeaveOverscrollContainer();
+ 
+   // Remove all of the overscroll areas from this tracker.
+   if (auto* tracker = GetOverscrollAreaTracker()) {
+@@ -4809,6 +4807,7 @@ void Element::DetachLayoutTree(bool performing_reattach) {
+ 
+   if (ElementRareDataVector* data = RareData()) {
+     if (!performing_reattach) {
++      LeaveOverscrollContainer();
+       data->ClearPseudoElements();
+       data->ClearContainerQueryData();
+       data->ClearOutOfFlowData();
+@@ -4880,6 +4879,20 @@ void Element::DetachLayoutTree(bool performing_reattach) {
+   }
+ }
+ 
++void Element::DetachDescendantsNeedingReattachDuringSkip() {
++  for (Node* child = FlatTreeTraversal::FirstChild(*this); child;
++       child = FlatTreeTraversal::NextSibling(*child)) {
++    if (child->GetForceReattachLayoutTree()) {
++      child->DetachLayoutTree();
++      child->SetForceReattachLayoutTree();
++    } else if (child->ChildNeedsStyleRecalc()) {
++      if (auto* child_element = DynamicTo<Element>(child)) {
++        child_element->DetachDescendantsNeedingReattachDuringSkip();
++      }
++    }
++  }
++}
++
+ void Element::ReattachLayoutTreeChildren(base::PassKey<StyleEngine>) {
+   DCHECK(NeedsReattachLayoutTree());
+   DCHECK(ChildNeedsReattachLayoutTree());
+@@ -5203,6 +5216,7 @@ void Element::RecalcStyle(const StyleRecalcChange change,
+   child_change = display_lock_style_scope.DidUpdateSelfStyle(child_change);
+   if (!display_lock_style_scope.ShouldUpdateChildStyle()) {
+     display_lock_style_scope.NotifyChildStyleRecalcWasBlocked(child_change);
++    DetachDescendantsNeedingReattachDuringSkip();
+     if (HasCustomStyleCallbacks()) {
+       DidRecalcStyle(child_change);
+     }
+@@ -5635,11 +5649,7 @@ StyleRecalcChange Element::RecalcOwnStyle(
+   if (GetOverscrollContainer() &&
+       (!new_style || !new_style->IsInternalOverscrollPositionAuto() ||
+        GetOverscrollContainer() != style_recalc_context.overscroll_container)) {
+-    auto* tracker = GetOverscrollContainer()->GetOverscrollAreaTracker();
+-    // We should've created a tracker when we set the GetOverscrollContainer on
+-    // `this`.
+-    CHECK(tracker);
+-    tracker->RemoveOverscroll(this);
++    LeaveOverscrollContainer();
+     // We may need to remove this element's ::-internal-overscroll-area-parent.
+     child_change =
+         child_change.EnsureAtLeast(StyleRecalcChange::kUpdatePseudoElements);
+@@ -14082,4 +14092,12 @@ void Element::ClearOverscrollContainer() {
+   }
+ }
+ 
++void Element::LeaveOverscrollContainer() {
++  if (auto* container = GetOverscrollContainer()) {
++    auto* tracker = container->GetOverscrollAreaTracker();
++    CHECK(tracker);
++    tracker->RemoveOverscroll(this);
++  }
++}
++
+ }  // namespace blink
+diff --git a/third_party/blink/renderer/core/dom/element.h b/third_party/blink/renderer/core/dom/element.h
+index 8c48b5e64edce7585e88312fb9c2a9c4650e338e..96c1d03b28d7e038cd6690da8e460aeddd988b5a 100644
+--- a/third_party/blink/renderer/core/dom/element.h
++++ b/third_party/blink/renderer/core/dom/element.h
+@@ -2077,6 +2077,7 @@ class CORE_EXPORT Element : public ContainerNode {
+   Element* GetOverscrollContainer() const;
+   void SetOverscrollContainer(Element*);
+   void ClearOverscrollContainer();
++  void LeaveOverscrollContainer();
+ 
+   // This method matches the logic of the following UA style rule, and is used
+   // in the case that the overlay property is not enabled. This is separate from
+@@ -2234,6 +2235,7 @@ class CORE_EXPORT Element : public ContainerNode {
+   friend class AXObject;
+   friend class KeyboardEventManager;
+   struct AffectedByPseudoStateChange;
++  void DetachDescendantsNeedingReattachDuringSkip();
+ 
+   ShadowRoot* GetShadowRootInternal() const;
+ 
+diff --git a/third_party/blink/web_tests/wpt_internal/display-lock/shadow-slot-change-double-lock-crash.html b/third_party/blink/web_tests/wpt_internal/display-lock/shadow-slot-change-double-lock-crash.html
+new file mode 100644
+index 0000000000000000000000000000000000000000..f1de120bea05531c151f6ced0f1eff7bcfdb1a66
+--- /dev/null
++++ b/third_party/blink/web_tests/wpt_internal/display-lock/shadow-slot-change-double-lock-crash.html
+@@ -0,0 +1,52 @@
++<!DOCTYPE html>
++<html class="test-wait">
++<title>Display Lock: slot change double lock crash test</title>
++<div id="host">
++  <div id="menu1" slot="slot1" style="width: 50px; height: 50px; background: red;"></div>
++  <div id="menu2" slot="slot1" style="width: 50px; height: 50px; background: blue;"></div>
++</div>
++<script>
++const host = document.getElementById('host');
++const root = host.attachShadow({mode: 'open'});
++root.innerHTML = `
++  <div id="C1" style="width: 200px; height: 200px; overflow: scroll; position: relative;">
++    <slot name="slot1"></slot>
++  </div>
++  <div id="C2" style="width: 200px; height: 200px; overflow: scroll; position: relative;">
++    <div id="lock2" style="content-visibility: visible;">
++      <slot name="slot2"></slot>
++    </div>
++  </div>
++`;
++
++function runTest() {
++  const menu1 = document.getElementById('menu1');
++  const menu2 = document.getElementById('menu2');
++  const C1 = root.getElementById('C1');
++  const lock2 = root.getElementById('lock2');
++
++  // 1. Initial layout
++  menu2.getBoundingClientRect();
++
++  // 2. Lock C1 and lock2
++  C1.style.contentVisibility = 'hidden';
++  lock2.style.contentVisibility = 'hidden';
++
++  // 3. Reassign menu1 to locked slot
++  menu1.slot = 'slot2';
++
++  // 4. Force layout (both locked)
++  document.body.getBoundingClientRect();
++
++  // 5. Unlock C1
++  C1.style.contentVisibility = 'visible';
++
++  // 6. Force layout (C1 unlocked, lock2 locked)
++  document.body.getBoundingClientRect();
++
++  document.documentElement.classList.remove('test-wait');
++}
++
++window.onload = () => requestAnimationFrame(runTest);
++</script>
++</html>
+diff --git a/third_party/blink/web_tests/wpt_internal/overscroll-gestures/shadow-slot-change-double-lock-crash.html b/third_party/blink/web_tests/wpt_internal/overscroll-gestures/shadow-slot-change-double-lock-crash.html
+new file mode 100644
+index 0000000000000000000000000000000000000000..e11e7d38e98640f09c375d8a26f4128a0ac965e1
+--- /dev/null
++++ b/third_party/blink/web_tests/wpt_internal/overscroll-gestures/shadow-slot-change-double-lock-crash.html
+@@ -0,0 +1,50 @@
++<!DOCTYPE html>
++<html class="test-wait">
++<title>Overscroll area: slot change double lock crash test</title>
++<div id="host">
++  <div id="menu1" slot="slot1" overscrollarea style="width: 50px; height: 50px; background: red;"></div>
++</div>
++<script>
++const host = document.getElementById('host');
++const root = host.attachShadow({mode: 'open'});
++root.innerHTML = `
++  <div id="C1" overscrollcontainer style="width: 200px; height: 200px; overflow: scroll; position: relative;">
++    <slot name="slot1"></slot>
++  </div>
++  <div id="C2" overscrollcontainer style="width: 200px; height: 200px; overflow: scroll; position: relative;">
++    <div id="lock2" style="content-visibility: visible;">
++      <slot name="slot2"></slot>
++    </div>
++  </div>
++`;
++
++function runTest() {
++  const menu1 = document.getElementById('menu1');
++  const C1 = root.getElementById('C1');
++  const lock2 = root.getElementById('lock2');
++
++  // 1. Initial layout
++  menu1.getBoundingClientRect();
++
++  // 2. Lock C1 and lock2
++  C1.style.contentVisibility = 'hidden';
++  lock2.style.contentVisibility = 'hidden';
++
++  // 3. Reassign menu1 to locked slot
++  menu1.slot = 'slot2';
++
++  // 4. Force layout (both locked)
++  document.body.getBoundingClientRect();
++
++  // 5. Unlock C1
++  C1.style.contentVisibility = 'visible';
++
++  // 6. Force layout (C1 unlocked, should rebuild and not crash)
++  document.body.getBoundingClientRect();
++
++  document.documentElement.classList.remove('test-wait');
++}
++
++window.onload = () => requestAnimationFrame(runTest);
++</script>
++</html>

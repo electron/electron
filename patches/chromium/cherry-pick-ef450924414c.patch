@@ -1,0 +1,62 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: David Bokan <bokan@chromium.org>
+Date: Tue, 8 Dec 2026 14:32:45 -0800
+Subject: [M150] Avoid animation registration when disposing a ScrollableArea
+
+Original change's description:
+> Avoid animation registration when disposing a ScrollableArea
+>
+> CancelAnimation registers the area for an animation frame (to push the
+> cancelation to the compositor) but this isn't needed when the area is
+> being disposed and is a bug because we're potentially allocating and
+> writing to a Member from a pre-finalizer.
+>
+> More details in bug.
+>
+> Bug: 589800514
+> Change-Id: I6cc1d1a2846bdd1faeb9bc121a1708fcce004182
+> Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8882068
+> Commit-Queue: David Bokan <bokan@chromium.org>
+> Reviewed-by: Mustaq Ahmed <mustaq@chromium.org>
+> Cr-Commit-Position: refs/heads/main@{#1758957}
+
+(cherry picked from commit daa727119b05504ce939bc4482f07f3779e84531)
+
+Bug: 594105787,589800514
+Change-Id: I6cc1d1a2846bdd1faeb9bc121a1708fcce004182
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8931502
+Pure-Cherry-Pick: rubber-stamper@appspot.gserviceaccount.com <rubber-stamper@appspot.gserviceaccount.com>
+Commit-Queue: rubber-stamper@appspot.gserviceaccount.com <rubber-stamper@appspot.gserviceaccount.com>
+Auto-Submit: chrome-cherry-picker@chops-service-accounts.iam.gserviceaccount.com <chrome-cherry-picker@chops-service-accounts.iam.gserviceaccount.com>
+Cr-Commit-Position: refs/branch-heads/7871@{#4742}
+Cr-Branched-From: f542126b8c1b3e80104b26bb05ec830bd1206f29-refs/heads/main@{#1639810}
+
+diff --git a/third_party/blink/renderer/core/scroll/scroll_animator_compositor_coordinator.cc b/third_party/blink/renderer/core/scroll/scroll_animator_compositor_coordinator.cc
+index e7112b070a31a38bcf2a79f869cf3496f045bd86..0e8e668c82b348907ce425e2752072a65d0b3bf9 100644
+--- a/third_party/blink/renderer/core/scroll/scroll_animator_compositor_coordinator.cc
++++ b/third_party/blink/renderer/core/scroll/scroll_animator_compositor_coordinator.cc
+@@ -40,10 +40,10 @@ void ScrollAnimatorCompositorCoordinator::Dispose() {
+ 
+ void ScrollAnimatorCompositorCoordinator::DetachElement() {
+   DCHECK(!element_detached_);
++  element_detached_ = true;
+   if (RuntimeEnabledFeatures::ProgrammaticScrollPromiseEnabled()) {
+     CancelAnimation();
+   }
+-  element_detached_ = true;
+   ReattachCompositorAnimationIfNeeded(
+       GetScrollableArea()->GetCompositorAnimationTimeline());
+ }
+@@ -137,7 +137,11 @@ void ScrollAnimatorCompositorCoordinator::CancelAnimation() {
+       run_state_ = RunState::kWaitingToCancelOnCompositor;
+ 
+       // Get serviced the next time compositor updates are allowed.
+-      GetScrollableArea()->RegisterForAnimation();
++      // TODO(crbug.com/589800514): This is a minimal fix for merge - a more
++      // structural fix will follow.
++      if (!element_detached_) {
++        GetScrollableArea()->RegisterForAnimation();
++      }
+   }
+ }
+ 

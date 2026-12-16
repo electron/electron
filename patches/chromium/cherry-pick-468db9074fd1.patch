@@ -1,0 +1,181 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Kent Tamura <tkent@chromium.org>
+Date: Mon, 30 Nov 2026 21:47:07 -0800
+Subject: Skip pseudo-elements in OffsetMappingUnit::AssociatedNode()
+
+OffsetMappingUnit::AssociatedNode() previously returned
+LayoutObject::GetNode(), which is non-null for atomic inline
+pseudo-elements (such as inline-block ::before or ::after). As a result,
+OffsetMapping::GetFirstPosition() and GetLastPosition() failed to skip
+those generated-content units and could return a Position anchored at a
+PseudoElement, violating editing invariants and allowing subsequent DOM
+editing commands to corrupt the DOM child list.
+
+Return LayoutObject::NonPseudoNode() from
+OffsetMappingUnit::AssociatedNode() behind the
+OffsetMappingSkipPseudoElement kill switch so atomic inline
+pseudo-elements are skipped like anonymous generated text.
+
+Fixed: 591079666
+Change-Id: I460776d2cdaf5f372264ed1f6e8f8b3773dd5959
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8884702
+Reviewed-by: Koji Ishii <kojii@chromium.org>
+Commit-Queue: Koji Ishii <kojii@chromium.org>
+Auto-Submit: Kent Tamura <tkent@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#1758485}
+
+diff --git a/third_party/blink/renderer/core/layout/inline/offset_mapping.cc b/third_party/blink/renderer/core/layout/inline/offset_mapping.cc
+index 9fe84ef0cdb7b50534ee0ca25c708764b537caab..70bd97a9385cfb0774395411db329fbf0f80dcdc 100644
+--- a/third_party/blink/renderer/core/layout/inline/offset_mapping.cc
++++ b/third_party/blink/renderer/core/layout/inline/offset_mapping.cc
+@@ -15,6 +15,7 @@
+ #include "third_party/blink/renderer/core/layout/block_node.h"
+ #include "third_party/blink/renderer/core/layout/inline/inline_node.h"
+ #include "third_party/blink/renderer/core/layout/layout_text_fragment.h"
++#include "third_party/blink/renderer/platform/runtime_enabled_features.h"
+ #include "third_party/blink/renderer/platform/text/character.h"
+ 
+ namespace blink {
+@@ -118,9 +119,12 @@ void OffsetMappingUnit::AssertValid() const {
+ 
+ const Node* OffsetMappingUnit::AssociatedNode() const {
+   if (const auto* text_fragment =
+-          DynamicTo<LayoutTextFragment>(layout_object_.Get()))
++          DynamicTo<LayoutTextFragment>(layout_object_.Get())) {
+     return text_fragment->AssociatedTextNode();
+-  return layout_object_->GetNode();
++  }
++  return RuntimeEnabledFeatures::OffsetMappingSkipPseudoElementEnabled()
++             ? layout_object_->NonPseudoNode()
++             : layout_object_->GetNode();
+ }
+ 
+ const Node& OffsetMappingUnit::GetOwner() const {
+diff --git a/third_party/blink/renderer/core/layout/inline/offset_mapping_test.cc b/third_party/blink/renderer/core/layout/inline/offset_mapping_test.cc
+index 4b65b9fd9de9b9ca84dad2794be3f6960b3b2b77..f721d59aecc588a7959e946da3eb68edfa6fefed 100644
+--- a/third_party/blink/renderer/core/layout/inline/offset_mapping_test.cc
++++ b/third_party/blink/renderer/core/layout/inline/offset_mapping_test.cc
+@@ -7,6 +7,7 @@
+ #include "testing/gtest/include/gtest/gtest-death-test.h"
+ #include "testing/gtest/include/gtest/gtest.h"
+ #include "third_party/blink/renderer/core/dom/first_letter_pseudo_element.h"
++#include "third_party/blink/renderer/core/dom/pseudo_element.h"
+ #include "third_party/blink/renderer/core/editing/ephemeral_range.h"
+ #include "third_party/blink/renderer/core/editing/position.h"
+ #include "third_party/blink/renderer/core/layout/inline/inline_node.h"
+@@ -1543,4 +1544,62 @@ TEST_F(OffsetMappingTest, LayoutObjectConverter) {
+   EXPECT_DEATH_IF_SUPPORTED(converter2.TextContentOffset(4), "");
+ }
+ 
++// Regression test for crbug.com/591079666.
++TEST_F(OffsetMappingTest, AtomicInlinePseudoElement) {
++  SetupHtml("t", R"HTML(
++    <style>
++      #t::before { content: ''; display: inline-block; width: 10px; height: 10px; }
++      #g::before { content: 'x'; }
++      #t::after { content: ''; display: inline-block; width: 10px; height: 10px; }
++    </style>
++    <div id=t>ab<span id=ib style="display:inline-block;width:10px;height:10px"></span><i id=g></i></div>)HTML");
++
++  const Element* container = GetElementById("t");
++  ASSERT_TRUE(container);
++  const Node* text = container->firstChild();
++  ASSERT_TRUE(text);
++  const Element* inline_block = GetElementById("ib");
++  ASSERT_TRUE(inline_block);
++  const PseudoElement* before_pseudo =
++      container->GetPseudoElement(kPseudoIdBefore);
++  const PseudoElement* after_pseudo =
++      container->GetPseudoElement(kPseudoIdAfter);
++  ASSERT_TRUE(before_pseudo);
++  ASSERT_TRUE(after_pseudo);
++  ASSERT_TRUE(before_pseudo->GetLayoutObject());
++  ASSERT_TRUE(after_pseudo->GetLayoutObject());
++  auto& before_layout = *before_pseudo->GetLayoutObject();
++  auto& after_layout = *after_pseudo->GetLayoutObject();
++
++  const OffsetMapping& result = GetOffsetMapping();
++  // Text content: [0:1] ::before, [1:3] "ab", [3:4] span#ib,
++  // [4:5] #g::before "x", [5:6] ::after.
++  ASSERT_EQ(5u, result.GetUnits().size());
++  EXPECT_EQ(nullptr, result.GetUnits()[0].AssociatedNode());
++  EXPECT_EQ(text, result.GetUnits()[1].AssociatedNode());
++  EXPECT_EQ(inline_block, result.GetUnits()[2].AssociatedNode());
++  EXPECT_EQ(nullptr, result.GetUnits()[3].AssociatedNode());
++  EXPECT_EQ(nullptr, result.GetUnits()[4].AssociatedNode());
++
++  EXPECT_FALSE(result.GetRanges().Contains(before_pseudo));
++  EXPECT_FALSE(result.GetRanges().Contains(after_pseudo));
++  EXPECT_TRUE(result.GetRanges().Contains(text));
++  EXPECT_TRUE(result.GetRanges().Contains(inline_block));
++  EXPECT_EQ(1u, result.GetMappingUnitsForLayoutObject(before_layout).size());
++  EXPECT_EQ(1u, result.GetMappingUnitsForLayoutObject(after_layout).size());
++
++  EXPECT_EQ(Position(), GetFirstPosition(0));
++  EXPECT_EQ(Position(), GetLastPosition(0));
++  EXPECT_EQ(Position(text, 0), GetFirstPosition(1));
++  EXPECT_EQ(Position(text, 0), GetLastPosition(1));
++  EXPECT_EQ(Position(text, 2), GetFirstPosition(3));
++  EXPECT_EQ(Position::BeforeNode(*inline_block), GetLastPosition(3));
++  EXPECT_EQ(Position::AfterNode(*inline_block), GetFirstPosition(4));
++  EXPECT_EQ(Position::AfterNode(*inline_block), GetLastPosition(4));
++  EXPECT_EQ(Position(), GetFirstPosition(5));
++  EXPECT_EQ(Position(), GetLastPosition(5));
++  EXPECT_EQ(Position(), GetFirstPosition(6));
++  EXPECT_EQ(Position(), GetLastPosition(6));
++}
++
+ }  // namespace blink
+diff --git a/third_party/blink/renderer/platform/runtime_enabled_features.json5 b/third_party/blink/renderer/platform/runtime_enabled_features.json5
+index 11ae278bf79a1b92cc30c98f4ec167d9ccdfcb44..3502a5f30750f55aa4bd132872702947c46c1b94 100644
+--- a/third_party/blink/renderer/platform/runtime_enabled_features.json5
++++ b/third_party/blink/renderer/platform/runtime_enabled_features.json5
+@@ -4227,6 +4227,11 @@
+       name: "OffsetMappingReuseFullWidthSpaceFix",
+       status: "stable",
+     },
++    {
++      // https://crbug.com/591079666
++      name: "OffsetMappingSkipPseudoElement",
++      status: "stable",
++    },
+     {
+       // Kill switch for a fix to offset-path transform invalidation for
+       // https://crbug.com/463409688.
+diff --git a/third_party/blink/web_tests/external/wpt/editing/crashtests/insert-paragraph-after-lineboundary-with-inline-block-after-pseudo.html b/third_party/blink/web_tests/external/wpt/editing/crashtests/insert-paragraph-after-lineboundary-with-inline-block-after-pseudo.html
+new file mode 100644
+index 0000000000000000000000000000000000000000..4c96305241698ea758e82ed8f4571642d41f8eaa
+--- /dev/null
++++ b/third_party/blink/web_tests/external/wpt/editing/crashtests/insert-paragraph-after-lineboundary-with-inline-block-after-pseudo.html
+@@ -0,0 +1,31 @@
++<!doctype html>
++<meta charset="utf-8">
++<style>
++#p1 { counter-reset: c; }
++#p1::first-line { text-transform: uppercase; }
++#g1::before { content: 'x'; }
++#p1::after { content: ''; display: inline-block; width: 60px; height: 9px; }
++
++#p2 { counter-reset: c; }
++#g2::before { content: '\05d0'; }
++#p2::after { content: ''; display: inline-block; width: 60px; height: 9px; }
++</style>
++<div id="b1">
++  <div>aaa</div>
++  <div id="p1"><template shadowrootmode="open"><slot name="s"></slot></template><span slot="s">&#xdf;</span><i id="g1" slot="s"></i></div>
++</div>
++<div id="b2">
++  <div>aaa</div>
++  <div id="p2"><template shadowrootmode="open"><slot name="s"></slot></template><span slot="s">&#x05d1;</span><i id="g2" slot="s"></i></div>
++</div>
++<script>
++for (const [bId, pId] of [['b1', 'p1'], ['b2', 'p2']]) {
++  const b = document.getElementById(bId);
++  const p = document.getElementById(pId);
++  const s = getSelection();
++  s.collapse(p.firstChild.firstChild, 0);
++  s.modify('move', 'forward', 'lineboundary');
++  b.contentEditable = true;
++  document.execCommand('insertParagraph');
++}
++</script>

@@ -1,0 +1,146 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Emmanuele Bassi <ebassi@igalia.com>
+Date: Wed, 25 Nov 2026 13:05:37 -0800
+Subject: Validate ancestor node types when loading embedded XSLT stylesheets
+
+When an XML document contains an embedded stylesheet processing
+instruction referencing an ID on an element copied into a nested
+entity's declaration, `xsltLoadStylesheetPI()` traverses the ancestor
+chain of the target element to copy in-scope namespace definitions onto
+the cloned tree.
+
+If the target element resides within an entity declaration, ancestor
+nodes may be entity or DTD nodes rather than element nodes, which do not
+contain namespace fields. This change adds node type checks during
+resolution and traversal to ensure only valid element nodes are
+inspected for namespace definitions.
+
+TAG=agy
+
+Change-Id: Ic971e3d341bb9099347c29f8095af5196d40ca93
+Fixed: 576097083
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8775830
+Reviewed-by: Joey Arhar <jarhar@chromium.org>
+Commit-Queue: David Baron <dbaron@chromium.org>
+Reviewed-by: David Baron <dbaron@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#1754944}
+
+Electron adaptation notes (43-x-y):
+- third_party/blink/renderer/core/xml/parser/xml_document_parser_sim_test.cc: conflicting non-shipping (test/doc/build-list or chrome-browser-only) file; kept the branch version, dropping the upstream hunks for this file. The code hunks applied as upstream.
+- third_party/blink/web_tests/TestExpectations: conflicting non-shipping (test/doc/build-list or chrome-browser-only) file; kept the branch version, dropping the upstream hunks for this file. The code hunks applied as upstream.
+- third_party/libxslt/chromium/roll.py: conflicting non-shipping (test/doc/build-list or chrome-browser-only) file; kept the branch version, dropping the upstream hunks for this file. The code hunks applied as upstream.
+
+diff --git a/third_party/blink/web_tests/external/wpt/xml/xslt/xslt-embedded-entity-crash.html b/third_party/blink/web_tests/external/wpt/xml/xslt/xslt-embedded-entity-crash.html
+new file mode 100644
+index 0000000000000000000000000000000000000000..d88eff14117b57d0bad0bf816c884e1363f90b52
+--- /dev/null
++++ b/third_party/blink/web_tests/external/wpt/xml/xslt/xslt-embedded-entity-crash.html
+@@ -0,0 +1,7 @@
++<!DOCTYPE html>
++<title>XSLT embedded stylesheet in entity declaration crash test</title>
++<link rel="help" href="https://crbug.com/576097083">
++<body>
++    <p>Test passes if it does not crash.</p>
++    <iframe src="xslt-embedded-entity.xml"></iframe>
++</body>
+diff --git a/third_party/blink/web_tests/external/wpt/xml/xslt/xslt-embedded-entity.xml b/third_party/blink/web_tests/external/wpt/xml/xslt/xslt-embedded-entity.xml
+new file mode 100644
+index 0000000000000000000000000000000000000000..0a2e4c2d539532e6d662e8aa7de799de8c2ff6f7
+--- /dev/null
++++ b/third_party/blink/web_tests/external/wpt/xml/xslt/xslt-embedded-entity.xml
+@@ -0,0 +1,7 @@
++<?xml version="1.0"?>
++<?xml-stylesheet type="text/xsl" href="#s"?>
++<!DOCTYPE alert [
++<!ENTITY a "<x xml:id='s'/>">
++<!ENTITY b "<!--placeholder_padding_text_value-->&a;">
++]>
++<alert xmlns="urn:oasis:names:tc:emergency:cap:1.2">&b;</alert>
+diff --git a/third_party/libxslt/chromium/0010-Check-element-node-type-in-xsltLoadStylesheetPI.patch b/third_party/libxslt/chromium/0010-Check-element-node-type-in-xsltLoadStylesheetPI.patch
+new file mode 100644
+index 0000000000000000000000000000000000000000..4e116013301cc87205ef373244c88dce7056b869
+--- /dev/null
++++ b/third_party/libxslt/chromium/0010-Check-element-node-type-in-xsltLoadStylesheetPI.patch
+@@ -0,0 +1,52 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: Emmanuele Bassi <ebassi@igalia.com>
++Date: Thu, 22 Oct 2026 00:00:00 +0000
++Subject: [PATCH] Check element node type in xsltLoadStylesheetPI
++
++When loading an embedded stylesheet in xsltLoadStylesheetPI, ancestor
++nodes are traversed up to the document node to copy in-scope namespaces.
++If the element holding the target ID resides inside an entity
++declaration, the ancestor chain includes non-element nodes such as
++XML_ENTITY_DECL and XML_DTD_NODE, which do not have the `ns` field of
++`xmlNode`.
++
++Verify that the target node and each ancestor visited during the
++namespace traversal is a non-null XML_ELEMENT_NODE before accessing
++element-specific fields such as `subtree->ns`.
++
++Bug: 576097083
++---
++ libxslt/xslt.c | 12 ++++++++----
++ 1 file changed, 8 insertions(+), 4 deletions(-)
++
++diff --git a/libxslt/xslt.c b/libxslt/xslt.c
++index 594696199b658..e8e3f5945d89a 100644
++--- a/libxslt/xslt.c
+++++ b/libxslt/xslt.c
++@@ -6983,7 +6983,8 @@ xsltLoadStylesheetPI(xmlDocPtr doc) {
++ 		ID = xmlGetID(doc, (const xmlChar *) &(URI->fragment[1]));
++ 	    else
++ 		ID = xmlGetID(doc, (const xmlChar *) URI->fragment);
++-	    if (ID == NULL) {
+++	    if ((ID == NULL) || (ID->parent == NULL) ||
+++		(ID->parent->type != XML_ELEMENT_NODE)) {
++ 		xsltTransformError(NULL, NULL, child,
++ 		    "xml-stylesheet : no ID %s found\n", URI->fragment);
++ 	    } else {
++@@ -7028,9 +7029,12 @@ xsltLoadStylesheetPI(xmlDocPtr doc) {
++ 		    * Add all namespaces in scope of embedded stylesheet to
++ 		    * root element of newly created stylesheet document
++ 		    */
++-		    while ((subtree = subtree->parent) != (xmlNodePtr)doc) {
++-			for (ns = subtree->ns; ns; ns = ns->next) {
++-			    xmlNewNs(newtree,  ns->href, ns->prefix);
+++		    while (((subtree = subtree->parent) != NULL) &&
+++			   (subtree != (xmlNodePtr)doc)) {
+++			if (subtree->type == XML_ELEMENT_NODE) {
+++			    for (ns = subtree->ns; ns; ns = ns->next) {
+++				xmlNewNs(newtree,  ns->href, ns->prefix);
+++			    }
++ 			}
++ 		    }
++
++--
+diff --git a/third_party/libxslt/src/libxslt/xslt.c b/third_party/libxslt/src/libxslt/xslt.c
+index 594696199b658f5be2b1aaf4e58a4f27b0c54ec8..e8e3f5945d89a97e157ace0449fe9ded63c8e272 100644
+--- a/third_party/libxslt/src/libxslt/xslt.c
++++ b/third_party/libxslt/src/libxslt/xslt.c
+@@ -6983,7 +6983,8 @@ xsltLoadStylesheetPI(xmlDocPtr doc) {
+ 		ID = xmlGetID(doc, (const xmlChar *) &(URI->fragment[1]));
+ 	    else
+ 		ID = xmlGetID(doc, (const xmlChar *) URI->fragment);
+-	    if (ID == NULL) {
++	    if ((ID == NULL) || (ID->parent == NULL) ||
++		(ID->parent->type != XML_ELEMENT_NODE)) {
+ 		xsltTransformError(NULL, NULL, child,
+ 		    "xml-stylesheet : no ID %s found\n", URI->fragment);
+ 	    } else {
+@@ -7028,9 +7029,12 @@ xsltLoadStylesheetPI(xmlDocPtr doc) {
+ 		    * Add all namespaces in scope of embedded stylesheet to
+ 		    * root element of newly created stylesheet document
+ 		    */
+-		    while ((subtree = subtree->parent) != (xmlNodePtr)doc) {
+-			for (ns = subtree->ns; ns; ns = ns->next) {
+-			    xmlNewNs(newtree,  ns->href, ns->prefix);
++		    while (((subtree = subtree->parent) != NULL) &&
++			   (subtree != (xmlNodePtr)doc)) {
++			if (subtree->type == XML_ELEMENT_NODE) {
++			    for (ns = subtree->ns; ns; ns = ns->next) {
++				xmlNewNs(newtree,  ns->href, ns->prefix);
++			    }
+ 			}
+ 		    }
+ 

@@ -1,0 +1,598 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: David Grogan <dgrogan@chromium.org>
+Date: Fri, 4 Dec 2026 17:55:50 -0800
+Subject: [layout/paint] Keep scroll offset clamp state per LocalFrameView
+
+DelayScrollOffsetClampScope kept its list of areas to clamp in a static.
+Clamping a scrollable area can lay out an SVG image synchronously, and
+the image's layout opened its own DelayScrollOffsetClampScope, which
+walked and cleared the static list when it closed. That freed the list
+while the outer loop was still iterating it.
+
+To fix this, move the scope's nesting count and list onto
+LocalFrameView.
+
+Also:
+- Add TODOs to the other static scopes.
+- Move the list into a local variable before iterating it, as defense
+  in depth (no test of its own), and CHECK that the list is empty when
+  no scope is alive.
+
+Tests:
+- webkit-scrollbar-svg-image-in-container-query-crash.html: the
+  reported page. Crashes without the fix.
+- NestedDelayScrollOffsetClampScopeDuringScrollbarFetch: without the
+  fix, ASan READ of the freed list. Enables HeapVectorPromptlyFree,
+  which WPT's field trial config disables.
+- ScopeIsPerFrameView: a scope on one frame view no longer delays
+  clamping on another.
+
+Fixed: 589094220
+Change-Id: Ifcd674ea41f0e8abb66c2345d7b172d19e9d4869
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8885149
+Reviewed-by: Philip Rogers <pdr@chromium.org>
+Auto-Submit: David Grogan <dgrogan@chromium.org>
+Commit-Queue: David Grogan <dgrogan@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#1763490}
+
+Electron adaptation notes (43-x-y):
+- third_party/blink/renderer/core/frame/local_frame_view.cc, third_party/blink/renderer/core/layout/layout_box.cc: this branch does not have the AutoSizeUsesScrollWidthForOverflow feature, so the ClampingIsDelayed()/SetNeedsClamp() call site in LocalFrameView::ViewportSizeChanged(), the optional DelayScrollOffsetClampScope in LocalFrameView::UpdateStyleAndLayout(), and the LayoutBox::UpdateAfterLayout branch that upstream touched do not exist here; kept the branch's plain ClampScrollOffsetAfterOverflowChange() calls. The new LocalFrameView Begin/End/AddNeedsScrollOffsetClamp members, Trace entry and the layout_box.cc hunk were otherwise applied; the now-unused base/check_deref.h include was not added to layout_box.cc.
+- third_party/blink/renderer/core/layout/flex/flex_layout_algorithm.cc: added only base/check_deref.h (base/check_op.h was upstream context and is not included on this branch).
+- third_party/blink/renderer/core/paint/paint_layer_scrollable_area.cc: added base/check.h and base/check_deref.h (the branch had no base/no_destructor.h include to replace), and removed the branch's DEFINE_STATIC_LOCAL-based ClampScrollableAreas()/NeedsClampList() definitions in favour of the per-LocalFrameView list.
+- third_party/blink/renderer/core/paint/paint_layer_scrollable_area_test.cc: took the upstream includes. ProcessHeap::IsHeapVectorPromptlyFreeEnabled()/SetHeapVectorPromptlyFreeEnabledForTesting() do not exist on this branch, so the four lines toggling that setting at the start of NestedDelayScrollOffsetClampScopeDuringScrollbarFetch were dropped (along with the bind.h/callback_helpers.h/process_heap.h includes they needed); the test body itself is kept.
+
+diff --git a/third_party/blink/renderer/core/frame/local_frame_view.cc b/third_party/blink/renderer/core/frame/local_frame_view.cc
+index f971e734b588c4b87bbb620a1d715a42f61ee090..2c337c96c39f34b778b8eaee10cee99e988f62cb 100644
+--- a/third_party/blink/renderer/core/frame/local_frame_view.cc
++++ b/third_party/blink/renderer/core/frame/local_frame_view.cc
+@@ -331,6 +331,7 @@ void LocalFrameView::Trace(Visitor* visitor) const {
+   visitor->Trace(animating_scrollable_areas_);
+   visitor->Trace(scrollable_areas_);
+   visitor->Trace(scrollable_areas_with_scroll_node_);
++  visitor->Trace(needs_scroll_offset_clamp_list_);
+   visitor->Trace(background_attachment_fixed_objects_);
+   visitor->Trace(auto_size_info_);
+   visitor->Trace(pagination_state_);
+@@ -3958,6 +3959,30 @@ void LocalFrameView::RemoveScrollableAreaWithScrollNode(
+   scrollable_areas_with_scroll_node_.erase(&scrollable_area);
+ }
+ 
++void LocalFrameView::BeginDelayScrollOffsetClamp() {
++  CHECK(delay_scroll_offset_clamp_count_ > 0 ||
++        needs_scroll_offset_clamp_list_.empty())
++      << "Scrollable areas are waiting to be clamped while no "
++         "DelayScrollOffsetClampScope is alive, so nothing will clamp them";
++  ++delay_scroll_offset_clamp_count_;
++}
++
++HeapVector<Member<PaintLayerScrollableArea>>
++LocalFrameView::EndDelayScrollOffsetClamp() {
++  CHECK_GT(delay_scroll_offset_clamp_count_, 0);
++  HeapVector<Member<PaintLayerScrollableArea>> areas_to_clamp;
++  --delay_scroll_offset_clamp_count_;
++  if (delay_scroll_offset_clamp_count_ == 0) {
++    areas_to_clamp.swap(needs_scroll_offset_clamp_list_);
++  }
++  return areas_to_clamp;
++}
++
++void LocalFrameView::AddNeedsScrollOffsetClamp(
++    PaintLayerScrollableArea& scrollable_area) {
++  needs_scroll_offset_clamp_list_.push_back(&scrollable_area);
++}
++
+ void LocalFrameView::AttachToLayout() {
+   CHECK(!IsAttached());
+   if (frame_->GetDocument())
+diff --git a/third_party/blink/renderer/core/frame/local_frame_view.h b/third_party/blink/renderer/core/frame/local_frame_view.h
+index 59b167512e3419251de659fe53f4b037c472b3d8..527ef1e164ce863b5b74d7938abf9b6897538521 100644
+--- a/third_party/blink/renderer/core/frame/local_frame_view.h
++++ b/third_party/blink/renderer/core/frame/local_frame_view.h
+@@ -60,6 +60,7 @@
+ #include "third_party/blink/renderer/platform/graphics/subtree_paint_property_update_reason.h"
+ #include "third_party/blink/renderer/platform/heap/collection_support/heap_hash_map.h"
+ #include "third_party/blink/renderer/platform/heap/collection_support/heap_linked_hash_set.h"
++#include "third_party/blink/renderer/platform/heap/collection_support/heap_vector.h"
+ #include "third_party/blink/renderer/platform/scheduler/public/post_cancellable_task.h"
+ #include "third_party/blink/renderer/platform/timer.h"
+ #include "third_party/blink/renderer/platform/wtf/allocator/allocator.h"
+@@ -541,6 +542,17 @@ class CORE_EXPORT LocalFrameView final
+   void AddScrollableAreaWithScrollNode(PaintLayerScrollableArea&);
+   void RemoveScrollableAreaWithScrollNode(PaintLayerScrollableArea&);
+ 
++  // State for PaintLayerScrollableArea::DelayScrollOffsetClampScope.
++  void BeginDelayScrollOffsetClamp();
++  // Returns the scrollable areas to clamp when the last scope ends, and an
++  // empty list otherwise. Either way the stored list is then empty whenever
++  // no scope is alive.
++  HeapVector<Member<PaintLayerScrollableArea>> EndDelayScrollOffsetClamp();
++  bool IsScrollOffsetClampingDelayed() const {
++    return delay_scroll_offset_clamp_count_ > 0;
++  }
++  void AddNeedsScrollOffsetClamp(PaintLayerScrollableArea&);
++
+   void ServiceScrollAnimations(base::TimeTicks);
+ 
+   void ScheduleAnimation(
+@@ -1196,6 +1208,10 @@ class CORE_EXPORT LocalFrameView final
+   ScrollableAreaMap scrollable_areas_;
+   ScrollableAreaSet scrollable_areas_with_scroll_node_;
+ 
++  // See PaintLayerScrollableArea::DelayScrollOffsetClampScope.
++  int delay_scroll_offset_clamp_count_ = 0;
++  HeapVector<Member<PaintLayerScrollableArea>> needs_scroll_offset_clamp_list_;
++
+   BoxModelObjectSet background_attachment_fixed_objects_;
+   Member<FrameViewAutoSizeInfo> auto_size_info_;
+ 
+diff --git a/third_party/blink/renderer/core/layout/block_node.cc b/third_party/blink/renderer/core/layout/block_node.cc
+index 3563a2d27e173793292cb580392722f517d37563..2d72f78afaa37a4d70709362cd233a58f6810979 100644
+--- a/third_party/blink/renderer/core/layout/block_node.cc
++++ b/third_party/blink/renderer/core/layout/block_node.cc
+@@ -6,6 +6,7 @@
+ 
+ #include <memory>
+ 
++#include "base/check_deref.h"
+ #include "third_party/blink/renderer/core/css/style_engine.h"
+ #include "third_party/blink/renderer/core/dom/column_pseudo_element.h"
+ #include "third_party/blink/renderer/core/dom/scroll_button_pseudo_element.h"
+@@ -553,7 +554,8 @@ const LayoutResult* BlockNode::Layout(
+   // block-start edge or the inline-start edge, it produces a negative
+   // MaximumScrollOffset(), and can cause a wrong clamping. So we delay
+   // clamping the offset.
+-  PaintLayerScrollableArea::DelayScrollOffsetClampScope delay_clamp_scope;
++  PaintLayerScrollableArea::DelayScrollOffsetClampScope delay_clamp_scope(
++      CHECK_DEREF(box_->GetFrameView()));
+ 
+   std::optional<PhysicalSize> optional_old_box_size;
+   if (layout_result->Status() == LayoutResult::kSuccess &&
+diff --git a/third_party/blink/renderer/core/layout/disable_layout_side_effects_scope.h b/third_party/blink/renderer/core/layout/disable_layout_side_effects_scope.h
+index 4a3e54c9d456b0a8c5a21b21bd1f7df7be3ffc8f..2a162bb831ebf8650ee768740f3e4a05423fbffd 100644
+--- a/third_party/blink/renderer/core/layout/disable_layout_side_effects_scope.h
++++ b/third_party/blink/renderer/core/layout/disable_layout_side_effects_scope.h
+@@ -14,6 +14,11 @@ namespace blink {
+ // just return fragments without updating the |LayoutObject| tree, paint
+ // properties, and other global objects. This is used e.g., when computing
+ // MinMax after layout.
++//
++// TODO(crbug.com/589094220): This state is static, so it is shared by all
++// frames in the process, but the lifecycle of another frame (e.g. an
++// SVGImage's) can run inside this one's. Keep it per frame, as
++// PaintLayerScrollableArea::DelayScrollOffsetClampScope does.
+ class CORE_EXPORT DisableLayoutSideEffectsScope {
+   STACK_ALLOCATED();
+ 
+diff --git a/third_party/blink/renderer/core/layout/flex/flex_layout_algorithm.cc b/third_party/blink/renderer/core/layout/flex/flex_layout_algorithm.cc
+index 9b74f39e6cb274abd74060eabafa10bb80b27365..661b393971acb63c9d282faafdb616b8e7144207 100644
+--- a/third_party/blink/renderer/core/layout/flex/flex_layout_algorithm.cc
++++ b/third_party/blink/renderer/core/layout/flex/flex_layout_algorithm.cc
+@@ -7,6 +7,7 @@
+ #include <memory>
+ #include <optional>
+ 
++#include "base/check_deref.h"
+ #include "base/types/optional_util.h"
+ #include "third_party/blink/renderer/core/frame/web_feature.h"
+ #include "third_party/blink/renderer/core/layout/baseline_utils.h"
+@@ -1237,7 +1238,8 @@ const LayoutResult* FlexLayoutAlgorithm::LayoutInternal() {
+   if (ignore_child_scrollbar_changes_)
+     freeze_scrollbars.emplace();
+ 
+-  PaintLayerScrollableArea::DelayScrollOffsetClampScope delay_clamp_scope;
++  PaintLayerScrollableArea::DelayScrollOffsetClampScope delay_clamp_scope(
++      CHECK_DEREF(Node().GetDocument().View()));
+ 
+   Vector<EBreakBetween> row_break_between_outputs;
+   FlexLineVector flex_lines;
+diff --git a/third_party/blink/renderer/core/layout/grid/grid_layout_algorithm.cc b/third_party/blink/renderer/core/layout/grid/grid_layout_algorithm.cc
+index 4819b597d7cc4c658cada04b7c5b1b46e966b056..9f25ee8aa3d9e1bd3d8ef79fb48e58cecc27d350 100644
+--- a/third_party/blink/renderer/core/layout/grid/grid_layout_algorithm.cc
++++ b/third_party/blink/renderer/core/layout/grid/grid_layout_algorithm.cc
+@@ -4,6 +4,7 @@
+ 
+ #include "third_party/blink/renderer/core/layout/grid/grid_layout_algorithm.h"
+ 
++#include "base/check_deref.h"
+ #include "base/containers/span.h"
+ #include "third_party/blink/renderer/core/layout/constraint_space_builder.h"
+ #include "third_party/blink/renderer/core/layout/disable_layout_side_effects_scope.h"
+@@ -64,7 +65,8 @@ const LayoutResult* GridLayoutAlgorithm::Layout() {
+ }
+ 
+ const LayoutResult* GridLayoutAlgorithm::LayoutInternal() {
+-  PaintLayerScrollableArea::DelayScrollOffsetClampScope delay_clamp_scope;
++  PaintLayerScrollableArea::DelayScrollOffsetClampScope delay_clamp_scope(
++      CHECK_DEREF(Node().GetDocument().View()));
+ 
+   GridItems* grid_items = nullptr;
+   LayoutUnit intrinsic_block_size;
+diff --git a/third_party/blink/renderer/core/paint/paint_layer_scrollable_area.cc b/third_party/blink/renderer/core/paint/paint_layer_scrollable_area.cc
+index 32ff8f38d9bd2340b2a3d4c0aeff28d7e8290181..a7d7caa9633fb81e95f939116c573fa6bc41661f 100644
+--- a/third_party/blink/renderer/core/paint/paint_layer_scrollable_area.cc
++++ b/third_party/blink/renderer/core/paint/paint_layer_scrollable_area.cc
+@@ -47,6 +47,8 @@
+ #include <optional>
+ #include <utility>
+ 
++#include "base/check.h"
++#include "base/check_deref.h"
+ #include "base/numerics/checked_math.h"
+ #include "base/task/single_thread_task_runner.h"
+ #include "cc/animation/animation_timeline.h"
+@@ -1195,7 +1197,7 @@ void PaintLayerScrollableArea::StopApplyingScrollStart() {
+ void PaintLayerScrollableArea::DelayableClampScrollOffsetAfterOverflowChange() {
+   if (HasBeenDisposed())
+     return;
+-  if (DelayScrollOffsetClampScope::ClampingIsDelayed()) {
++  if (DelayScrollOffsetClampScope::ClampingIsDelayed(*this)) {
+     DelayScrollOffsetClampScope::SetNeedsClamp(this);
+     return;
+   }
+@@ -2914,8 +2916,10 @@ void PaintLayerScrollableArea::ScrollbarManager::SetHasHorizontalScrollbar(
+     }
+   } else {
+     h_bar_is_attached_ = 0;
+-    if (!DelayScrollOffsetClampScope::ClampingIsDelayed())
++    if (!DelayScrollOffsetClampScope::ClampingIsDelayed(
++            CHECK_DEREF(ScrollableArea()))) {
+       DestroyScrollbar(kHorizontalScrollbar);
++    }
+   }
+ }
+ 
+@@ -2932,8 +2936,10 @@ void PaintLayerScrollableArea::ScrollbarManager::SetHasVerticalScrollbar(
+     }
+   } else {
+     v_bar_is_attached_ = 0;
+-    if (!DelayScrollOffsetClampScope::ClampingIsDelayed())
++    if (!DelayScrollOffsetClampScope::ClampingIsDelayed(
++            CHECK_DEREF(ScrollableArea()))) {
+       DestroyScrollbar(kVerticalScrollbar);
++    }
+   }
+ }
+ 
+@@ -3029,44 +3035,48 @@ PaintLayerScrollableArea::FreezeScrollbarsRootScope::
+     scrollable_area_->ClearScrollbarRoot();
+ }
+ 
+-int PaintLayerScrollableArea::DelayScrollOffsetClampScope::count_ = 0;
+-
+ PaintLayerScrollableArea::DelayScrollOffsetClampScope::
+-    DelayScrollOffsetClampScope() {
+-  DCHECK(count_ > 0 || NeedsClampList().empty());
+-  count_++;
++    DelayScrollOffsetClampScope(LocalFrameView& frame_view)
++    : frame_view_(&frame_view) {
++  frame_view.BeginDelayScrollOffsetClamp();
+ }
+ 
+ PaintLayerScrollableArea::DelayScrollOffsetClampScope::
+     ~DelayScrollOffsetClampScope() {
+-  if (--count_ == 0)
+-    DelayScrollOffsetClampScope::ClampScrollableAreas();
++  // Clamping can resolve custom scrollbar style, which can synchronously lay
++  // out a document and run another DelayScrollOffsetClampScope. The list is
++  // taken out of the frame view before iterating, so such a scope starts with
++  // an empty one and cannot modify the list being iterated here.
++  for (PaintLayerScrollableArea* scrollable_area :
++       frame_view_->EndDelayScrollOffsetClamp()) {
++    scrollable_area->ClampScrollOffsetAfterOverflowChange();
++  }
++}
++
++LocalFrameView*
++PaintLayerScrollableArea::DelayScrollOffsetClampScope::FrameViewOf(
++    const PaintLayerScrollableArea& scrollable_area) {
++  // GetLayoutBox() is null after disposal.
++  CHECK(!scrollable_area.HasBeenDisposed());
++  return scrollable_area.GetLayoutBox()->GetFrameView();
++}
++
++bool PaintLayerScrollableArea::DelayScrollOffsetClampScope::ClampingIsDelayed(
++    const PaintLayerScrollableArea& scrollable_area) {
++  const LocalFrameView* frame_view = FrameViewOf(scrollable_area);
++  return frame_view && frame_view->IsScrollOffsetClampingDelayed();
+ }
+ 
+ void PaintLayerScrollableArea::DelayScrollOffsetClampScope::SetNeedsClamp(
+     PaintLayerScrollableArea* scrollable_area) {
++  LocalFrameView* frame_view = FrameViewOf(CHECK_DEREF(scrollable_area));
++  CHECK(frame_view && frame_view->IsScrollOffsetClampingDelayed());
+   if (!scrollable_area->NeedsScrollOffsetClamp()) {
+     scrollable_area->SetNeedsScrollOffsetClamp(true);
+-    NeedsClampList().push_back(scrollable_area);
++    frame_view->AddNeedsScrollOffsetClamp(*scrollable_area);
+   }
+ }
+ 
+-void PaintLayerScrollableArea::DelayScrollOffsetClampScope::
+-    ClampScrollableAreas() {
+-  for (auto& scrollable_area : NeedsClampList())
+-    scrollable_area->ClampScrollOffsetAfterOverflowChange();
+-  NeedsClampList().clear();
+-}
+-
+-HeapVector<Member<PaintLayerScrollableArea>>&
+-PaintLayerScrollableArea::DelayScrollOffsetClampScope::NeedsClampList() {
+-  using Holder =
+-      DisallowNewWrapper<HeapVector<Member<PaintLayerScrollableArea>>>;
+-  DEFINE_STATIC_LOCAL(Persistent<Holder>, needs_clamp_list,
+-                      (MakeGarbageCollected<Holder>()));
+-  return needs_clamp_list->Value();
+-}
+-
+ ScrollbarTheme& PaintLayerScrollableArea::GetPageScrollbarTheme() const {
+   // If PaintLayer is destructed before PaintLayerScrollable area, we can not
+   // get the page scrollbar theme setting.
+diff --git a/third_party/blink/renderer/core/paint/paint_layer_scrollable_area.h b/third_party/blink/renderer/core/paint/paint_layer_scrollable_area.h
+index f02bca484e615903a707cfe23bc696375b804325..63258799451ecab013c3c7440425883d18eacd5e 100644
+--- a/third_party/blink/renderer/core/paint/paint_layer_scrollable_area.h
++++ b/third_party/blink/renderer/core/paint/paint_layer_scrollable_area.h
+@@ -70,6 +70,7 @@ class Element;
+ class HitTestResult;
+ class LayoutBox;
+ class LayoutCustomScrollbarPart;
++class LocalFrameView;
+ struct PaintInvalidatorContext;
+ class PaintLayer;
+ class ScrollingCoordinator;
+@@ -214,6 +215,11 @@ class CORE_EXPORT PaintLayerScrollableArea final
+  public:
+   // If a FreezeScrollbarScope object is alive, updateAfterLayout() will not
+   // recompute the existence of overflow:auto scrollbars.
++  //
++  // TODO(crbug.com/589094220): This state is static, so it is shared by all
++  // frames in the process, but the lifecycle of another frame (e.g. an
++  // SVGImage's) can run inside this one's. Keep it per frame, as
++  // PaintLayerScrollableArea::DelayScrollOffsetClampScope does.
+   class FreezeScrollbarsScope {
+     STACK_ALLOCATED();
+ 
+@@ -250,26 +256,31 @@ class CORE_EXPORT PaintLayerScrollableArea final
+     std::optional<FreezeScrollbarsScope> freezer_;
+   };
+ 
+-  // If a DelayScrollOffsetClampScope object is alive, UpdateAfterLayout() will
+-  // not clamp scroll offsets to ensure they are in the valid range.  When the
+-  // last DelayScrollOffsetClampScope object is destructed, all
+-  // PaintLayerScrollableArea's that delayed clamping their offsets will
++  // If a DelayScrollOffsetClampScope object is alive for a LocalFrameView,
++  // UpdateAfterLayout() will not clamp the scroll offsets of that frame's
++  // scrollable areas to ensure they are in the valid range. When the last
++  // DelayScrollOffsetClampScope object for the frame view is destructed, all
++  // of its PaintLayerScrollableAreas that delayed clamping their offsets will
+   // immediately clamp them.
++  //
++  // The state is kept on LocalFrameView, not in statics, because the
++  // lifecycle of another frame view (e.g. an SVGImage's) can run inside this
++  // frame's lifecycle, e.g. from custom scrollbar or container query style
++  // resolution.
+   class CORE_EXPORT DelayScrollOffsetClampScope {
+     STACK_ALLOCATED();
+ 
+    public:
+-    DelayScrollOffsetClampScope();
++    explicit DelayScrollOffsetClampScope(LocalFrameView&);
+     ~DelayScrollOffsetClampScope();
+ 
+-    static bool ClampingIsDelayed() { return count_; }
++    static bool ClampingIsDelayed(const PaintLayerScrollableArea&);
+     static void SetNeedsClamp(PaintLayerScrollableArea*);
+ 
+    private:
+-    static void ClampScrollableAreas();
+-    static HeapVector<Member<PaintLayerScrollableArea>>& NeedsClampList();
++    static LocalFrameView* FrameViewOf(const PaintLayerScrollableArea&);
+ 
+-    static int count_;
++    LocalFrameView* frame_view_;
+   };
+ 
+   // FIXME: We should pass in the LayoutBox but this opens a window
+diff --git a/third_party/blink/renderer/core/paint/paint_layer_scrollable_area_test.cc b/third_party/blink/renderer/core/paint/paint_layer_scrollable_area_test.cc
+index 96879681b0d536062fc10869fe22c40c9710f0f8..33231693a69756583fe310ce3f3562dea3205134 100644
+--- a/third_party/blink/renderer/core/paint/paint_layer_scrollable_area_test.cc
++++ b/third_party/blink/renderer/core/paint/paint_layer_scrollable_area_test.cc
+@@ -4,6 +4,8 @@
+ 
+ #include "third_party/blink/renderer/core/paint/paint_layer_scrollable_area.h"
+ 
++#include <utility>
++
+ #include "build/build_config.h"
+ #include "cc/layers/picture_layer.h"
+ #include "testing/gmock/include/gmock/gmock.h"
+@@ -25,6 +27,7 @@
+ #include "third_party/blink/renderer/core/scroll/scrollbar_theme.h"
+ #include "third_party/blink/renderer/core/testing/color_scheme_helper.h"
+ #include "third_party/blink/renderer/platform/graphics/compositing/paint_artifact_compositor.h"
++#include "third_party/blink/renderer/platform/graphics/compositor_element_id.h"
+ #include "third_party/blink/renderer/platform/testing/runtime_enabled_features_test_helpers.h"
+ 
+ using testing::_;
+@@ -1320,7 +1323,8 @@ TEST_P(PaintLayerScrollableAreaTest, IgnoreDelayedScrollOnDestroyedLayer) {
+   )HTML");
+   Element* scroller = GetDocument().getElementById(AtomicString("scroller"));
+   {
+-    PaintLayerScrollableArea::DelayScrollOffsetClampScope scope;
++    PaintLayerScrollableArea::DelayScrollOffsetClampScope scope(
++        *GetDocument().View());
+     PaintLayerScrollableArea::DelayScrollOffsetClampScope::SetNeedsClamp(
+         scroller->GetLayoutBox()->GetScrollableArea());
+     scroller->SetInlineStyleProperty(CSSPropertyID::kDisplay,
+@@ -1329,6 +1333,134 @@ TEST_P(PaintLayerScrollableAreaTest, IgnoreDelayedScrollOnDestroyedLayer) {
+   }
+ }
+ 
++// Clamping #target lays out an SVG image, whose nested
++// DelayScrollOffsetClampScope used to walk and clear NeedsClampList() while
++// the outer walk was still iterating it. With HeapVectorPromptlyFree, clear()
++// freed the backing store under the outer loop (crbug.com/589094220). This
++// test can be removed when prompt freeing of HeapVector backings is removed.
++TEST_P(PaintLayerScrollableAreaTest,
++       NestedDelayScrollOffsetClampScopeDuringScrollbarFetch) {
++  GetDocument().GetSettings()->SetLoadsImagesAutomatically(true);
++  SetBodyInnerHTML(R"HTML(
++    <style>
++      #flex { display: flex; }
++      #container { container-type: size; width: 100px; }
++      #tall {
++        height: 100px;
++      }
++      .scroller { height: 50px; overflow: auto; }
++      .content { height: 300px; }
++      #target { height: 50px; overflow: auto; scrollbar-gutter: stable; }
++      #target::-webkit-scrollbar { width: 10px; }
++      @container (height > 200px) {
++        #target::-webkit-scrollbar {
++          width: 15px;
++          background:
++              url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg'><style>@import 'data:text/css,';@font-face{font-family:a;src:url(data:text/css,)}%3C/style><foreignObject width='20' height='20'><div xmlns='http://www.w3.org/1999/xhtml' style='height:10px;overflow:auto'><div style='height:40px'></div></div></foreignObject></svg>");
++        }
++      }
++    </style>
++    <div id="flex">
++      <div id="container">
++        <div id="first" class="scroller"><div id="first_content" class="content"></div></div>
++        <div id="target"></div>
++        <div id="second" class="scroller"><div id="second_content" class="content"></div></div>
++      </div>
++      <div id="tall"></div>
++    </div>
++  )HTML");
++  UpdateAllLifecyclePhasesForTest();
++
++  auto* first_area = GetLayoutBoxByElementId("first")->GetScrollableArea();
++  auto* target_area = GetLayoutBoxByElementId("target")->GetScrollableArea();
++  auto* second_area = GetLayoutBoxByElementId("second")->GetScrollableArea();
++  ASSERT_TRUE(first_area);
++  ASSERT_TRUE(target_area);
++  ASSERT_TRUE(second_area);
++  EXPECT_EQ(target_area->HypotheticalScrollbarThickness(kVerticalScrollbar),
++            10);
++
++  first_area->SetScrollOffset(ScrollOffset(0, 200),
++                              mojom::blink::ScrollType::kProgrammatic,
++                              cc::ScrollSourceType::kAbsoluteScroll);
++  second_area->SetScrollOffset(ScrollOffset(0, 200),
++                               mojom::blink::ScrollType::kProgrammatic,
++                               cc::ScrollSourceType::kAbsoluteScroll);
++  ASSERT_EQ(first_area->GetScrollOffset().y(), 200);
++  ASSERT_EQ(second_area->GetScrollOffset().y(), 200);
++
++  // Shrink scrollable content while stretching #container > 200px so that
++  // clamping #target resolves the @container custom scrollbar rule and
++  // synchronously lays out the SVG image inside ~DelayScrollOffsetClampScope().
++  GetElementById("first_content")
++      ->SetInlineStyleProperty(CSSPropertyID::kHeight, "80px");
++  GetElementById("second_content")
++      ->SetInlineStyleProperty(CSSPropertyID::kHeight, "90px");
++  GetElementById("target")->SetInlineStyleProperty(CSSPropertyID::kHeight,
++                                                   "60px");
++  GetElementById("tall")->SetInlineStyleProperty(CSSPropertyID::kHeight,
++                                                 "400px");
++  UpdateAllLifecyclePhasesForTest();
++
++  EXPECT_FALSE(
++      PaintLayerScrollableArea::DelayScrollOffsetClampScope::ClampingIsDelayed(
++          *target_area));
++  EXPECT_FALSE(first_area->NeedsScrollOffsetClamp());
++  EXPECT_FALSE(target_area->NeedsScrollOffsetClamp());
++  EXPECT_FALSE(second_area->NeedsScrollOffsetClamp());
++  EXPECT_EQ(target_area->HypotheticalScrollbarThickness(kVerticalScrollbar),
++            15);
++  EXPECT_EQ(first_area->GetScrollOffset().y(), 30);
++  EXPECT_EQ(second_area->GetScrollOffset().y(), 40);
++}
++
++class DelayScrollOffsetClampScopeTest : public RenderingTest {
++ public:
++  DelayScrollOffsetClampScopeTest()
++      : RenderingTest(MakeGarbageCollected<SingleChildLocalFrameClient>()) {}
++};
++
++// A DelayScrollOffsetClampScope only delays clamping for its own frame view.
++// Another frame's lifecycle (e.g. an SVGImage's) can run inside this frame's
++// scope, and its scrollable areas must still be clamped when its own scope
++// ends. crbug.com/589094220
++TEST_F(DelayScrollOffsetClampScopeTest, ScopeIsPerFrameView) {
++  SetBodyInnerHTML("<iframe></iframe>");
++  SetChildFrameHTML(R"HTML(
++    <div id="scroller" style="overflow: auto; height: 50px">
++      <div style="height: 200px"></div>
++    </div>
++  )HTML");
++  UpdateAllLifecyclePhasesForTest();
++
++  using ClampScope = PaintLayerScrollableArea::DelayScrollOffsetClampScope;
++  LocalFrameView& main_view = *GetDocument().View();
++  LocalFrameView& child_view = *ChildDocument().View();
++  PaintLayerScrollableArea* child_area =
++      ChildDocument()
++          .getElementById(AtomicString("scroller"))
++          ->GetLayoutBox()
++          ->GetScrollableArea();
++  ASSERT_TRUE(child_area);
++  PaintLayerScrollableArea* main_area =
++      GetDocument().GetLayoutView()->GetScrollableArea();
++  ASSERT_TRUE(main_area);
++
++  ClampScope main_scope(main_view);
++  EXPECT_TRUE(ClampScope::ClampingIsDelayed(*main_area));
++  EXPECT_FALSE(ClampScope::ClampingIsDelayed(*child_area));
++  {
++    ClampScope child_scope(child_view);
++    EXPECT_TRUE(ClampScope::ClampingIsDelayed(*child_area));
++    ClampScope::SetNeedsClamp(child_area);
++    EXPECT_TRUE(child_area->NeedsScrollOffsetClamp());
++  }
++  // The child frame's scope has ended, so its area is clamped even though
++  // the main frame's scope is still alive.
++  EXPECT_FALSE(child_area->NeedsScrollOffsetClamp());
++  EXPECT_TRUE(ClampScope::ClampingIsDelayed(*main_area));
++}
++
+ TEST_P(PaintLayerScrollableAreaTest, ScrollbarMaximum) {
+   SetBodyInnerHTML(R"HTML(
+     <style>
+diff --git a/third_party/blink/renderer/core/paint/pre_paint_disable_side_effects_scope.h b/third_party/blink/renderer/core/paint/pre_paint_disable_side_effects_scope.h
+index 776b90561e432d5a6e2da8bf61d9469bb0652a4c..e30c8fe49efdcb4fd2eff95f466c39d60893c574 100644
+--- a/third_party/blink/renderer/core/paint/pre_paint_disable_side_effects_scope.h
++++ b/third_party/blink/renderer/core/paint/pre_paint_disable_side_effects_scope.h
+@@ -16,6 +16,11 @@ namespace blink {
+ // LayoutObject. This is needed before walking missed OOF descendants, so that
+ // the missed descendants get their FragmentData object(s) set up with the
+ // correct paint properties from their ancestors.
++//
++// TODO(crbug.com/589094220): This state is static, so it is shared by all
++// frames in the process, but the lifecycle of another frame (e.g. an
++// SVGImage's) can run inside this one's. Keep it per frame, as
++// PaintLayerScrollableArea::DelayScrollOffsetClampScope does.
+ class CORE_EXPORT PrePaintDisableSideEffectsScope {
+   STACK_ALLOCATED();
+ 
+diff --git a/third_party/blink/web_tests/external/wpt/css/css-scrollbars/webkit-scrollbar-svg-image-in-container-query-crash.html b/third_party/blink/web_tests/external/wpt/css/css-scrollbars/webkit-scrollbar-svg-image-in-container-query-crash.html
+new file mode 100644
+index 0000000000000000000000000000000000000000..5b0b0a68c78ef08c4d5e78a553d6c060601c99b6
+--- /dev/null
++++ b/third_party/blink/web_tests/external/wpt/css/css-scrollbars/webkit-scrollbar-svg-image-in-container-query-crash.html
+@@ -0,0 +1,17 @@
++<!DOCTYPE html>
++<title>Custom scrollbar with an SVG image that is laid out while scroll offsets are being clamped</title>
++<link rel="help" href="https://crbug.com/589094220">
++<style>
++#flex { display: flex }
++#container { container-type: size; width: 100px }
++#tall { height: 400px; background: url(data:,1), url(data:,2), url(data:,3), url(data:,4) }
++#scroller { height: 50px; overflow: auto; scrollbar-gutter: stable }
++#scroller::-webkit-scrollbar { width: 10px }
++@container (height > 200px) {
++  #scroller::-webkit-scrollbar {
++    background: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg'><style>@import 'data:text/css,';@font-face{font-family:a;src:url(data:text/css,)}%3C/style></svg>"),
++                url(data:,5), url(data:,6), url(data:,7);
++  }
++}
++</style>
++<div id="flex"><div id="container"><div id="scroller"></div></div><div id="tall"></div></div>

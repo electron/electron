@@ -1,0 +1,168 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Gyuyoung Kim <qkim@google.com>
+Date: Sun, 13 Dec 2026 22:14:45 -0800
+Subject: [M150-LTS] Don't touch the JS heap when a response body finishes
+ loading
+
+A response body may finish loading while the context is frozen, e.g. in
+the back/forward cache, where loading continues on an unfreezable task
+queue (https://crrev.com/c/5248305). Then json() parsed the body and
+rejected the promise with a SyntaxError right away, and a failed load
+created a TypeError right away. Both create JS objects in the frozen
+context. In a worker frozen inside a V8 interrupt, this can change the
+map of a prototype under optimized code that is still on the stack and
+assumes that the interrupt doesn't write to the heap.
+
+Do both in a task on the networking task runner, which is frozen with
+the context, as ResolveLater() already does when resolving with the
+other body types. This is similar to https://crrev.com/c/8709312, which
+moved WebCodecs callbacks to the task runners of the execution context.
+
+NO_IFTTT=This CL is to cherry-pick the patch to the M150 branch.
+
+(cherry picked from commit 2ac7e7c3371dbe18d43bfb442305435e7cead44e)
+
+Fixed: 589392172
+Change-Id: Ida38ae1949119da010a0a89ed8a9c8aa14c7b774
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8898762
+Reviewed-by: Adam Rice <ricea@chromium.org>
+Commit-Queue: Anna Sato <annasato@chromium.org>
+Cr-Original-Commit-Position: refs/heads/main@{#1762211}
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8926510
+Reviewed-by: Anna Sato <annasato@chromium.org>
+Reviewed-by: Giovanni Pezzino <giovax@google.com>
+Commit-Queue: Adam Rice <ricea@chromium.org>
+Cr-Commit-Position: refs/branch-heads/7871@{#4817}
+Cr-Branched-From: f542126b8c1b3e80104b26bb05ec830bd1206f29-refs/heads/main@{#1639810}
+
+diff --git a/third_party/blink/renderer/core/fetch/body.cc b/third_party/blink/renderer/core/fetch/body.cc
+index 3e304d9601381bdda0e6ecd9104b700110a0925d..b4d7691ea99133022824c9890e576b4f3890e7a8 100644
+--- a/third_party/blink/renderer/core/fetch/body.cc
++++ b/third_party/blink/renderer/core/fetch/body.cc
+@@ -49,12 +49,9 @@ class BodyConsumerBase : public GarbageCollected<BodyConsumerBase>,
+ 
+   ScriptPromiseResolverBase* Resolver() { return resolver_.Get(); }
+   void DidFetchDataLoadFailed() override {
+-    ScriptState* state = resolver_->GetScriptState();
+-    if (state->ContextIsValid()) {
+-      ScriptState::Scope scope(state);
+-      resolver_->Reject(V8ThrowException::CreateTypeError(
+-          Resolver()->GetScriptState()->GetIsolate(), "Failed to fetch"));
+-    }
++    // Creating the error touches the JS heap. See RunLater().
++    RunLater(
++        BindOnce(&BodyConsumerBase::RejectWithTypeError, WrapPersistent(this)));
+   }
+ 
+   void Abort() override {
+@@ -72,12 +69,29 @@ class BodyConsumerBase : public GarbageCollected<BodyConsumerBase>,
+                                     WrapPersistent(this), object));
+   }
+ 
++  // Runs `task` in a task on the networking task runner, which is paused or
++  // frozen with the context. The body may finish loading while the context is
++  // frozen (e.g. in back/forward cache), and nothing must touch the JS heap
++  // then.
++  void RunLater(base::OnceClosure task) {
++    task_runner_->PostTask(FROM_HERE, std::move(task));
++  }
++
+   void Trace(Visitor* visitor) const override {
+     visitor->Trace(resolver_);
+     FetchDataLoader::Client::Trace(visitor);
+   }
+ 
+  private:
++  void RejectWithTypeError() {
++    ScriptState* state = resolver_->GetScriptState();
++    if (state->ContextIsValid()) {
++      ScriptState::Scope scope(state);
++      resolver_->Reject(V8ThrowException::CreateTypeError(
++          Resolver()->GetScriptState()->GetIsolate(), "Failed to fetch"));
++    }
++  }
++
+   template <typename T>
+   struct IsNotShared {
+     static constexpr bool value = false;
+@@ -180,6 +194,13 @@ class BodyJsonConsumer final : public BodyConsumerBase {
+   using ResolveType = IDLAny;
+ 
+   void DidFetchDataLoadedString(const String& string) override {
++    // Parsing creates JS objects. See RunLater().
++    RunLater(BindOnce(&BodyJsonConsumer::ParseAndResolve, WrapPersistent(this),
++                      string));
++  }
++
++ private:
++  void ParseAndResolve(const String& string) {
+     if (!Resolver()->GetExecutionContext() ||
+         Resolver()->GetExecutionContext()->IsContextDestroyed())
+       return;
+@@ -192,8 +213,8 @@ class BodyJsonConsumer final : public BodyConsumerBase {
+       Resolver()->Reject(try_catch.Exception());
+       return;
+     }
+-    ResolveLater<ResolveType>(
+-        WrapPersistent(WrapDisallowNew(ScriptValue(isolate, parsed))));
++    Resolver()->DowncastTo<ResolveType>()->Resolve(
++        ScriptValue(isolate, parsed));
+   }
+ };
+ 
+diff --git a/third_party/blink/renderer/core/fetch/response_test.cc b/third_party/blink/renderer/core/fetch/response_test.cc
+index 354fcbbdc3342a4c25ec3ac035e0e8abafadc8bb..81871475dd0e70773f5d8b65ae90384676773f9c 100644
+--- a/third_party/blink/renderer/core/fetch/response_test.cc
++++ b/third_party/blink/renderer/core/fetch/response_test.cc
+@@ -7,6 +7,10 @@
+ #include <memory>
+ 
+ #include "testing/gtest/include/gtest/gtest.h"
++#include "base/task/single_thread_task_runner.h"
++#include "third_party/blink/renderer/bindings/core/v8/script_promise_tester.h"
++#include "third_party/blink/renderer/core/page/page.h"
++#include "third_party/blink/renderer/platform/scheduler/public/page_scheduler.h"
+ #include "third_party/blink/public/mojom/fetch/fetch_api_request.mojom-blink.h"
+ #include "third_party/blink/renderer/bindings/core/v8/v8_binding_for_testing.h"
+ #include "third_party/blink/renderer/core/execution_context/execution_context.h"
+@@ -209,5 +213,40 @@ TEST(ServiceWorkerResponseTest, BodyStreamBufferCloneError) {
+   blink::test::RunPendingTasks();
+ }
+ 
++// A body may finish loading while the page is frozen (e.g. in back/forward
++// cache). json() must not parse it until the page is unfrozen, as parsing
++// creates JS objects.
++TEST(ServiceWorkerResponseTest, JsonWaitsUntilUnfrozen) {
++  test::TaskEnvironment task_environment;
++  V8TestingScope scope;
++  ScriptState* script_state = scope.GetScriptState();
++  using Command = ReplayingBytesConsumer::Command;
++  // Load the body on a task runner that isn't frozen, like loading in
++  // back/forward cache.
++  auto* src = MakeGarbageCollected<ReplayingBytesConsumer>(
++      base::SingleThreadTaskRunner::GetCurrentDefault());
++  src->Add(Command(Command::kWait));
++  src->Add(Command(Command::kData, "{"));
++  src->Add(Command(Command::kDone));
++  Response* response = Response::Create(
++      scope.GetExecutionContext(),
++      FetchResponseData::CreateWithBuffer(BodyStreamBuffer::Create(
++          script_state, src, nullptr, /*cached_metadata_handler=*/nullptr)));
++  ScriptPromise<IDLAny> promise =
++      response->json(script_state, scope.GetExceptionState());
++
++  scope.GetPage().GetPageScheduler()->SetPageVisible(false);
++  scope.GetPage().GetPageScheduler()->SetPageFrozen(true);
++  task_environment.RunUntilIdle();
++  scope.PerformMicrotaskCheckpoint();
++  EXPECT_EQ(v8::Promise::kPending, promise.V8Promise()->State());
++
++  scope.GetPage().GetPageScheduler()->SetPageFrozen(false);
++  scope.GetPage().GetPageScheduler()->SetPageVisible(true);
++  ScriptPromiseTester tester(script_state, promise);
++  tester.WaitUntilSettled();
++  EXPECT_TRUE(tester.IsRejected());
++}
++
+ }  // namespace
+ }  // namespace blink

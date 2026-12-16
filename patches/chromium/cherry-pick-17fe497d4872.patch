@@ -1,0 +1,70 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Kent Tamura <tkent@chromium.org>
+Date: Thu, 3 Dec 2026 19:37:38 -0800
+Subject: HTML: CHECK against PseudoElements in ParserRootInsertionPoint
+
+ParserRootInsertionPoint lets callers such as HTMLStream and
+ExternalPatchLoader feed parsed nodes directly into
+ContainerNode::ParserInsertBefore() / ParserAppendChild(), bypassing
+ContainerNode::EnsurePreInsertionValidity().
+
+Check in ParserRootInsertionPoint's constructor that neither `target`
+nor `ref_node` is a PseudoElement (and that `ref_node`'s parent matches
+`target`), avoiding extra checks in parser hot paths.
+
+Bug: 589701327
+Change-Id: I4e13c536f8c2cc298a74bf497f3270a09b5f3932
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8897603
+Reviewed-by: Joey Arhar <jarhar@chromium.org>
+Auto-Submit: Kent Tamura <tkent@chromium.org>
+Commit-Queue: Kent Tamura <tkent@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#1762384}
+
+Electron adaptation notes (43-x-y):
+- third_party/blink/renderer/core/dom/container_node_test.cc: conflicting non-shipping (test/doc/build-list or chrome-browser-only) file; kept the branch version, dropping the upstream hunks for this file. The code hunks applied as upstream.
+
+diff --git a/third_party/blink/renderer/core/html/parser/html_document_parser.cc b/third_party/blink/renderer/core/html/parser/html_document_parser.cc
+index b1083681da5327de1db5c11b84d68a1e8d3498f5..b83824ba1d011820a35c85c5cef06823beedac3a 100644
+--- a/third_party/blink/renderer/core/html/parser/html_document_parser.cc
++++ b/third_party/blink/renderer/core/html/parser/html_document_parser.cc
+@@ -365,6 +365,22 @@ HTMLDocumentParser::HTMLDocumentParser(HTMLDocument& document,
+       registry, sanitizer);
+ }
+ 
++ParserRootInsertionPoint::ParserRootInsertionPoint(ContainerNode& target,
++                                                   Node* ref_node)
++    : target(target), ref_node(ref_node) {
++  // Script must never have access to a PseudoElement. Most DOM mutation
++  // methods go through ContainerNode::EnsurePreInsertionValidity() and related
++  // checks, which CHECK against PseudoElements. ParserRootInsertionPoint feeds
++  // nodes directly into ContainerNode::ParserInsertBefore() /
++  // ParserAppendChild(), bypassing those checks, so CHECK here that neither
++  // `target` nor `ref_node` is a PseudoElement.
++  CHECK(!target.IsPseudoElement());
++  if (ref_node) {
++    CHECK_EQ(ref_node->parentNode(), &target);
++    CHECK(!ref_node->IsPseudoElement());
++  }
++}
++
+ HTMLDocumentParser::HTMLDocumentParser(
+     DocumentFragment* fragment_target,
+     Element* context_element,
+diff --git a/third_party/blink/renderer/core/html/parser/html_document_parser.h b/third_party/blink/renderer/core/html/parser/html_document_parser.h
+index 90caa6c8a3dfbd0d7e96b3910e7bda67e3493b2e..36acbaf33e7d5f2a0a50f3337ea0d69aa1174470 100644
+--- a/third_party/blink/renderer/core/html/parser/html_document_parser.h
++++ b/third_party/blink/renderer/core/html/parser/html_document_parser.h
+@@ -79,11 +79,10 @@ enum ParserPrefetchPolicy {
+   kDisallowPrefetching
+ };
+ 
+-class ParserRootInsertionPoint
++class CORE_EXPORT ParserRootInsertionPoint
+     : public GarbageCollected<ParserRootInsertionPoint> {
+  public:
+-  ParserRootInsertionPoint(ContainerNode& target, Node* ref_node)
+-      : target(target), ref_node(ref_node) {}
++  ParserRootInsertionPoint(ContainerNode& target, Node* ref_node);
+ 
+   void Trace(Visitor* visitor) const {
+     visitor->Trace(target);

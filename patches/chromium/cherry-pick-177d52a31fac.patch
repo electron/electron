@@ -1,0 +1,66 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Etienne Pierre-doray <etiennep@chromium.org>
+Date: Mon, 7 Dec 2026 12:52:57 -0800
+Subject: [base] Start POSIX threads with the default floating-point
+ environment
+
+On POSIX, a thread created with pthread_create() inherits the
+floating-point environment (MXCSR on x86, FPCR/FPSCR on ARM) of the
+thread that created it. A thread that is created while its creator has
+temporarily changed that state (e.g. enabled flush-to-zero /
+denormals-are-zero inside an audio rendering DenormalDisabler scope,
+when posting a task makes ThreadGroup start a new worker
+synchronously) keeps the non-default state for its whole lifetime.
+Code running on such a thread, including V8 compile jobs on thread
+pool workers, then silently runs with non-IEEE-754 semantics.
+
+Reset the floating-point environment to the platform default with
+fesetenv(FE_DFL_ENV) in ThreadFunc(), before the delegate runs. This
+clears the flush-to-zero/denormals-are-zero bits as well as any
+inherited rounding mode or exception masks.
+
+Bug: 578297817
+Change-Id: I1f17f55eefbee7445a03735d974be107ab08f251
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8901364
+Reviewed-by: Francois Pierre Doray <fdoray@chromium.org>
+Commit-Queue: Etienne Pierre-Doray <etiennep@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#1764802}
+
+Electron adaptation notes (43-x-y):
+- base/threading/platform_thread_posix.cc: ThreadFunc() on this branch calls PlatformThread::SetCurrentThreadType(thread_params->thread_type) where upstream's context has SetDefaultThreadType(); kept the branch's call and inserted the std::fesetenv(FE_DFL_ENV) block (with upstream's comment and DCHECK_EQ) right after it. The <cfenv> and base/check_op.h include additions applied as upstream.
+- base/threading/platform_thread_unittest.cc: test-only file with conflicts; kept the branch version (new test dropped).
+
+diff --git a/base/threading/platform_thread_posix.cc b/base/threading/platform_thread_posix.cc
+index 620790a82742399e5ad56e7acb8d617d1a3c9c89..de3438dc32665ba8498e74aaa03d5893ce53ae87 100644
+--- a/base/threading/platform_thread_posix.cc
++++ b/base/threading/platform_thread_posix.cc
+@@ -13,9 +13,11 @@
+ #include <sys/types.h>
+ #include <unistd.h>
+ 
++#include <cfenv>
+ #include <memory>
+ #include <tuple>
+ 
++#include "base/check_op.h"
+ #include "base/compiler_specific.h"
+ #include "base/lazy_instance.h"
+ #include "base/logging.h"
+@@ -93,6 +95,17 @@ void* ThreadFunc(void* params) {
+     // where they were created. This explicitly sets the priority of all new
+     // threads.
+     PlatformThread::SetCurrentThreadType(thread_params->thread_type);
++
++    // Threads also inherit the floating-point environment (e.g. MXCSR on x86,
++    // FPCR on ARM) of the thread that created them. If that thread temporarily
++    // changed it, e.g. enabled flush-to-zero inside an audio rendering
++    // DenormalDisabler scope, the new thread would keep the non-default state
++    // for its whole lifetime. That breaks code that runs on it and relies on
++    // IEEE-754 semantics, such as V8 compile jobs on thread pool workers
++    // (https://crbug.com/578297817). Start all threads with the default
++    // floating-point environment.
++    const int fesetenv_result = std::fesetenv(FE_DFL_ENV);
++    DCHECK_EQ(fesetenv_result, 0);
+   }
+ 
+   ThreadIdNameManager::GetInstance()->RegisterThread(

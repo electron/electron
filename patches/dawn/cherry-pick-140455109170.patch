@@ -1,0 +1,1207 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: James Price <jrprice@google.com>
+Date: Thu, 10 Dec 2026 06:20:55 -0800
+Subject: [M156] [spirv] Add workaround to fork structs containing matrices
+
+Original change's description:
+> [spirv] Add workaround to fork structs containing matrices
+>
+> A PowerVR driver bug causes a crash when a struct with a MatrixStride
+> decoration is used in a non-host-shareable address space. Add a Dawn
+> toggle and Tint workaround to always fork structs that contain
+> matrices to avoid the MatrixStride decoration for other address
+> spaces.
+>
+> Bug: 591192563
+> Change-Id: I3ec650f0188ffb382bd53de54d574073caa887f2
+> Reviewed-on: https://dawn-review.googlesource.com/c/dawn/+/367278
+> Reviewed-by: dan sinclair <dsinclair@chromium.org>
+> Commit-Queue: James Price <jrprice@google.com>
+
+(cherry picked from commit 64df0482bfcdd0db3a5fe19cb676462e3709dc55)
+
+Bug: 593678073,591192563
+Change-Id: I3ec650f0188ffb382bd53de54d574073caa887f2
+Reviewed-on: https://dawn-review.googlesource.com/c/dawn/+/370575
+Reviewed-by: dan sinclair <dsinclair@chromium.org>
+
+Electron adaptation notes (43-x-y):
+- Applied from the M156 merge (CL 370575).
+- src/dawn/native/Toggles.h, src/dawn/native/Toggles.cpp, src/dawn/native/vulkan/ShaderModuleVk.cpp, src/tint/lang/spirv/writer/common/options.h, src/tint/lang/spirv/writer/writer_fuzz.cc: ordering-only conflicts with the toggles/workaround fields added by the earlier picks on this branch (VulkanPolyfillNestedAggregateConstruct, VulkanGuardControlFlowConditions, disguise_transpose_matrix_multiply, ...); kept the existing entries and appended VulkanForkExplicitLayoutMatrixStructs / fork_explicit_layout_matrix_structs (toggle, option field, TINT_REFLECT entries, fuzz plumbing and the ShaderModuleVk assignment). The upstream context lines for replace_*/polyfill_bool_vec_dynamic_store do not exist here and were not added.
+- src/tint/lang/spirv/writer/raise/fork_explicit_layout_types.h: kept this branch's src/tint/lang/core/ir/validator.h include and kForkExplicitLayoutTypesCapabilities list, and added the upstream src/tint/lang/spirv/writer/common/options.h include plus the new ForkExplicitLayoutTypesConfig struct and the (module, config) signature.
+- src/tint/lang/spirv/writer/raise/fork_explicit_layout_types.cc: the validator header on this branch is src/tint/lang/core/ir/validator.h (not validator/validate.h) and AssertValid keeps this branch's capabilities argument; the entry point now takes the config and passes it to State as upstream. The has_matrix_member / force_fork_matrix_struct logic and the config.version uses merged cleanly. The raise.cc call-site hunk, PhysicalDeviceVk.cpp default, and the test hunks (fork_explicit_layout_types_test.cc, constant_test.cc, ShaderTests.cpp) merged cleanly.
+
+diff --git a/src/dawn/native/Toggles.cpp b/src/dawn/native/Toggles.cpp
+index 90bbd4068cee22b3b9ec42dfb1b212b770aa523e..fc8d7cb4440efe2af20b6c5a88be6c812fda671a 100644
+--- a/src/dawn/native/Toggles.cpp
++++ b/src/dawn/native/Toggles.cpp
+@@ -974,6 +974,12 @@ static constexpr ToggleEnumAndInfoList kToggleNameAndInfoList = {{
+       "Guard dynamic control-flow conditions (If, BreakIf, Switch) with a non-constant zero "
+       "immediate to work around a Mali CodeGenPrepare bug.",
+       "https://crbug.com/589368929", ToggleStage::Device}},
++    {Toggle::VulkanForkExplicitLayoutMatrixStructs,
++     {"vulkan_fork_explicit_layout_matrix_structs",
++      "Always fork non-block explicit-layout structs containing matrices into separate types for "
++      "host-shareable address spaces to work around a matrix layout bug in Imagination/PowerVR "
++      "drivers.",
++      "https://crbug.com/591192563", ToggleStage::Device}},
+ 
+     // Comment to separate the }} so it is clearer what to copy-paste to add a toggle.
+ }};
+diff --git a/src/dawn/native/Toggles.h b/src/dawn/native/Toggles.h
+index 1ab6c6554b6359f3d9d69556e8669d7554de4419..bf33dca332dc2aa6f60827776aa080f2a480f30e 100644
+--- a/src/dawn/native/Toggles.h
++++ b/src/dawn/native/Toggles.h
+@@ -233,6 +233,7 @@ enum class Toggle {
+     GLLimitStorageBufferKeyLength,
+     VulkanPolyfillNestedAggregateConstruct,
+     VulkanGuardControlFlowConditions,
++    VulkanForkExplicitLayoutMatrixStructs,
+ 
+     EnumCount,
+     InvalidEnum = EnumCount,
+diff --git a/src/dawn/native/vulkan/PhysicalDeviceVk.cpp b/src/dawn/native/vulkan/PhysicalDeviceVk.cpp
+index 0c16be66ddd7bbb4f159df6f2f79846086c4e2c8..b636ab9372425cdc93bd795e9b1cfda07060ded6 100644
+--- a/src/dawn/native/vulkan/PhysicalDeviceVk.cpp
++++ b/src/dawn/native/vulkan/PhysicalDeviceVk.cpp
+@@ -1081,6 +1081,11 @@ void PhysicalDevice::SetupBackendDeviceToggles(dawn::platform::Platform* platfor
+         // multisampled sample-rate fragment shaders.
+         // TODO(https://crbug.com/589728740): Limit this to old drivers once there's a driver fix.
+         deviceToggles->Default(Toggle::VulkanGuardSampleRateFragmentShaders, true);
++
++        // crbug.com/591192563 - Driver SPIR-V compiler mishandles zero matrix constants inside
++        // structs decorated with explicit matrix layout.
++        // TODO(https://crbug.com/591192563): Limit this to old drivers once there's a driver fix.
++        deviceToggles->Default(Toggle::VulkanForkExplicitLayoutMatrixStructs, true);
+     }
+ 
+     // AMD Mesa front end optimizer bug for unary negation and abs.
+diff --git a/src/dawn/native/vulkan/ShaderModuleVk.cpp b/src/dawn/native/vulkan/ShaderModuleVk.cpp
+index 12f66ec614bfebb07c65c40f6c518d823a0e14d4..0959b31ccbb2474df5f41486bf4c4f783f3ec629 100644
+--- a/src/dawn/native/vulkan/ShaderModuleVk.cpp
++++ b/src/dawn/native/vulkan/ShaderModuleVk.cpp
+@@ -349,6 +349,8 @@ ResultOrError<ShaderModule::ModuleAndSpirv> ShaderModule::GetHandleAndSpirv(
+         GetDevice()->IsToggleEnabled(Toggle::VulkanPolyfillNestedAggregateConstruct);
+     req.tintOptions.workarounds.disguise_transpose_matrix_multiply =
+         GetDevice()->IsToggleEnabled(Toggle::VulkanDisguiseTransposeMatrixMultiply);
++    req.tintOptions.workarounds.fork_explicit_layout_matrix_structs =
++        GetDevice()->IsToggleEnabled(Toggle::VulkanForkExplicitLayoutMatrixStructs);
+ 
+     // Pass matrices to user functions by pointer on Qualcomm devices to workaround a known bug.
+     // See crbug.com/tint/2045.
+diff --git a/src/dawn/tests/end2end/ShaderTests.cpp b/src/dawn/tests/end2end/ShaderTests.cpp
+index e911880fa054cfd80305fe2949d50fbea09aebac..95e7b72b6c0bb2ed9d2192a3ab891b49fb59ee93 100644
+--- a/src/dawn/tests/end2end/ShaderTests.cpp
++++ b/src/dawn/tests/end2end/ShaderTests.cpp
+@@ -3826,6 +3826,54 @@ fn main() {
+     EXPECT_BUFFER_FLOAT_RANGE_EQ(expected.data(), outputBuffer, 0, expected.size());
+ }
+ 
++// Regression test for crbug.com/591192563 where a private struct variable initialized with a
++// composite containing a zero-initialized mat3x3f triggers a type confusion crash in the PowerVR
++// SPIR-V compiler when the struct type is also used in a storage buffer.
++TEST_P(ShaderTests, PrivateStructWithNullMatrixInitializer) {
++    std::string shader = R"(
++struct In {
++    a : f32,
++    m : mat3x3f,
++    v : vec3f,
++}
++
++@group(0) @binding(0) var<storage, read_write> si : array<In>;
++var<private> P : In = In(1.0, mat3x3f(), vec3f(42.0));
++
++@compute @workgroup_size(1)
++fn main(@builtin(workgroup_id) g : vec3u) {
++    si[g.x] = P;
++}
++)";
++
++    wgpu::ComputePipeline pipeline = CreateComputePipeline(shader, "main");
++
++    std::vector<float> initialData(20, -1.0f);
++    wgpu::Buffer buffer =
++        utils::CreateBufferFromData(device, initialData.data(), initialData.size() * sizeof(float),
++                                    wgpu::BufferUsage::Storage | wgpu::BufferUsage::CopySrc);
++
++    wgpu::BindGroup bindGroup =
++        utils::MakeBindGroup(device, pipeline.GetBindGroupLayout(0), {{0, buffer}});
++
++    wgpu::CommandEncoder encoder = device.CreateCommandEncoder();
++    wgpu::ComputePassEncoder pass = encoder.BeginComputePass();
++    pass.SetPipeline(pipeline);
++    pass.SetBindGroup(0, bindGroup);
++    pass.DispatchWorkgroups(1);
++    pass.End();
++    wgpu::CommandBuffer commands = encoder.Finish();
++    queue.Submit(1, &commands);
++
++    std::vector<float> expectedZero = {0.0f, 0.0f, 0.0f};
++    std::vector<float> expectedV = {42.0f, 42.0f, 42.0f};
++    EXPECT_BUFFER_FLOAT_EQ(1.0f, buffer, 0);
++    EXPECT_BUFFER_FLOAT_RANGE_EQ(expectedZero.data(), buffer, 16, 3);
++    EXPECT_BUFFER_FLOAT_RANGE_EQ(expectedZero.data(), buffer, 32, 3);
++    EXPECT_BUFFER_FLOAT_RANGE_EQ(expectedZero.data(), buffer, 48, 3);
++    EXPECT_BUFFER_FLOAT_RANGE_EQ(expectedV.data(), buffer, 64, 3);
++}
++
+ DAWN_INSTANTIATE_TEST(ShaderTests,
+                       D3D11Backend(),
+                       D3D12Backend(),
+diff --git a/src/tint/lang/spirv/writer/common/options.h b/src/tint/lang/spirv/writer/common/options.h
+index 8cba965494fe88eb1ce49273d46e3d80b9c3a4f2..ef4108dd052c07e81b748d50ea189ab1370eb8d8 100644
+--- a/src/tint/lang/spirv/writer/common/options.h
++++ b/src/tint/lang/spirv/writer/common/options.h
+@@ -148,6 +148,11 @@ struct Options {
+         /// Works around a shader compiler bug in Mesa Vulkan drivers.
+         bool disguise_transpose_matrix_multiply = false;
+ 
++        /// Set to `true` to always fork non-block structures containing matrices into separate
++        /// explicitly laid out types for host-shareable address spaces.
++        /// Works around a shader compiler bug in Imagination/PowerVR drivers.
++        bool fork_explicit_layout_matrix_structs = false;
++
+         TINT_REFLECT(Workarounds,
+                      polyfill_case_switch,
+                      scalarize_max_min_clamp,
+@@ -169,7 +174,8 @@ struct Options {
+                      polyfill_bool_vec_dynamic_load,
+                      polyfill_nested_aggregate_construct,
+                      guard_control_flow_conditions,
+-                     disguise_transpose_matrix_multiply);
++                     disguise_transpose_matrix_multiply,
++                     fork_explicit_layout_matrix_structs);
+     };
+ 
+     /// Any options which are controlled by the presence/absence of a vulkan extension.
+diff --git a/src/tint/lang/spirv/writer/constant_test.cc b/src/tint/lang/spirv/writer/constant_test.cc
+index 6f1624619583eff1ef11b564ffc6beafb0a9cbda..c82fee5777abcb8e16001ab4bda5841e3e8adca0 100644
+--- a/src/tint/lang/spirv/writer/constant_test.cc
++++ b/src/tint/lang/spirv/writer/constant_test.cc
+@@ -386,5 +386,42 @@ TEST_F(SpirvWriterTest, Constant_Deduplicate) {
+     EXPECT_INST("%int_42 = OpConstant %int 42");
+ }
+ 
++TEST_F(SpirvWriterTest, Constant_StructWithZeroMatrix_ForkExplicitLayoutMatrixStructs) {
++    auto* str_ty = ty.Struct(mod.symbols.New("In"), {
++                                                        {mod.symbols.New("a"), ty.f32()},
++                                                        {mod.symbols.New("m"), ty.mat3x3<f32>()},
++                                                        {mod.symbols.New("v"), ty.vec3f()},
++                                                    });
++
++    core::ir::Var* si = nullptr;
++    core::ir::Var* p = nullptr;
++    b.Append(b.ir.root_block, [&] {
++        si = b.Var("si", ty.ptr(storage, ty.runtime_array(str_ty), read_write));
++        si->SetBindingPoint(0, 0);
++        p = b.Var<private_, read_write>(
++            "P", b.Composite(str_ty, 1_f, b.Zero<mat3x3<f32>>(), b.Splat<vec3<f32>>(42_f)));
++    });
++
++    auto* eb = b.ComputeFunction("main");
++    b.Append(eb->Block(), [&] {
++        auto* elem = b.Access(ty.ptr(storage, str_ty, read_write), si, 0_u);
++        b.Store(elem, b.Load(p));
++        b.Return(eb);
++    });
++
++    Options options;
++    options.spirv_version = SpvVersion::kSpv14;
++    options.workarounds.fork_explicit_layout_matrix_structs = true;
++    auto result = Generate(options);
++    ASSERT_EQ(result, Success) << result.Failure() << output_;
++    EXPECT_INST("OpMemberDecorate %In_tint_explicit_layout 1 ColMajor");
++    EXPECT_INST("OpMemberDecorate %In_tint_explicit_layout 1 MatrixStride 16");
++    EXPECT_THAT(output_, testing::Not(testing::HasSubstr("OpMemberDecorate %In ")));
++    EXPECT_INST("OpConstantNull %mat3v3float");
++    EXPECT_INST("OpConstantComposite %In ");
++    EXPECT_THAT(output_,
++                testing::Not(testing::HasSubstr("OpConstantComposite %In_tint_explicit_layout")));
++}
++
+ }  // namespace
+ }  // namespace tint::spirv::writer
+diff --git a/src/tint/lang/spirv/writer/raise/fork_explicit_layout_types.cc b/src/tint/lang/spirv/writer/raise/fork_explicit_layout_types.cc
+index 2ba9333f46a1f888e3e3f4e9c11fd50e7cbc3132..da00ace4628d28c198648100cd0429a002192a15 100644
+--- a/src/tint/lang/spirv/writer/raise/fork_explicit_layout_types.cc
++++ b/src/tint/lang/spirv/writer/raise/fork_explicit_layout_types.cc
+@@ -32,6 +32,7 @@
+ #include "src/tint/lang/core/ir/builder.h"
+ #include "src/tint/lang/core/ir/module.h"
+ #include "src/tint/lang/core/ir/validator.h"
++#include "src/tint/lang/core/type/matrix.h"
+ #include "src/tint/lang/spirv/ir/builtin_call.h"
+ #include "src/tint/lang/spirv/ir/copy_logical.h"
+ #include "src/tint/lang/spirv/type/explicit_layout_array.h"
+@@ -49,8 +50,8 @@ struct State {
+     /// The IR module.
+     core::ir::Module& ir;
+ 
+-    /// The SPIR-V binary version.
+-    SpvVersion version;
++    /// The transform configuration.
++    const ForkExplicitLayoutTypesConfig& config;
+ 
+     /// The IR builder.
+     core::ir::Builder b{ir};
+@@ -92,7 +93,7 @@ struct State {
+                 case core::AddressSpace::kFunction:
+                 case core::AddressSpace::kPrivate:
+                     // In SPIR-V 1.4 and earlier, Vulkan allowed explicit layout decorations.
+-                    if (version > SpvVersion::kSpv14) {
++                    if (config.version > SpvVersion::kSpv14) {
+                         RecordTypesThatMustNotHaveExplicitLayout(ptr);
+                     }
+                     break;
+@@ -169,8 +170,12 @@ struct State {
+     const core::type::Struct* ForkStructIfNeeded(const core::type::Struct* original_struct) {
+         // Fork each member type as necessary.
+         bool members_were_forked = false;
++        bool has_matrix_member = false;
+         Vector<const core::type::StructMember*, 8> new_members;
+         for (auto* member : original_struct->Members()) {
++            if (member->Type()->Is<core::type::Matrix>()) {
++                has_matrix_member = true;
++            }
+             auto* new_member_type = GetForkedType(member->Type());
+             if (!new_member_type) {
+                 // The member type was not forked, so just use the original member type.
+@@ -184,9 +189,14 @@ struct State {
+                 member->Size(), core::IOAttributes{}));
+         }
+ 
++        const bool force_fork_matrix_struct =
++            config.fork_explicit_layout_matrix_structs && has_matrix_member &&
++            !original_struct->StructFlags().Contains(core::type::kBlock);
++
+         // If no members were forked and the struct itself is not shared with other address spaces,
+         // then the original struct can safely be reused.
+-        if (!must_emit_without_explicit_layout.Contains(original_struct) && !members_were_forked) {
++        if (!must_emit_without_explicit_layout.Contains(original_struct) && !members_were_forked &&
++            !force_fork_matrix_struct) {
+             // TODO(crbug.com/tint/745): Remove the const_cast.
+             const_cast<core::type::Struct*>(original_struct)
+                 ->SetStructFlag(core::type::kExplicitLayout);
+@@ -302,7 +312,7 @@ struct State {
+         }
+ 
+         // In SPIR-V 1.4 or later, use OpCopyLogical instead of member-wise copying.
+-        if (version >= SpvVersion::kSpv14) {
++        if (config.version >= SpvVersion::kSpv14) {
+             auto* copy =
+                 ir.CreateInstruction<spirv::ir::CopyLogical>(b.InstructionResult(dst_type), src);
+             return b.Append(copy)->Result();
+@@ -369,10 +379,11 @@ struct State {
+ 
+ }  // namespace
+ 
+-Result<SuccessType> ForkExplicitLayoutTypes(core::ir::Module& ir, SpvVersion version) {
++Result<SuccessType> ForkExplicitLayoutTypes(core::ir::Module& ir,
++                                            const ForkExplicitLayoutTypesConfig& config) {
+     AssertValid(ir, kForkExplicitLayoutTypesCapabilities, "before spirv.ForkExplicitLayoutTypes");
+ 
+-    State{ir, version}.Process();
++    State{ir, config}.Process();
+ 
+     return Success;
+ }
+diff --git a/src/tint/lang/spirv/writer/raise/fork_explicit_layout_types.h b/src/tint/lang/spirv/writer/raise/fork_explicit_layout_types.h
+index 0b2ff8a97bf181527a229136aad05ecc660c0621..ac3de9b61d14f79a9030a8e83f8970c41320e196 100644
+--- a/src/tint/lang/spirv/writer/raise/fork_explicit_layout_types.h
++++ b/src/tint/lang/spirv/writer/raise/fork_explicit_layout_types.h
+@@ -29,15 +29,13 @@
+ #define SRC_TINT_LANG_SPIRV_WRITER_RAISE_FORK_EXPLICIT_LAYOUT_TYPES_H_
+ 
+ #include "src/tint/lang/core/ir/validator.h"
++#include "src/tint/lang/spirv/writer/common/options.h"
+ #include "src/tint/utils/result.h"
+ 
+ // Forward declarations.
+ namespace tint::core::ir {
+ class Module;
+ }
+-namespace tint::spirv::writer {
+-enum class SpvVersion : uint32_t;
+-}
+ 
+ namespace tint::spirv::writer::raise {
+ 
+@@ -51,12 +49,24 @@ const core::ir::Capabilities kForkExplicitLayoutTypesCapabilities{
+     core::ir::Capability::kAllowPointSizeBuiltin,
+ };
+ 
++/// Configuration options for the ForkExplicitLayoutTypes transform.
++struct ForkExplicitLayoutTypesConfig {
++    /// The SPIR-V binary version.
++    SpvVersion version = SpvVersion::kSpv13;
++
++    /// Set to `true` to always fork non-block structures containing matrices into separate
++    /// explicitly laid out types for host-shareable address spaces.
++    bool fork_explicit_layout_matrix_structs = false;
++};
++
+ /// ForkExplicitLayoutTypes is a transform that forks array and structures types that are shared
+ /// between address spaces that require explicit layout in SPIR-V and those that cannot have them.
+ ///
+ /// @param module the module to transform
++/// @param config the transform configuration
+ /// @returns success or failure
+-Result<SuccessType> ForkExplicitLayoutTypes(core::ir::Module& module, SpvVersion version);
++Result<SuccessType> ForkExplicitLayoutTypes(core::ir::Module& module,
++                                            const ForkExplicitLayoutTypesConfig& config);
+ 
+ }  // namespace tint::spirv::writer::raise
+ 
+diff --git a/src/tint/lang/spirv/writer/raise/fork_explicit_layout_types_test.cc b/src/tint/lang/spirv/writer/raise/fork_explicit_layout_types_test.cc
+index 6d41cfedc08c309873b04be4a590f79c212b6a41..54c5919165087e1f37e679715e8529f7500f6785 100644
+--- a/src/tint/lang/spirv/writer/raise/fork_explicit_layout_types_test.cc
++++ b/src/tint/lang/spirv/writer/raise/fork_explicit_layout_types_test.cc
+@@ -78,7 +78,7 @@ $B1: {  # root
+ )";
+     EXPECT_EQ(src, str());
+ 
+-    Run(ForkExplicitLayoutTypes, SpvVersion::kSpv13);
++    Run(ForkExplicitLayoutTypes, ForkExplicitLayoutTypesConfig{SpvVersion::kSpv13});
+ 
+     EXPECT_EQ(src, str());
+ }
+@@ -108,7 +108,7 @@ $B1: {  # root
+ )";
+     EXPECT_EQ(src, str());
+ 
+-    Run(ForkExplicitLayoutTypes, SpvVersion::kSpv13);
++    Run(ForkExplicitLayoutTypes, ForkExplicitLayoutTypesConfig{SpvVersion::kSpv13});
+ 
+     EXPECT_EQ(src, str());
+ }
+@@ -187,7 +187,7 @@ $B1: {  # root
+ }
+ )";
+ 
+-    Run(ForkExplicitLayoutTypes, SpvVersion::kSpv13);
++    Run(ForkExplicitLayoutTypes, ForkExplicitLayoutTypesConfig{SpvVersion::kSpv13});
+ 
+     EXPECT_EQ(expect, str());
+ }
+@@ -218,7 +218,7 @@ $B1: {  # root
+ 
+ )";
+ 
+-    Run(ForkExplicitLayoutTypes, SpvVersion::kSpv13);
++    Run(ForkExplicitLayoutTypes, ForkExplicitLayoutTypesConfig{SpvVersion::kSpv13});
+ 
+     EXPECT_EQ(expect, str());
+ }
+@@ -256,7 +256,7 @@ $B1: {  # root
+ 
+ )";
+ 
+-    Run(ForkExplicitLayoutTypes, SpvVersion::kSpv13);
++    Run(ForkExplicitLayoutTypes, ForkExplicitLayoutTypesConfig{SpvVersion::kSpv13});
+ 
+     EXPECT_EQ(expect, str());
+ }
+@@ -298,7 +298,7 @@ $B1: {  # root
+ 
+ )";
+ 
+-    Run(ForkExplicitLayoutTypes, SpvVersion::kSpv15);
++    Run(ForkExplicitLayoutTypes, ForkExplicitLayoutTypesConfig{SpvVersion::kSpv15});
+ 
+     EXPECT_EQ(expect, str());
+ }
+@@ -338,7 +338,7 @@ $B1: {  # root
+ 
+ )";
+ 
+-    Run(ForkExplicitLayoutTypes, SpvVersion::kSpv13);
++    Run(ForkExplicitLayoutTypes, ForkExplicitLayoutTypesConfig{SpvVersion::kSpv13});
+ 
+     EXPECT_EQ(expect, str());
+ }
+@@ -382,7 +382,7 @@ $B1: {  # root
+ 
+ )";
+ 
+-    Run(ForkExplicitLayoutTypes, SpvVersion::kSpv15);
++    Run(ForkExplicitLayoutTypes, ForkExplicitLayoutTypesConfig{SpvVersion::kSpv15});
+ 
+     EXPECT_EQ(expect, str());
+ }
+@@ -422,7 +422,7 @@ $B1: {  # root
+ 
+ )";
+ 
+-    Run(ForkExplicitLayoutTypes, SpvVersion::kSpv13);
++    Run(ForkExplicitLayoutTypes, ForkExplicitLayoutTypesConfig{SpvVersion::kSpv13});
+ 
+     EXPECT_EQ(expect, str());
+ }
+@@ -466,7 +466,7 @@ $B1: {  # root
+ 
+ )";
+ 
+-    Run(ForkExplicitLayoutTypes, SpvVersion::kSpv15);
++    Run(ForkExplicitLayoutTypes, ForkExplicitLayoutTypesConfig{SpvVersion::kSpv15});
+ 
+     EXPECT_EQ(expect, str());
+ }
+@@ -510,7 +510,7 @@ $B1: {  # root
+ 
+ )";
+ 
+-    Run(ForkExplicitLayoutTypes, SpvVersion::kSpv13);
++    Run(ForkExplicitLayoutTypes, ForkExplicitLayoutTypesConfig{SpvVersion::kSpv13});
+ 
+     EXPECT_EQ(expect, str());
+ }
+@@ -554,7 +554,7 @@ $B1: {  # root
+ 
+ )";
+ 
+-    Run(ForkExplicitLayoutTypes, SpvVersion::kSpv15);
++    Run(ForkExplicitLayoutTypes, ForkExplicitLayoutTypesConfig{SpvVersion::kSpv15});
+ 
+     EXPECT_EQ(expect, str());
+ }
+@@ -593,7 +593,7 @@ $B1: {  # root
+ 
+ )";
+ 
+-    Run(ForkExplicitLayoutTypes, SpvVersion::kSpv13);
++    Run(ForkExplicitLayoutTypes, ForkExplicitLayoutTypesConfig{SpvVersion::kSpv13});
+ 
+     EXPECT_EQ(expect, str());
+ }
+@@ -648,7 +648,7 @@ $B1: {  # root
+ }
+ )";
+ 
+-    Run(ForkExplicitLayoutTypes, SpvVersion::kSpv13);
++    Run(ForkExplicitLayoutTypes, ForkExplicitLayoutTypesConfig{SpvVersion::kSpv13});
+ 
+     EXPECT_EQ(expect, str());
+ }
+@@ -707,7 +707,7 @@ $B1: {  # root
+ }
+ )";
+ 
+-    Run(ForkExplicitLayoutTypes, SpvVersion::kSpv15);
++    Run(ForkExplicitLayoutTypes, ForkExplicitLayoutTypesConfig{SpvVersion::kSpv15});
+ 
+     EXPECT_EQ(expect, str());
+ }
+@@ -785,7 +785,7 @@ $B1: {  # root
+ }
+ )";
+ 
+-    Run(ForkExplicitLayoutTypes, SpvVersion::kSpv13);
++    Run(ForkExplicitLayoutTypes, ForkExplicitLayoutTypesConfig{SpvVersion::kSpv13});
+ 
+     EXPECT_EQ(expect, str());
+ }
+@@ -892,7 +892,7 @@ $B1: {  # root
+ }
+ )";
+ 
+-    Run(ForkExplicitLayoutTypes, SpvVersion::kSpv13);
++    Run(ForkExplicitLayoutTypes, ForkExplicitLayoutTypesConfig{SpvVersion::kSpv13});
+ 
+     EXPECT_EQ(expect, str());
+ }
+@@ -970,7 +970,7 @@ $B1: {  # root
+ }
+ )";
+ 
+-    Run(ForkExplicitLayoutTypes, SpvVersion::kSpv13);
++    Run(ForkExplicitLayoutTypes, ForkExplicitLayoutTypesConfig{SpvVersion::kSpv13});
+ 
+     EXPECT_EQ(expect, str());
+ }
+@@ -1077,7 +1077,7 @@ $B1: {  # root
+ }
+ )";
+ 
+-    Run(ForkExplicitLayoutTypes, SpvVersion::kSpv13);
++    Run(ForkExplicitLayoutTypes, ForkExplicitLayoutTypesConfig{SpvVersion::kSpv13});
+ 
+     EXPECT_EQ(expect, str());
+ }
+@@ -1187,7 +1187,7 @@ $B1: {  # root
+ }
+ )";
+ 
+-    Run(ForkExplicitLayoutTypes, SpvVersion::kSpv13);
++    Run(ForkExplicitLayoutTypes, ForkExplicitLayoutTypesConfig{SpvVersion::kSpv13});
+ 
+     EXPECT_EQ(expect, str());
+ }
+@@ -1310,7 +1310,7 @@ $B1: {  # root
+ }
+ )";
+ 
+-    Run(ForkExplicitLayoutTypes, SpvVersion::kSpv13);
++    Run(ForkExplicitLayoutTypes, ForkExplicitLayoutTypesConfig{SpvVersion::kSpv13});
+ 
+     EXPECT_EQ(expect, str());
+ }
+@@ -1410,7 +1410,7 @@ $B1: {  # root
+ }
+ )";
+ 
+-    Run(ForkExplicitLayoutTypes, SpvVersion::kSpv13);
++    Run(ForkExplicitLayoutTypes, ForkExplicitLayoutTypesConfig{SpvVersion::kSpv13});
+ 
+     EXPECT_EQ(expect, str());
+ }
+@@ -1501,7 +1501,7 @@ $B1: {  # root
+ }
+ )";
+ 
+-    Run(ForkExplicitLayoutTypes, SpvVersion::kSpv13);
++    Run(ForkExplicitLayoutTypes, ForkExplicitLayoutTypesConfig{SpvVersion::kSpv13});
+ 
+     EXPECT_EQ(expect, str());
+ }
+@@ -1575,7 +1575,7 @@ $B1: {  # root
+ }
+ )";
+ 
+-    Run(ForkExplicitLayoutTypes, SpvVersion::kSpv13);
++    Run(ForkExplicitLayoutTypes, ForkExplicitLayoutTypesConfig{SpvVersion::kSpv13});
+ 
+     EXPECT_EQ(expect, str());
+ }
+@@ -1686,7 +1686,7 @@ $B1: {  # root
+ }
+ )";
+ 
+-    Run(ForkExplicitLayoutTypes, SpvVersion::kSpv13);
++    Run(ForkExplicitLayoutTypes, ForkExplicitLayoutTypesConfig{SpvVersion::kSpv13});
+ 
+     EXPECT_EQ(expect, str());
+ }
+@@ -1786,7 +1786,7 @@ $B1: {  # root
+ }
+ )";
+ 
+-    Run(ForkExplicitLayoutTypes, SpvVersion::kSpv13);
++    Run(ForkExplicitLayoutTypes, ForkExplicitLayoutTypesConfig{SpvVersion::kSpv13});
+ 
+     EXPECT_EQ(expect, str());
+ }
+@@ -1948,7 +1948,7 @@ $B1: {  # root
+ }
+ )";
+ 
+-    Run(ForkExplicitLayoutTypes, SpvVersion::kSpv13);
++    Run(ForkExplicitLayoutTypes, ForkExplicitLayoutTypesConfig{SpvVersion::kSpv13});
+ 
+     EXPECT_EQ(expect, str());
+ }
+@@ -2026,7 +2026,7 @@ $B1: {  # root
+ }
+ )";
+ 
+-    Run(ForkExplicitLayoutTypes, SpvVersion::kSpv13);
++    Run(ForkExplicitLayoutTypes, ForkExplicitLayoutTypesConfig{SpvVersion::kSpv13});
+ 
+     EXPECT_EQ(expect, str());
+ }
+@@ -2133,7 +2133,7 @@ $B1: {  # root
+ }
+ )";
+ 
+-    Run(ForkExplicitLayoutTypes, SpvVersion::kSpv13);
++    Run(ForkExplicitLayoutTypes, ForkExplicitLayoutTypesConfig{SpvVersion::kSpv13});
+ 
+     EXPECT_EQ(expect, str());
+ }
+@@ -2214,7 +2214,7 @@ $B1: {  # root
+ }
+ )";
+ 
+-    Run(ForkExplicitLayoutTypes, SpvVersion::kSpv13);
++    Run(ForkExplicitLayoutTypes, ForkExplicitLayoutTypesConfig{SpvVersion::kSpv13});
+ 
+     EXPECT_EQ(expect, str());
+ }
+@@ -2324,7 +2324,7 @@ $B1: {  # root
+ }
+ )";
+ 
+-    Run(ForkExplicitLayoutTypes, SpvVersion::kSpv13);
++    Run(ForkExplicitLayoutTypes, ForkExplicitLayoutTypesConfig{SpvVersion::kSpv13});
+ 
+     EXPECT_EQ(expect, str());
+ }
+@@ -2439,7 +2439,7 @@ $B1: {  # root
+ }
+ )";
+ 
+-    Run(ForkExplicitLayoutTypes, SpvVersion::kSpv13);
++    Run(ForkExplicitLayoutTypes, ForkExplicitLayoutTypesConfig{SpvVersion::kSpv13});
+ 
+     EXPECT_EQ(expect, str());
+ }
+@@ -2497,7 +2497,7 @@ $B1: {  # root
+ }
+ )";
+ 
+-    Run(ForkExplicitLayoutTypes, SpvVersion::kSpv13);
++    Run(ForkExplicitLayoutTypes, ForkExplicitLayoutTypesConfig{SpvVersion::kSpv13});
+ 
+     EXPECT_EQ(expect, str());
+ }
+@@ -2614,7 +2614,7 @@ $B1: {  # root
+ }
+ )";
+ 
+-    Run(ForkExplicitLayoutTypes, SpvVersion::kSpv13);
++    Run(ForkExplicitLayoutTypes, ForkExplicitLayoutTypesConfig{SpvVersion::kSpv13});
+ 
+     EXPECT_EQ(expect, str());
+ }
+@@ -2718,7 +2718,7 @@ $B1: {  # root
+ }
+ )";
+ 
+-    Run(ForkExplicitLayoutTypes, SpvVersion::kSpv13);
++    Run(ForkExplicitLayoutTypes, ForkExplicitLayoutTypesConfig{SpvVersion::kSpv13});
+ 
+     EXPECT_EQ(expect, str());
+ }
+@@ -2788,7 +2788,7 @@ $B1: {  # root
+ }
+ )";
+ 
+-    Run(ForkExplicitLayoutTypes, SpvVersion::kSpv13);
++    Run(ForkExplicitLayoutTypes, ForkExplicitLayoutTypesConfig{SpvVersion::kSpv13});
+ 
+     EXPECT_EQ(expect, str());
+ }
+@@ -2860,7 +2860,7 @@ $B1: {  # root
+ }
+ )";
+ 
+-    Run(ForkExplicitLayoutTypes, SpvVersion::kSpv14);
++    Run(ForkExplicitLayoutTypes, ForkExplicitLayoutTypesConfig{SpvVersion::kSpv14});
+ 
+     EXPECT_EQ(expect, str());
+ }
+@@ -2932,7 +2932,7 @@ $B1: {  # root
+ }
+ )";
+ 
+-    Run(ForkExplicitLayoutTypes, SpvVersion::kSpv14);
++    Run(ForkExplicitLayoutTypes, ForkExplicitLayoutTypesConfig{SpvVersion::kSpv14});
+ 
+     EXPECT_EQ(expect, str());
+ }
+@@ -2989,7 +2989,7 @@ $B1: {  # root
+ }
+ )";
+ 
+-    Run(ForkExplicitLayoutTypes, SpvVersion::kSpv14);
++    Run(ForkExplicitLayoutTypes, ForkExplicitLayoutTypesConfig{SpvVersion::kSpv14});
+ 
+     EXPECT_EQ(expect, str());
+ }
+@@ -3046,7 +3046,447 @@ $B1: {  # root
+ }
+ )";
+ 
+-    Run(ForkExplicitLayoutTypes, SpvVersion::kSpv14);
++    Run(ForkExplicitLayoutTypes, ForkExplicitLayoutTypesConfig{SpvVersion::kSpv14});
++
++    EXPECT_EQ(expect, str());
++}
++
++TEST_F(SpirvWriter_ForkExplicitLayoutTypesTest, ForkMatrixStruct_Spv13) {
++    auto* structure =
++        ty.Struct(mod.symbols.New("MyStruct"), {
++                                                   {mod.symbols.New("a"), ty.f32()},
++                                                   {mod.symbols.New("m"), ty.mat3x3<f32>()},
++                                                   {mod.symbols.New("v"), ty.vec3f()},
++                                               });
++
++    auto* buffer = b.Var("buffer", ty.ptr(storage, structure));
++    buffer->SetBindingPoint(0, 0);
++    mod.root_block->Append(buffer);
++
++    auto* func = b.Function("foo", ty.void_());
++    b.Append(func->Block(), [&] {
++        auto* val = b.Load(buffer);
++        b.Store(buffer, val);
++        b.Return(func);
++    });
++
++    auto* src = R"(
++MyStruct = struct @align(16) {
++  a:f32 @offset(0)
++  m:mat3x3<f32> @offset(16)
++  v:vec3<f32> @offset(64)
++}
++
++$B1: {  # root
++  %buffer:ptr<storage, MyStruct, read_write> = var undef @binding_point(0, 0)
++}
++
++%foo = func():void {
++  $B2: {
++    %3:MyStruct = load %buffer
++    store %buffer, %3
++    ret
++  }
++}
++)";
++    EXPECT_EQ(src, str());
++
++    auto* expect = R"(
++MyStruct = struct @align(16) {
++  a:f32 @offset(0)
++  m:mat3x3<f32> @offset(16)
++  v:vec3<f32> @offset(64)
++}
++
++MyStruct_tint_explicit_layout = struct @align(16), @core.explicit_layout {
++  a:f32 @offset(0)
++  m:mat3x3<f32> @offset(16)
++  v:vec3<f32> @offset(64)
++}
++
++$B1: {  # root
++  %buffer:ptr<storage, MyStruct_tint_explicit_layout, read_write> = var undef @binding_point(0, 0)
++}
++
++%foo = func():void {
++  $B2: {
++    %3:MyStruct_tint_explicit_layout = load %buffer
++    %4:MyStruct = call %tint_convert_explicit_layout, %3
++    %6:MyStruct_tint_explicit_layout = call %tint_convert_explicit_layout_1, %4
++    store %buffer, %6
++    ret
++  }
++}
++%tint_convert_explicit_layout = func(%tint_source:MyStruct_tint_explicit_layout):MyStruct {
++  $B3: {
++    %9:f32 = access %tint_source, 0u
++    %10:mat3x3<f32> = access %tint_source, 1u
++    %11:vec3<f32> = access %tint_source, 2u
++    %12:MyStruct = construct %9, %10, %11
++    ret %12
++  }
++}
++%tint_convert_explicit_layout_1 = func(%tint_source_1:MyStruct):MyStruct_tint_explicit_layout {  # %tint_convert_explicit_layout_1: 'tint_convert_explicit_layout', %tint_source_1: 'tint_source'
++  $B4: {
++    %14:f32 = access %tint_source_1, 0u
++    %15:mat3x3<f32> = access %tint_source_1, 1u
++    %16:vec3<f32> = access %tint_source_1, 2u
++    %17:MyStruct_tint_explicit_layout = construct %14, %15, %16
++    ret %17
++  }
++}
++)";
++
++    ForkExplicitLayoutTypesConfig config;
++    config.version = SpvVersion::kSpv13;
++    config.fork_explicit_layout_matrix_structs = true;
++    Run(ForkExplicitLayoutTypes, config);
++
++    EXPECT_EQ(expect, str());
++}
++
++TEST_F(SpirvWriter_ForkExplicitLayoutTypesTest, ForkMatrixStruct_Spv14) {
++    auto* structure =
++        ty.Struct(mod.symbols.New("MyStruct"), {
++                                                   {mod.symbols.New("a"), ty.f32()},
++                                                   {mod.symbols.New("m"), ty.mat3x3<f32>()},
++                                                   {mod.symbols.New("v"), ty.vec3f()},
++                                               });
++
++    auto* buffer = b.Var("buffer", ty.ptr(storage, structure));
++    buffer->SetBindingPoint(0, 0);
++    mod.root_block->Append(buffer);
++
++    auto* func = b.Function("foo", ty.void_());
++    b.Append(func->Block(), [&] {
++        auto* val = b.Load(buffer);
++        b.Store(buffer, val);
++        b.Return(func);
++    });
++
++    auto* src = R"(
++MyStruct = struct @align(16) {
++  a:f32 @offset(0)
++  m:mat3x3<f32> @offset(16)
++  v:vec3<f32> @offset(64)
++}
++
++$B1: {  # root
++  %buffer:ptr<storage, MyStruct, read_write> = var undef @binding_point(0, 0)
++}
++
++%foo = func():void {
++  $B2: {
++    %3:MyStruct = load %buffer
++    store %buffer, %3
++    ret
++  }
++}
++)";
++    EXPECT_EQ(src, str());
++
++    auto* expect = R"(
++MyStruct = struct @align(16) {
++  a:f32 @offset(0)
++  m:mat3x3<f32> @offset(16)
++  v:vec3<f32> @offset(64)
++}
++
++MyStruct_tint_explicit_layout = struct @align(16), @core.explicit_layout {
++  a:f32 @offset(0)
++  m:mat3x3<f32> @offset(16)
++  v:vec3<f32> @offset(64)
++}
++
++$B1: {  # root
++  %buffer:ptr<storage, MyStruct_tint_explicit_layout, read_write> = var undef @binding_point(0, 0)
++}
++
++%foo = func():void {
++  $B2: {
++    %3:MyStruct_tint_explicit_layout = load %buffer
++    %4:MyStruct = spirv.copy_logical %3
++    %5:MyStruct_tint_explicit_layout = spirv.copy_logical %4
++    store %buffer, %5
++    ret
++  }
++}
++)";
++
++    ForkExplicitLayoutTypesConfig config;
++    config.version = SpvVersion::kSpv14;
++    config.fork_explicit_layout_matrix_structs = true;
++    Run(ForkExplicitLayoutTypes, config);
++
++    EXPECT_EQ(expect, str());
++}
++
++TEST_F(SpirvWriter_ForkExplicitLayoutTypesTest, ForkMatrixStruct_Disabled) {
++    auto* structure =
++        ty.Struct(mod.symbols.New("MyStruct"), {
++                                                   {mod.symbols.New("a"), ty.f32()},
++                                                   {mod.symbols.New("m"), ty.mat3x3<f32>()},
++                                                   {mod.symbols.New("v"), ty.vec3f()},
++                                               });
++
++    auto* buffer = b.Var("buffer", ty.ptr(storage, structure));
++    buffer->SetBindingPoint(0, 0);
++    mod.root_block->Append(buffer);
++
++    auto* local = b.Var("local", ty.ptr(private_, structure));
++    mod.root_block->Append(local);
++
++    auto* src = R"(
++MyStruct = struct @align(16) {
++  a:f32 @offset(0)
++  m:mat3x3<f32> @offset(16)
++  v:vec3<f32> @offset(64)
++}
++
++$B1: {  # root
++  %buffer:ptr<storage, MyStruct, read_write> = var undef @binding_point(0, 0)
++  %local:ptr<private, MyStruct, read_write> = var undef
++}
++
++)";
++    EXPECT_EQ(src, str());
++
++    auto* expect = R"(
++MyStruct = struct @align(16), @core.explicit_layout {
++  a:f32 @offset(0)
++  m:mat3x3<f32> @offset(16)
++  v:vec3<f32> @offset(64)
++}
++
++$B1: {  # root
++  %buffer:ptr<storage, MyStruct, read_write> = var undef @binding_point(0, 0)
++  %local:ptr<private, MyStruct, read_write> = var undef
++}
++
++)";
++
++    ForkExplicitLayoutTypesConfig config;
++    config.version = SpvVersion::kSpv14;
++    config.fork_explicit_layout_matrix_structs = false;
++    Run(ForkExplicitLayoutTypes, config);
++
++    EXPECT_EQ(expect, str());
++}
++
++TEST_F(SpirvWriter_ForkExplicitLayoutTypesTest, ForkMatrixStruct_SharedWithPrivate) {
++    auto* structure =
++        ty.Struct(mod.symbols.New("MyStruct"), {
++                                                   {mod.symbols.New("a"), ty.f32()},
++                                                   {mod.symbols.New("m"), ty.mat3x3<f32>()},
++                                                   {mod.symbols.New("v"), ty.vec3f()},
++                                               });
++
++    auto* buffer = b.Var("buffer", ty.ptr(storage, structure));
++    buffer->SetBindingPoint(0, 0);
++    mod.root_block->Append(buffer);
++
++    auto* local = b.Var("local", ty.ptr(private_, structure));
++    mod.root_block->Append(local);
++
++    auto* src = R"(
++MyStruct = struct @align(16) {
++  a:f32 @offset(0)
++  m:mat3x3<f32> @offset(16)
++  v:vec3<f32> @offset(64)
++}
++
++$B1: {  # root
++  %buffer:ptr<storage, MyStruct, read_write> = var undef @binding_point(0, 0)
++  %local:ptr<private, MyStruct, read_write> = var undef
++}
++
++)";
++    EXPECT_EQ(src, str());
++
++    auto* expect = R"(
++MyStruct = struct @align(16) {
++  a:f32 @offset(0)
++  m:mat3x3<f32> @offset(16)
++  v:vec3<f32> @offset(64)
++}
++
++MyStruct_tint_explicit_layout = struct @align(16), @core.explicit_layout {
++  a:f32 @offset(0)
++  m:mat3x3<f32> @offset(16)
++  v:vec3<f32> @offset(64)
++}
++
++$B1: {  # root
++  %buffer:ptr<storage, MyStruct_tint_explicit_layout, read_write> = var undef @binding_point(0, 0)
++  %local:ptr<private, MyStruct, read_write> = var undef
++}
++
++)";
++
++    ForkExplicitLayoutTypesConfig config;
++    config.version = SpvVersion::kSpv14;
++    config.fork_explicit_layout_matrix_structs = true;
++    Run(ForkExplicitLayoutTypes, config);
++
++    EXPECT_EQ(expect, str());
++}
++
++TEST_F(SpirvWriter_ForkExplicitLayoutTypesTest, ForkMatrixStruct_NestedStruct) {
++    mod.properties.Add(core::ir::Property::kAllow16BitFloats);
++
++    auto* inner = ty.Struct(mod.symbols.New("Inner"), {
++                                                          {mod.symbols.New("m"), ty.mat2x3<f16>()},
++                                                      });
++    auto* outer = ty.Struct(mod.symbols.New("Outer"), {
++                                                          {mod.symbols.New("a"), ty.f32()},
++                                                          {mod.symbols.New("inner"), inner},
++                                                      });
++
++    auto* buffer = b.Var("buffer", ty.ptr(storage, outer));
++    buffer->SetBindingPoint(0, 0);
++    mod.root_block->Append(buffer);
++
++    auto* local = b.Var("local", ty.ptr(private_, outer));
++    mod.root_block->Append(local);
++
++    auto* src = R"(
++Inner = struct @align(8) {
++  m:mat2x3<f16> @offset(0)
++}
++
++Outer = struct @align(8) {
++  a:f32 @offset(0)
++  inner:Inner @offset(8)
++}
++
++$B1: {  # root
++  %buffer:ptr<storage, Outer, read_write> = var undef @binding_point(0, 0)
++  %local:ptr<private, Outer, read_write> = var undef
++}
++
++)";
++    EXPECT_EQ(src, str());
++
++    auto* expect = R"(
++Inner = struct @align(8) {
++  m:mat2x3<f16> @offset(0)
++}
++
++Outer = struct @align(8) {
++  a:f32 @offset(0)
++  inner:Inner @offset(8)
++}
++
++Inner_tint_explicit_layout = struct @align(8), @core.explicit_layout {
++  m:mat2x3<f16> @offset(0)
++}
++
++Outer_tint_explicit_layout = struct @align(8), @core.explicit_layout {
++  a:f32 @offset(0)
++  inner:Inner_tint_explicit_layout @offset(8)
++}
++
++$B1: {  # root
++  %buffer:ptr<storage, Outer_tint_explicit_layout, read_write> = var undef @binding_point(0, 0)
++  %local:ptr<private, Outer, read_write> = var undef
++}
++
++)";
++
++    ForkExplicitLayoutTypesConfig config;
++    config.version = SpvVersion::kSpv14;
++    config.fork_explicit_layout_matrix_structs = true;
++    Run(ForkExplicitLayoutTypes, config);
++
++    EXPECT_EQ(expect, str());
++}
++
++TEST_F(SpirvWriter_ForkExplicitLayoutTypesTest, ForkMatrixStruct_BlockStructNotForked) {
++    auto* block =
++        ty.Struct(mod.symbols.New("MyBlock"), {
++                                                  {mod.symbols.New("m"), ty.mat3x3<f32>()},
++                                              });
++    block->SetStructFlag(core::type::kBlock);
++
++    auto* buffer = b.Var("buffer", ty.ptr(storage, block));
++    buffer->SetBindingPoint(0, 0);
++    mod.root_block->Append(buffer);
++
++    auto* src = R"(
++MyBlock = struct @align(16), @block {
++  m:mat3x3<f32> @offset(0)
++}
++
++$B1: {  # root
++  %buffer:ptr<storage, MyBlock, read_write> = var undef @binding_point(0, 0)
++}
++
++)";
++    EXPECT_EQ(src, str());
++
++    auto* expect = R"(
++MyBlock = struct @align(16), @block, @core.explicit_layout {
++  m:mat3x3<f32> @offset(0)
++}
++
++$B1: {  # root
++  %buffer:ptr<storage, MyBlock, read_write> = var undef @binding_point(0, 0)
++}
++
++)";
++
++    ForkExplicitLayoutTypesConfig config;
++    config.version = SpvVersion::kSpv14;
++    config.fork_explicit_layout_matrix_structs = true;
++    Run(ForkExplicitLayoutTypes, config);
++
++    EXPECT_EQ(expect, str());
++}
++
++TEST_F(SpirvWriter_ForkExplicitLayoutTypesTest, ForkMatrixStruct_NoMatrixNotForked) {
++    auto* structure = ty.Struct(mod.symbols.New("MyStruct"), {
++                                                                 {mod.symbols.New("a"), ty.f32()},
++                                                                 {mod.symbols.New("v"), ty.vec3f()},
++                                                             });
++
++    auto* buffer = b.Var("buffer", ty.ptr(storage, structure));
++    buffer->SetBindingPoint(0, 0);
++    mod.root_block->Append(buffer);
++
++    auto* local = b.Var("local", ty.ptr(private_, structure));
++    mod.root_block->Append(local);
++
++    auto* src = R"(
++MyStruct = struct @align(16) {
++  a:f32 @offset(0)
++  v:vec3<f32> @offset(16)
++}
++
++$B1: {  # root
++  %buffer:ptr<storage, MyStruct, read_write> = var undef @binding_point(0, 0)
++  %local:ptr<private, MyStruct, read_write> = var undef
++}
++
++)";
++    EXPECT_EQ(src, str());
++
++    auto* expect = R"(
++MyStruct = struct @align(16), @core.explicit_layout {
++  a:f32 @offset(0)
++  v:vec3<f32> @offset(16)
++}
++
++$B1: {  # root
++  %buffer:ptr<storage, MyStruct, read_write> = var undef @binding_point(0, 0)
++  %local:ptr<private, MyStruct, read_write> = var undef
++}
++
++)";
++
++    ForkExplicitLayoutTypesConfig config;
++    config.version = SpvVersion::kSpv14;
++    config.fork_explicit_layout_matrix_structs = true;
++    Run(ForkExplicitLayoutTypes, config);
+ 
+     EXPECT_EQ(expect, str());
+ }
+diff --git a/src/tint/lang/spirv/writer/raise/raise.cc b/src/tint/lang/spirv/writer/raise/raise.cc
+index 643a3f2db9ce31793dd97ffc08cb1911a07aaa3a..86fd4cedc5b23be01d790a1b4d7de98e44334e97 100644
+--- a/src/tint/lang/spirv/writer/raise/raise.cc
++++ b/src/tint/lang/spirv/writer/raise/raise.cc
+@@ -303,7 +303,12 @@ Result<SuccessType> Raise(core::ir::Module& module, const Options& options) {
+     // ForkExplicitLayoutTypes must come after DecomposeAccess, since it rewrites
+     // host-shareable array types to use the explicitly laid array type defined by the SPIR-V
+     // dialect.
+-    TINT_CHECK_RESULT(raise::ForkExplicitLayoutTypes(module, options.spirv_version));
++    TINT_CHECK_RESULT(raise::ForkExplicitLayoutTypes(
++        module, raise::ForkExplicitLayoutTypesConfig{
++                    .version = options.spirv_version,
++                    .fork_explicit_layout_matrix_structs =
++                        options.workarounds.fork_explicit_layout_matrix_structs,
++                }));
+ 
+     TINT_CHECK_RESULT(raise::VarForDynamicIndex(module));
+ 
+diff --git a/src/tint/lang/spirv/writer/writer_fuzz.cc b/src/tint/lang/spirv/writer/writer_fuzz.cc
+index a7ff1b1c054b926e2d184faacb5b9c41406b0ced..579b389455fc85db054789705ad2bebbfff46f31 100644
+--- a/src/tint/lang/spirv/writer/writer_fuzz.cc
++++ b/src/tint/lang/spirv/writer/writer_fuzz.cc
+@@ -96,6 +96,7 @@ struct FuzzedOptions {
+     bool polyfill_nested_aggregate_construct;
+     bool guard_control_flow_conditions;
+     bool disguise_transpose_matrix_multiply;
++    bool fork_explicit_layout_matrix_structs;
+ 
+     /// Reflect the fields of this class so that it can be used by tint::ForeachField()
+     TINT_REFLECT(FuzzedOptions,
+@@ -137,7 +138,8 @@ struct FuzzedOptions {
+                  polyfill_bool_vec_dynamic_load,
+                  polyfill_nested_aggregate_construct,
+                  guard_control_flow_conditions,
+-                 disguise_transpose_matrix_multiply);
++                 disguise_transpose_matrix_multiply,
++                 fork_explicit_layout_matrix_structs);
+     TINT_REFLECT_HASH_CODE(FuzzedOptions);
+ };
+ 
+@@ -369,6 +371,8 @@ Result<SuccessType> IRFuzzer(core::ir::Module& module,
+         fuzzed_options.guard_control_flow_conditions;
+     options.workarounds.disguise_transpose_matrix_multiply =
+         fuzzed_options.disguise_transpose_matrix_multiply;
++    options.workarounds.fork_explicit_layout_matrix_structs =
++        fuzzed_options.fork_explicit_layout_matrix_structs;
+     options.multisampled_framebuffer_fetch = fuzzed_options.multisampled_framebuffer_fetch;
+ 
+     // Find the next available immediate offset for the non-constant zero value if needed.

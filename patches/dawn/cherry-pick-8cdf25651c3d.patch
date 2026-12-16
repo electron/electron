@@ -1,0 +1,117 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Brandon Jones <bajones@chromium.org>
+Date: Thu, 19 Nov 2026 16:10:22 -0800
+Subject: Only encoder validation errors can be deferred
+
+Update EncodingContext::HandleError to only allow validation errors
+to be deferred. Other errors from the backend, such as OOM, should
+be forwarded to the device right away so they can trigger a device
+loss.
+
+Fixed: 586987942
+Change-Id: I062a85d28d5d3e6db6c2d7ffd90d857896b414dd
+Reviewed-on: https://dawn-review.googlesource.com/c/dawn/+/361335
+Reviewed-by: Kai Ninomiya <kainino@chromium.org>
+Commit-Queue: Brandon Jones <bajones@chromium.org>
+
+Electron adaptation notes (43-x-y):
+- src/dawn/native/EncodingContext.cpp: this branch still uses the untyped ErrorData/MaybeError error model (no UnknownError/ValidationError classes, no ErrorData::IsVal()/ReleaseData()). The new "only validation errors may be deferred" check is expressed as `error->GetType() != InternalErrorType::Validation`, and the deferred error is stored with `mError = std::move(error)` instead of `ValidationError::Create(error->ReleaseData())`. Finish() keeps its MaybeError return type instead of MaybeValError.
+- src/dawn/native/EncodingContext.h: kept `MaybeError Finish()` and `std::unique_ptr<ErrorData> mError` (branch types) instead of MaybeValError / std::unique_ptr<ValidationError>.
+- src/dawn/tests/unittests/native/AllowedErrorTests.cpp: the two new tests applied cleanly; changed the local `std::unique_ptr<UnrecoverableError>` to `std::unique_ptr<ErrorData>` because DAWN_OUT_OF_MEMORY_ERROR returns ErrorData on this branch.
+
+diff --git a/src/dawn/native/EncodingContext.cpp b/src/dawn/native/EncodingContext.cpp
+index dfc0fbf492102b854b52cf378c81f788377d15dc..1df210f02127e774878babe91ec26c2aa8e99c60 100644
+--- a/src/dawn/native/EncodingContext.cpp
++++ b/src/dawn/native/EncodingContext.cpp
+@@ -91,10 +91,16 @@ void EncodingContext::HandleError(std::unique_ptr<ErrorData> error) {
+     if (mDevice->IsImmediateErrorHandlingEnabled()) {
+         deferErrors = false;
+     }
+-
+-    if (deferErrors) {
++    // Only validation errors may be deferred. Any other error type (internal, out-of-memory,
++    // backend device loss) comes from the backend, and must reach the device right away. Otherwise
++    // if the encoder is never finished the deferred error would be dropped and the device wouldn't
++    // be lost as it should be.
++    if (error->GetType() != InternalErrorType::Validation) {
+         // TODO(crbug.com/42240579): ASSERT that encoding only generates validation errors.
++        deferErrors = false;
++    }
+ 
++    if (deferErrors) {
+         // If the encoding context is not finished, errors are deferred until
+         // Finish() is called.
+         if (mError == nullptr) {
+diff --git a/src/dawn/tests/unittests/native/AllowedErrorTests.cpp b/src/dawn/tests/unittests/native/AllowedErrorTests.cpp
+index ff10cdac1066c7b98aa56f9144666a54ac7c4348..2b57b455b77fd36efd48cb0330743d61534a5394 100644
+--- a/src/dawn/tests/unittests/native/AllowedErrorTests.cpp
++++ b/src/dawn/tests/unittests/native/AllowedErrorTests.cpp
+@@ -204,6 +204,68 @@ TEST_F(AllowedErrorTests, QueueCopyExternalTextureForBrowserOomBuffer) {
+     device.GetQueue().CopyExternalTextureForBrowser(&src, &dst, &size, &options);
+ }
+ 
++// OOM error during command encoding should immediately cause a device loss rather than being
++// deferred until Finish(), even if the encoder is never finished.
++TEST_F(AllowedErrorTests, CommandEncoderOomBuffer) {
++    Ref<ShaderModuleMock> csModule = ShaderModuleMock::Create(mDeviceMock, kComputeShader.data());
++
++    ComputePipelineDescriptor pipelineDesc = {};
++    pipelineDesc.compute.module = csModule.Get();
++    wgpu::ComputePipeline pipeline = device.CreateComputePipeline(ToCppAPI(&pipelineDesc));
++
++    wgpu::BufferDescriptor bufferDesc = {};
++    bufferDesc.size = 16;
++    bufferDesc.usage = wgpu::BufferUsage::Indirect;
++    wgpu::Buffer indirectBuffer = device.CreateBuffer(&bufferDesc);
++
++    wgpu::CommandEncoder encoder = device.CreateCommandEncoder();
++    wgpu::ComputePassEncoder pass = encoder.BeginComputePass();
++    pass.SetPipeline(pipeline);
++
++    // Indirect dispatch validation internally allocates a buffer which we will cause to fail here.
++    std::unique_ptr<ErrorData> err = DAWN_OUT_OF_MEMORY_ERROR(kOomErrorMessage);
++    EXPECT_CALL(*mDeviceMock, CreateBufferImpl).WillOnce(Return(ByMove(std::move(err))));
++
++    // Expect the device lost immediately during encoding, without calling Finish().
++    EXPECT_CALL(mDeviceLostCallback, Call(CHandleIs(device.Get()), wgpu::DeviceLostReason::Unknown,
++                                          SizedStringMatches(HasSubstr(kOomErrorMessage))))
++        .Times(1);
++    pass.DispatchWorkgroupsIndirect(indirectBuffer, 0);
++}
++
++// Finishing an encoder after an OOM error during encoding already caused an immediate device loss
++// should not trigger additional device loss or uncaptured error callbacks.
++TEST_F(AllowedErrorTests, CommandEncoderOomBufferThenFinish) {
++    Ref<ShaderModuleMock> csModule = ShaderModuleMock::Create(mDeviceMock, kComputeShader.data());
++
++    ComputePipelineDescriptor pipelineDesc = {};
++    pipelineDesc.compute.module = csModule.Get();
++    wgpu::ComputePipeline pipeline = device.CreateComputePipeline(ToCppAPI(&pipelineDesc));
++
++    wgpu::BufferDescriptor bufferDesc = {};
++    bufferDesc.size = 16;
++    bufferDesc.usage = wgpu::BufferUsage::Indirect;
++    wgpu::Buffer indirectBuffer = device.CreateBuffer(&bufferDesc);
++
++    wgpu::CommandEncoder encoder = device.CreateCommandEncoder();
++    wgpu::ComputePassEncoder pass = encoder.BeginComputePass();
++    pass.SetPipeline(pipeline);
++
++    // Indirect dispatch validation internally allocates a buffer which we will cause to fail here.
++    std::unique_ptr<ErrorData> err = DAWN_OUT_OF_MEMORY_ERROR(kOomErrorMessage);
++    EXPECT_CALL(*mDeviceMock, CreateBufferImpl).WillOnce(Return(ByMove(std::move(err))));
++
++    // Expect the device lost immediately during encoding, before End() or Finish() is called.
++    EXPECT_CALL(mDeviceLostCallback, Call(CHandleIs(device.Get()), wgpu::DeviceLostReason::Unknown,
++                                          SizedStringMatches(HasSubstr(kOomErrorMessage))))
++        .Times(1);
++    pass.DispatchWorkgroupsIndirect(indirectBuffer, 0);
++    testing::Mock::VerifyAndClearExpectations(&mDeviceLostCallback);
++
++    pass.End();
++    encoder.Finish();
++}
++
+ // OOM error from synchronously initializing a compute pipeline should result in a device loss.
+ TEST_F(AllowedErrorTests, CreateComputePipeline) {
+     Ref<ShaderModuleMock> csModule = ShaderModuleMock::Create(mDeviceMock, kComputeShader.data());

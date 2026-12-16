@@ -1,0 +1,492 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Natalie Chouinard <chouinard@google.com>
+Date: Thu, 3 Dec 2026 15:54:36 -0800
+Subject: [tint] Polyfill pow() on Qualcomm
+
+Qualcomm's shader compiler crashes when constant folding some pow()
+calls, on both Vulkan and GL ES.
+
+Add a pow() polyfill to the core BuiltinPolyfill transform that uses
+exp2(y * log2(x)) and returns zero for non-positive bases, and enable it
+by default on Qualcomm devices.
+
+Bug: 592333142
+Change-Id: Ide3ae717e4b293de84955561c00ccd4a686fd266
+Reviewed-on: https://dawn-review.googlesource.com/c/dawn/+/368015
+Reviewed-by: James Price <jrprice@google.com>
+Commit-Queue: Natalie Chouinard <chouinard@google.com>
+
+Electron adaptation notes (43-x-y):
+- src/dawn/native/Toggles.h, src/dawn/native/Toggles.cpp: the upstream neighbours (MetalMaximizeConcurrentCompilation, VulkanPassMatrixByPointer) do not exist on this branch; only Toggle::PolyfillPow was appended after VulkanForkExplicitLayoutMatrixStructs (this branch's last toggle) in both the enum and the info list.
+- src/dawn/native/opengl/ShaderModuleGL.cpp, src/dawn/native/vulkan/ShaderModuleVk.cpp: ordering-only conflicts with the workaround assignments added by the earlier picks; kept them and appended the `workarounds.polyfill_pow` assignment. The PhysicalDeviceGL.cpp / PhysicalDeviceVk.cpp Qualcomm defaults merged cleanly.
+- src/tint/cmd/tint/main.cc: ordering-only conflict in the SPIR-V gen_options block (disguise_transpose_matrix_multiply from an earlier pick); kept both. The option declaration and GLSL hunks merged cleanly.
+- src/tint/lang/glsl/writer/common/options.h, src/tint/lang/glsl/writer/writer_fuzz.cc: added only the polyfill_pow field, TINT_REFLECT entry and fuzz plumbing after this branch's limit_storage_buffer_key_length / polyfill_bool_vec_dynamic_load entries (upstream context fields hoist_constant_array_initializers, polyfill_pack_unpack_4x8_norm and has_gl_ext_conservative_depth do not exist here).
+- src/tint/lang/glsl/writer/raise/raise.cc: added only `core_polyfills.pow = options.workarounds.polyfill_pow;` (the pack_unpack_4x8_norm context line is not on this branch). The spirv raise.cc hunk merged cleanly.
+- src/tint/lang/spirv/writer/common/options.h, src/tint/lang/spirv/writer/writer_fuzz.cc: ordering-only conflicts with fields added by the earlier picks (guard_control_flow_conditions, disguise_transpose_matrix_multiply, fork_explicit_layout_matrix_structs); kept them and appended polyfill_pow.
+- src/tint/lang/core/ir/transform/builtin_polyfill.cc: the merged Pow() polyfill uses this branch's ir::Builder::CallWithResult() in place of the newer CallReplaceResult() name (same API); builtin_polyfill.h merged cleanly.
+- Dropped conflicting test-only hunks, keeping the branch versions: src/dawn/tests/end2end/PolyfillBuiltinSimpleTests.cpp, src/dawn/tests/end2end/ShaderTests.cpp, src/tint/lang/core/ir/transform/builtin_polyfill_test.cc, src/tint/lang/glsl/writer/builtin_test.cc. The test/tint/bug/chromium/592333142.* files applied cleanly.
+
+diff --git a/src/dawn/native/Toggles.cpp b/src/dawn/native/Toggles.cpp
+index fc8d7cb4440efe2af20b6c5a88be6c812fda671a..988d9a12433bf90d5b0a8230466e81e9a31a301f 100644
+--- a/src/dawn/native/Toggles.cpp
++++ b/src/dawn/native/Toggles.cpp
+@@ -980,6 +980,11 @@ static constexpr ToggleEnumAndInfoList kToggleNameAndInfoList = {{
+       "host-shareable address spaces to work around a matrix layout bug in Imagination/PowerVR "
+       "drivers.",
+       "https://crbug.com/591192563", ToggleStage::Device}},
++    {Toggle::PolyfillPow,
++     {"polyfill_pow",
++      "Polyfill pow(x, y) with exp2(y * log2(x)). Works around a shader compiler bug in "
++      "Qualcomm's proprietary Adreno driver.",
++      "https://crbug.com/592333142", ToggleStage::Device}},
+ 
+     // Comment to separate the }} so it is clearer what to copy-paste to add a toggle.
+ }};
+diff --git a/src/dawn/native/Toggles.h b/src/dawn/native/Toggles.h
+index bf33dca332dc2aa6f60827776aa080f2a480f30e..3ad2ae029bda360c1af509ea980fb0a47e562cc8 100644
+--- a/src/dawn/native/Toggles.h
++++ b/src/dawn/native/Toggles.h
+@@ -234,6 +234,7 @@ enum class Toggle {
+     VulkanPolyfillNestedAggregateConstruct,
+     VulkanGuardControlFlowConditions,
+     VulkanForkExplicitLayoutMatrixStructs,
++    PolyfillPow,
+ 
+     EnumCount,
+     InvalidEnum = EnumCount,
+diff --git a/src/dawn/native/opengl/PhysicalDeviceGL.cpp b/src/dawn/native/opengl/PhysicalDeviceGL.cpp
+index 51792354744eb376827fe8200bad764895928e47..77f8c46198c738951091f919321f99c8b68c9fe6 100644
+--- a/src/dawn/native/opengl/PhysicalDeviceGL.cpp
++++ b/src/dawn/native/opengl/PhysicalDeviceGL.cpp
+@@ -544,6 +544,10 @@ void PhysicalDevice::SetupBackendDeviceToggles(dawn::platform::Platform* platfor
+     // TODO(crbug.com/587337006): Gate this on driver version once a fixed driver is available.
+     deviceToggles->Default(Toggle::PolyfillBoolVecDynamicLoad, gpu_info::IsQualcommPCI(mVendorId));
+ 
++    // crbug.com/592333142: Qualcomm's shader compiler crashes on some pow() calls.
++    // TODO(crbug.com/593149887): Gate this on driver version once a fixed driver is available.
++    deviceToggles->Default(Toggle::PolyfillPow, gpu_info::IsQualcommPCI(mVendorId));
++
+     // Enable the integer range analysis for shader robustness by default if the corresponding
+     // platform feature is enabled.
+     deviceToggles->Default(
+diff --git a/src/dawn/native/opengl/ShaderModuleGL.cpp b/src/dawn/native/opengl/ShaderModuleGL.cpp
+index 8a6784ad1d0c2e544d64a988719d36a0e56ac7d4..51b628d09c813ae0d55e41e96c19ba8663075a27 100644
+--- a/src/dawn/native/opengl/ShaderModuleGL.cpp
++++ b/src/dawn/native/opengl/ShaderModuleGL.cpp
+@@ -463,6 +463,7 @@ ResultOrError<GLuint> ShaderModule::CompileShader(
+         GetDevice()->IsToggleEnabled(Toggle::GLLimitStorageBufferKeyLength);
+     req.tintOptions.workarounds.polyfill_bool_vec_dynamic_load =
+         GetDevice()->IsToggleEnabled(Toggle::PolyfillBoolVecDynamicLoad);
++    req.tintOptions.workarounds.polyfill_pow = GetDevice()->IsToggleEnabled(Toggle::PolyfillPow);
+ 
+     // If the size or alignment of the vertex and fragment stage immediate variables differ (e.g.,
+     // the vertex shader immediates contain a vec4 and the fragment shader do not), the generated
+diff --git a/src/dawn/native/vulkan/PhysicalDeviceVk.cpp b/src/dawn/native/vulkan/PhysicalDeviceVk.cpp
+index b636ab9372425cdc93bd795e9b1cfda07060ded6..b15e9fd6d20f9b9939c33677df3552c689b0012c 100644
+--- a/src/dawn/native/vulkan/PhysicalDeviceVk.cpp
++++ b/src/dawn/native/vulkan/PhysicalDeviceVk.cpp
+@@ -1055,6 +1055,10 @@ void PhysicalDevice::SetupBackendDeviceToggles(dawn::platform::Platform* platfor
+         // OpCompositeConstruct instructions.
+         // TODO(crbug.com/590811404): Gate this on driver version once a fixed driver is available.
+         deviceToggles->Default(Toggle::VulkanPolyfillNestedAggregateConstruct, true);
++
++        // crbug.com/592333142: Qualcomm's shader compiler crashes on some pow() calls.
++        // TODO(crbug.com/593149887): Gate this on driver version once a fixed driver is available.
++        deviceToggles->Default(Toggle::PolyfillPow, true);
+     }
+ 
+     if (IsPixel10() || IsAndroidSamsung()) {
+diff --git a/src/dawn/native/vulkan/ShaderModuleVk.cpp b/src/dawn/native/vulkan/ShaderModuleVk.cpp
+index 0959b31ccbb2474df5f41486bf4c4f783f3ec629..a95b2702eab6768c89e56ae0fd90f8f072435379 100644
+--- a/src/dawn/native/vulkan/ShaderModuleVk.cpp
++++ b/src/dawn/native/vulkan/ShaderModuleVk.cpp
+@@ -351,6 +351,7 @@ ResultOrError<ShaderModule::ModuleAndSpirv> ShaderModule::GetHandleAndSpirv(
+         GetDevice()->IsToggleEnabled(Toggle::VulkanDisguiseTransposeMatrixMultiply);
+     req.tintOptions.workarounds.fork_explicit_layout_matrix_structs =
+         GetDevice()->IsToggleEnabled(Toggle::VulkanForkExplicitLayoutMatrixStructs);
++    req.tintOptions.workarounds.polyfill_pow = GetDevice()->IsToggleEnabled(Toggle::PolyfillPow);
+ 
+     // Pass matrices to user functions by pointer on Qualcomm devices to workaround a known bug.
+     // See crbug.com/tint/2045.
+diff --git a/src/tint/cmd/tint/main.cc b/src/tint/cmd/tint/main.cc
+index 2f52dc5cfc7209adcaa8133772e5abc2b2ba9838..31ca52c0625113e7d3d0379fe4d8efc685a702ad 100644
+--- a/src/tint/cmd/tint/main.cc
++++ b/src/tint/cmd/tint/main.cc
+@@ -149,6 +149,7 @@ struct Options {
+     bool rename_all = false;
+     bool enable_robustness = true;
+     bool polyfill_bool_vec_dynamic_load = false;
++    bool polyfill_pow = false;
+ 
+     bool dump_ir = false;
+     bool enable_ir_validation_asserts = true;
+@@ -347,6 +348,10 @@ If not provided, will be inferred from input filename extension:
+         Default{false});
+     TINT_DEFER(opts->polyfill_bool_vec_dynamic_load = *polyfill_bool_vec_dynamic_load.value);
+ 
++    auto& polyfill_pow = options.Add<BoolOption>(
++        "polyfill-pow", "Polyfill pow(x, y) with exp2(y * log2(x))", Default{false});
++    TINT_DEFER(opts->polyfill_pow = *polyfill_pow.value);
++
+ #if TINT_BUILD_WGSL_WRITER
+     auto& minify = options.Add<BoolOption>("minify", "Minify the output WGSL", Default{false});
+     TINT_DEFER(opts->wgsl_writer_options.minify = *minify.value);
+@@ -983,6 +988,7 @@ std::string Disassemble(const std::vector<uint32_t>& data) {
+         options.polyfill_nested_aggregate_construct;
+     gen_options.workarounds.disguise_transpose_matrix_multiply =
+         options.disguise_transpose_matrix_multiply;
++    gen_options.workarounds.polyfill_pow = options.polyfill_pow;
+ 
+     auto entry_point = inspector.GetEntryPoint(options.ep_name);
+ 
+@@ -1411,6 +1417,7 @@ tint::msl::writer::ArrayLengthOptions GenerateArrayLengthFromConstants(tint::cor
+     gen_options.entry_point_name = options.ep_name;
+     gen_options.disable_robustness = !options.enable_robustness;
+     gen_options.workarounds.polyfill_bool_vec_dynamic_load = options.polyfill_bool_vec_dynamic_load;
++    gen_options.workarounds.polyfill_pow = options.polyfill_pow;
+ 
+     // Run SubstituteOverrides to replace override instructions with constants.
+     // This needs to run after SingleEntryPoint which removes unused overrides.
+diff --git a/src/tint/lang/core/ir/transform/builtin_polyfill.cc b/src/tint/lang/core/ir/transform/builtin_polyfill.cc
+index e0c17d07848bf80e9d798da1ddfdd66fcbb16426..1bfec0d54e10c801b65409efc1244001279744ca 100644
+--- a/src/tint/lang/core/ir/transform/builtin_polyfill.cc
++++ b/src/tint/lang/core/ir/transform/builtin_polyfill.cc
+@@ -143,6 +143,11 @@ struct State {
+                             worklist.push_back([this, builtin] { LengthScalarFloat(builtin); });
+                         }
+                         break;
++                    case core::BuiltinFn::kPow:
++                        if (config.pow) {
++                            worklist.push_back([this, builtin] { Pow(builtin); });
++                        }
++                        break;
+                     case core::BuiltinFn::kRadians:
+                         if (config.radians) {
+                             worklist.push_back([this, builtin] { Radians(builtin); });
+@@ -848,6 +853,27 @@ struct State {
+         call->Destroy();
+     }
+ 
++    /// Polyfill a `pow()` builtin call.
++    /// @param call the builtin call instruction
++    void Pow(ir::CoreBuiltinCall* call) {
++        // pow(x, y) -> select(exp2(y * log2(select(x, 1, x <= 0))), 0, x <= 0)
++        auto* type = call->Result()->Type();
++        auto* x = call->Args()[0];
++        auto* y = call->Args()[1];
++        b.InsertBefore(call, [&] {
++            auto* zero = b.Zero(type);
++            auto* one = type->DeepestElement()->Is<core::type::F16>() ? b.MatchWidth(1_h, type)
++                                                                      : b.MatchWidth(1_f, type);
++            auto* non_positive = b.LessThanEqual(x, zero);
++            auto* safe_x = b.Call(type, core::BuiltinFn::kSelect, x, one, non_positive);
++            auto* log2_x = b.Call(type, core::BuiltinFn::kLog2, safe_x);
++            auto* exp2 = b.Call(type, core::BuiltinFn::kExp2, b.Multiply(y, log2_x));
++            b.CallWithResult(call->DetachResult(), core::BuiltinFn::kSelect, exp2, zero,
++                             non_positive);
++        });
++        call->Destroy();
++    }
++
+     /// Polyfill an `radians()` builtin call.
+     /// @param call the builtin call instruction
+     void Radians(ir::CoreBuiltinCall* call) {
+diff --git a/src/tint/lang/core/ir/transform/builtin_polyfill.h b/src/tint/lang/core/ir/transform/builtin_polyfill.h
+index 712ad1ce25841460a9e06f6de17a7d1681479bdd..4a65d999889f3c81f67c5c3379695040cf266a69 100644
+--- a/src/tint/lang/core/ir/transform/builtin_polyfill.h
++++ b/src/tint/lang/core/ir/transform/builtin_polyfill.h
+@@ -107,6 +107,8 @@ struct BuiltinPolyfillConfig {
+     bool subgroup_broadcast_f16 = false;
+     /// Should 'saturate(f16)' be polyfilled with min and max.
+     bool saturate_as_min_max = false;
++    /// Should `pow()` be polyfilled?
++    bool pow = false;
+ 
+     /// Reflection for this class
+     TINT_REFLECT(BuiltinPolyfillConfig,
+@@ -132,7 +134,8 @@ struct BuiltinPolyfillConfig {
+                  pack_4xu8_clamp,
+                  pack_unpack_4x8_norm,
+                  subgroup_broadcast_f16,
+-                 saturate_as_min_max);
++                 saturate_as_min_max,
++                 pow);
+ };
+ 
+ /// BuiltinPolyfill is a transform that replaces calls to builtin functions and uses of other core
+diff --git a/src/tint/lang/glsl/writer/common/options.h b/src/tint/lang/glsl/writer/common/options.h
+index 39c6e93e8290b7f727be9bd48a89ffa7dc955407..a7c3dba56737fb8f63cc14bf4fe2c1b5ca3841d5 100644
+--- a/src/tint/lang/glsl/writer/common/options.h
++++ b/src/tint/lang/glsl/writer/common/options.h
+@@ -157,8 +157,15 @@ struct Options {
+         /// element extractions and a branchless scalar select chain.
+         bool polyfill_bool_vec_dynamic_load = false;
+ 
++        /// Set to `true` to polyfill `pow(x, y)` with `exp2(y * log2(x))`.
++        /// Works around a shader compiler bug in Qualcomm's proprietary Adreno driver.
++        bool polyfill_pow = false;
++
+         /// Reflect the fields of this class so that it can be used by tint::ForeachField()
+-        TINT_REFLECT(Workarounds, limit_storage_buffer_key_length, polyfill_bool_vec_dynamic_load);
++        TINT_REFLECT(Workarounds,
++                     limit_storage_buffer_key_length,
++                     polyfill_bool_vec_dynamic_load,
++                     polyfill_pow);
+         TINT_REFLECT_HASH_CODE(Workarounds);
+ 
+         bool operator==(const Workarounds&) const = default;
+diff --git a/src/tint/lang/glsl/writer/raise/raise.cc b/src/tint/lang/glsl/writer/raise/raise.cc
+index 5a4e4bc905b754faad3121f0e4f8b3359f0a15f8..c1d4ee96c07674de641e131e9c44296a38948ef5 100644
+--- a/src/tint/lang/glsl/writer/raise/raise.cc
++++ b/src/tint/lang/glsl/writer/raise/raise.cc
+@@ -139,6 +139,7 @@ Result<SuccessType> Raise(core::ir::Module& module, const Options& options) {
+         core_polyfills.pack_unpack_4x8 = true;
+         core_polyfills.pack_4xu8_clamp = true;
+         core_polyfills.abs_signed_int = true;
++        core_polyfills.pow = options.workarounds.polyfill_pow;
+         TINT_CHECK_RESULT(core::ir::transform::BuiltinPolyfill(module, core_polyfills));
+     }
+ 
+diff --git a/src/tint/lang/glsl/writer/writer_fuzz.cc b/src/tint/lang/glsl/writer/writer_fuzz.cc
+index befbbc178cf4f8a34402d9a1004c11028404ec0c..ea4242a90af1aedc74da2371768b5d20db8f89f8 100644
+--- a/src/tint/lang/glsl/writer/writer_fuzz.cc
++++ b/src/tint/lang/glsl/writer/writer_fuzz.cc
+@@ -52,6 +52,7 @@ struct FuzzedOptions {
+     std::unordered_set<uint32_t> bgra_swizzle_locations;
+     SubstituteOverridesConfig substitute_overrides_config;
+     bool polyfill_bool_vec_dynamic_load;
++    bool polyfill_pow;
+ 
+     /// Reflect the fields of this class so that it can be used by tint::ForeachField()
+     TINT_REFLECT(FuzzedOptions,
+@@ -63,7 +64,8 @@ struct FuzzedOptions {
+                  use_array_length_from_uniform,
+                  bgra_swizzle_locations,
+                  substitute_overrides_config,
+-                 polyfill_bool_vec_dynamic_load);
++                 polyfill_bool_vec_dynamic_load,
++                 polyfill_pow);
+     TINT_REFLECT_HASH_CODE(FuzzedOptions);
+ };
+ 
+@@ -104,6 +106,7 @@ Result<SuccessType> IRFuzzer(core::ir::Module& module,
+     options.substitute_overrides_config = fuzzed_options.substitute_overrides_config;
+     options.workarounds.polyfill_bool_vec_dynamic_load =
+         fuzzed_options.polyfill_bool_vec_dynamic_load;
++    options.workarounds.polyfill_pow = fuzzed_options.polyfill_pow;
+ 
+     options.version = Version(Version::Standard::kES, 3, 1);
+ 
+diff --git a/src/tint/lang/spirv/writer/common/options.h b/src/tint/lang/spirv/writer/common/options.h
+index ef4108dd052c07e81b748d50ea189ab1370eb8d8..10e6b4065e851cd010d9eed39b97c2e749b85afc 100644
+--- a/src/tint/lang/spirv/writer/common/options.h
++++ b/src/tint/lang/spirv/writer/common/options.h
+@@ -153,6 +153,10 @@ struct Options {
+         /// Works around a shader compiler bug in Imagination/PowerVR drivers.
+         bool fork_explicit_layout_matrix_structs = false;
+ 
++        /// Set to `true` to polyfill `pow(x, y)` with `exp2(y * log2(x))`.
++        /// Works around a shader compiler bug in Qualcomm's proprietary Adreno driver.
++        bool polyfill_pow = false;
++
+         TINT_REFLECT(Workarounds,
+                      polyfill_case_switch,
+                      scalarize_max_min_clamp,
+@@ -175,7 +179,8 @@ struct Options {
+                      polyfill_nested_aggregate_construct,
+                      guard_control_flow_conditions,
+                      disguise_transpose_matrix_multiply,
+-                     fork_explicit_layout_matrix_structs);
++                     fork_explicit_layout_matrix_structs,
++                     polyfill_pow);
+     };
+ 
+     /// Any options which are controlled by the presence/absence of a vulkan extension.
+diff --git a/src/tint/lang/spirv/writer/raise/raise.cc b/src/tint/lang/spirv/writer/raise/raise.cc
+index 86fd4cedc5b23be01d790a1b4d7de98e44334e97..5e0d398b03b93e9db376989a49c38698bef04701 100644
+--- a/src/tint/lang/spirv/writer/raise/raise.cc
++++ b/src/tint/lang/spirv/writer/raise/raise.cc
+@@ -160,6 +160,7 @@ Result<SuccessType> Raise(core::ir::Module& module, const Options& options) {
+     core_polyfills.distance_scalar_float = options.workarounds.polyfill_distance_scalar_float;
+     core_polyfills.subgroup_broadcast_f16 = options.workarounds.polyfill_subgroup_broadcast_f16;
+     core_polyfills.saturate_as_min_max = options.workarounds.polyfill_saturate_as_min_max_f16;
++    core_polyfills.pow = options.workarounds.polyfill_pow;
+     TINT_CHECK_RESULT(core::ir::transform::BuiltinPolyfill(module, core_polyfills));
+ 
+     core::ir::transform::ConversionPolyfillConfig conversion_polyfills;
+diff --git a/src/tint/lang/spirv/writer/writer_fuzz.cc b/src/tint/lang/spirv/writer/writer_fuzz.cc
+index 579b389455fc85db054789705ad2bebbfff46f31..b47e46c7a4bbe8e105877cbf23bdc72900c4773c 100644
+--- a/src/tint/lang/spirv/writer/writer_fuzz.cc
++++ b/src/tint/lang/spirv/writer/writer_fuzz.cc
+@@ -97,6 +97,7 @@ struct FuzzedOptions {
+     bool guard_control_flow_conditions;
+     bool disguise_transpose_matrix_multiply;
+     bool fork_explicit_layout_matrix_structs;
++    bool polyfill_pow;
+ 
+     /// Reflect the fields of this class so that it can be used by tint::ForeachField()
+     TINT_REFLECT(FuzzedOptions,
+@@ -139,7 +140,8 @@ struct FuzzedOptions {
+                  polyfill_nested_aggregate_construct,
+                  guard_control_flow_conditions,
+                  disguise_transpose_matrix_multiply,
+-                 fork_explicit_layout_matrix_structs);
++                 fork_explicit_layout_matrix_structs,
++                 polyfill_pow);
+     TINT_REFLECT_HASH_CODE(FuzzedOptions);
+ };
+ 
+@@ -373,6 +375,7 @@ Result<SuccessType> IRFuzzer(core::ir::Module& module,
+         fuzzed_options.disguise_transpose_matrix_multiply;
+     options.workarounds.fork_explicit_layout_matrix_structs =
+         fuzzed_options.fork_explicit_layout_matrix_structs;
++    options.workarounds.polyfill_pow = fuzzed_options.polyfill_pow;
+     options.multisampled_framebuffer_fetch = fuzzed_options.multisampled_framebuffer_fetch;
+ 
+     // Find the next available immediate offset for the non-constant zero value if needed.
+diff --git a/test/tint/bug/chromium/592333142.wgsl b/test/tint/bug/chromium/592333142.wgsl
+new file mode 100644
+index 0000000000000000000000000000000000000000..83e482c15de5f4022846631aa72f16262a0e401f
+--- /dev/null
++++ b/test/tint/bug/chromium/592333142.wgsl
+@@ -0,0 +1,9 @@
++// flags: --polyfill-pow
++
++@compute @workgroup_size(1)
++fn main() {
++    let zero = 0i;
++    let p = pow(f32(zero), f32(zero));
++    let q = pow(f32(zero), 2.0);
++    let m = step(p, q);
++}
+diff --git a/test/tint/bug/chromium/592333142.wgsl.expected.dxc.hlsl b/test/tint/bug/chromium/592333142.wgsl.expected.dxc.hlsl
+new file mode 100644
+index 0000000000000000000000000000000000000000..2bbd180b3b3a72253089bd7a204227ddf2e5fa2e
+--- /dev/null
++++ b/test/tint/bug/chromium/592333142.wgsl.expected.dxc.hlsl
+@@ -0,0 +1,10 @@
++
++[numthreads(1, 1, 1)]
++void main() {
++  int zero = int(0);
++  float v = float(zero);
++  float p = pow(v, float(zero));
++  float q = pow(float(zero), 2.0f);
++  float m = step(p, q);
++}
++
+diff --git a/test/tint/bug/chromium/592333142.wgsl.expected.fxc.hlsl b/test/tint/bug/chromium/592333142.wgsl.expected.fxc.hlsl
+new file mode 100644
+index 0000000000000000000000000000000000000000..2bbd180b3b3a72253089bd7a204227ddf2e5fa2e
+--- /dev/null
++++ b/test/tint/bug/chromium/592333142.wgsl.expected.fxc.hlsl
+@@ -0,0 +1,10 @@
++
++[numthreads(1, 1, 1)]
++void main() {
++  int zero = int(0);
++  float v = float(zero);
++  float p = pow(v, float(zero));
++  float q = pow(float(zero), 2.0f);
++  float m = step(p, q);
++}
++
+diff --git a/test/tint/bug/chromium/592333142.wgsl.expected.glsl b/test/tint/bug/chromium/592333142.wgsl.expected.glsl
+new file mode 100644
+index 0000000000000000000000000000000000000000..9b143fbbc26c1b18a6f3254c44f4baf4452697a1
+--- /dev/null
++++ b/test/tint/bug/chromium/592333142.wgsl.expected.glsl
+@@ -0,0 +1,13 @@
++#version 310 es
++
++layout(local_size_x = 1, local_size_y = 1, local_size_z = 1) in;
++void main() {
++  int zero = 0;
++  float v = float(zero);
++  bool v_1 = (v <= 0.0f);
++  float p = mix(exp2((float(zero) * log2(mix(v, 1.0f, v_1)))), 0.0f, v_1);
++  float v_2 = float(zero);
++  bool v_3 = (v_2 <= 0.0f);
++  float q = mix(exp2((2.0f * log2(mix(v_2, 1.0f, v_3)))), 0.0f, v_3);
++  float m = step(p, q);
++}
+diff --git a/test/tint/bug/chromium/592333142.wgsl.expected.msl b/test/tint/bug/chromium/592333142.wgsl.expected.msl
+new file mode 100644
+index 0000000000000000000000000000000000000000..6c6dceef7fd6d047e06279c009b413ff2eb2f9a2
+--- /dev/null
++++ b/test/tint/bug/chromium/592333142.wgsl.expected.msl
+@@ -0,0 +1,11 @@
++#include <metal_stdlib>
++using namespace metal;
++
++[[max_total_threads_per_threadgroup(1)]]
++kernel void v() {
++  int const zero = 0;
++  float const v_1 = float(zero);
++  float const p = powr(v_1, float(zero));
++  float const q = powr(float(zero), 2.0f);
++  float const m = step(p, q);
++}
+diff --git a/test/tint/bug/chromium/592333142.wgsl.expected.spvasm b/test/tint/bug/chromium/592333142.wgsl.expected.spvasm
+new file mode 100644
+index 0000000000000000000000000000000000000000..b561a54aa33d7af152cedb29da83f3c299628888
+--- /dev/null
++++ b/test/tint/bug/chromium/592333142.wgsl.expected.spvasm
+@@ -0,0 +1,44 @@
++; SPIR-V
++; Version: 1.3
++; Generator: Google Tint Compiler; 1
++; Bound: 29
++; Schema: 0
++               OpCapability Shader
++         %16 = OpExtInstImport "GLSL.std.450"
++               OpMemoryModel Logical GLSL450
++               OpEntryPoint GLCompute %main "main"
++               OpExecutionMode %main LocalSize 1 1 1
++               OpName %main "main"
++               OpName %zero "zero"
++               OpName %p "p"
++               OpName %q "q"
++               OpName %m "m"
++       %void = OpTypeVoid
++          %3 = OpTypeFunction %void
++        %int = OpTypeInt 32 1
++       %zero = OpConstant %int 0
++      %float = OpTypeFloat 32
++    %float_0 = OpConstant %float 0
++       %bool = OpTypeBool
++    %float_1 = OpConstant %float 1
++    %float_2 = OpConstant %float 2
++       %main = OpFunction %void None %3
++          %4 = OpLabel
++          %8 = OpConvertSToF %float %zero
++          %9 = OpConvertSToF %float %zero
++         %10 = OpFOrdLessThanEqual %bool %8 %float_0
++         %13 = OpSelect %float %10 %float_1 %8
++         %15 = OpExtInst %float %16 Log2 %13
++         %17 = OpFMul %float %9 %15
++         %18 = OpExtInst %float %16 Exp2 %17
++          %p = OpSelect %float %10 %float_0 %18
++         %20 = OpConvertSToF %float %zero
++         %21 = OpFOrdLessThanEqual %bool %20 %float_0
++         %22 = OpSelect %float %21 %float_1 %20
++         %23 = OpExtInst %float %16 Log2 %22
++         %24 = OpFMul %float %float_2 %23
++         %26 = OpExtInst %float %16 Exp2 %24
++          %q = OpSelect %float %21 %float_0 %26
++          %m = OpExtInst %float %16 Step %p %q
++               OpReturn
++               OpFunctionEnd
+diff --git a/test/tint/bug/chromium/592333142.wgsl.expected.wgsl b/test/tint/bug/chromium/592333142.wgsl.expected.wgsl
+new file mode 100644
+index 0000000000000000000000000000000000000000..cee6b2b936378b197cd133fc434e495dfc19d546
+--- /dev/null
++++ b/test/tint/bug/chromium/592333142.wgsl.expected.wgsl
+@@ -0,0 +1,7 @@
++@compute @workgroup_size(1)
++fn main() {
++  let zero = 0i;
++  let p = pow(f32(zero), f32(zero));
++  let q = pow(f32(zero), 2.0);
++  let m = step(p, q);
++}

@@ -1,0 +1,158 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Gyuyoung Kim <qkim@google.com>
+Date: Thu, 10 Dec 2026 20:19:52 -0800
+Subject: [M150-LTS][webauthn] Post FidoHidDevice cancel callbacks
+
+When canceling a queued transaction, FidoHidDevice::Cancel() previously
+invoked the response callback synchronously. Because completion
+callbacks can destroy the owning task and Ctap2DeviceOperation while
+Cancel() is still on the stack, subsequent member accesses in
+Ctap2DeviceOperation::Cancel() and MakeCredentialTask::Cancel() could
+touch freed memory.
+
+Post queued cancellation callbacks asynchronously in
+FidoHidDevice::Cancel(), update the FidoDevice::Cancel() contract
+accordingly, and clear token_ before calling device()->Cancel() in
+Ctap2DeviceOperation::Cancel().
+
+NO_IFTTT=This CL is to cherry-pick the patch to the M150 branch.
+
+(cherry picked from commit f42b57e58cf72ce93ef1832819d8ecd36c4f370f)
+
+Fixed: 590513444
+Change-Id: I06c34a17ca3fff5eb0cc3c448529639b28e98951
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8863690
+Commit-Queue: Martin Kreichgauer <martinkr@google.com>
+Reviewed-by: Ken Buchanan <kenrb@chromium.org>
+Cr-Original-Commit-Position: refs/heads/main@{#1755796}
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8902826
+Reviewed-by: Martin Kreichgauer <martinkr@google.com>
+Reviewed-by: Giovanni Pezzino <giovax@google.com>
+Commit-Queue: Gyuyoung Kim (xWF) <qkim@google.com>
+Cr-Commit-Position: refs/branch-heads/7871@{#4792}
+Cr-Branched-From: f542126b8c1b3e80104b26bb05ec830bd1206f29-refs/heads/main@{#1639810}
+
+diff --git a/device/fido/ctap2_device_operation.h b/device/fido/ctap2_device_operation.h
+index 55fec168edb686ccadedc319c3884e173c5f0391..0588a12b0bc6a4d0b61abe51c3302adce8b195da 100644
+--- a/device/fido/ctap2_device_operation.h
++++ b/device/fido/ctap2_device_operation.h
+@@ -115,8 +115,7 @@ class Ctap2DeviceOperation : public DeviceOperation<Request, Response> {
+   void Cancel() override {
+     if (this->token_) {
+       FIDO_LOG(DEBUG) << "<- (cancel)";
+-      this->device()->Cancel(*this->token_);
+-      this->token_.reset();
++      this->device()->Cancel(*std::exchange(this->token_, std::nullopt));
+     }
+   }
+ 
+diff --git a/device/fido/fido_device.h b/device/fido/fido_device.h
+index 5714e394577b3a2c732ef741a45b02a88483091c..01be47352b2c7ac9db67781118ea634ab24044f3 100644
+--- a/device/fido/fido_device.h
++++ b/device/fido/fido_device.h
+@@ -80,10 +80,11 @@ class COMPONENT_EXPORT(DEVICE_FIDO) FidoDevice {
+   // Cancel attempts to cancel an enqueued request. If the request is currently
+   // active it will be aborted if possible, which is expected to cause it to
+   // complete with |kCtap2ErrKeepAliveCancel|. If the request is still enqueued
+-  // it will be deleted and the callback called with
+-  // |kCtap2ErrKeepAliveCancel| immediately. It is possible that a request to
+-  // cancel may be unsuccessful and that the request may complete normally.
+-  // It is safe to attempt to cancel an operation that has already completed.
++  // it will be deleted and the callback posted asynchronously with
++  // |kCtap2ErrKeepAliveCancel|. Implementations must not immediately call
++  // (i.e. hairpin) the callback. It is possible that a request to cancel may be
++  // unsuccessful and that the request may complete normally. It is safe to
++  // attempt to cancel an operation that has already completed.
+   virtual void Cancel(CancelToken token) = 0;
+   // GetId returns a unique string representing this device. This string should
+   // be distinct from all other devices concurrently discovered.
+diff --git a/device/fido/hid/fido_hid_device.cc b/device/fido/hid/fido_hid_device.cc
+index 8e11673c8677bb445ae86353b46eac73219cfea4..03415db8d22622148923d491b64be8c68cf4d14d 100644
+--- a/device/fido/hid/fido_hid_device.cc
++++ b/device/fido/hid/fido_hid_device.cc
+@@ -102,7 +102,9 @@ void FidoHidDevice::Cancel(CancelToken token) {
+     pending_transactions_.erase(it);
+     std::vector<uint8_t> cancel_reply = {
+         static_cast<uint8_t>(CtapDeviceResponseCode::kCtap2ErrKeepAliveCancel)};
+-    std::move(callback).Run(std::move(cancel_reply));
++    base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
++        FROM_HERE,
++        base::BindOnce(std::move(callback), std::move(cancel_reply)));
+     break;
+   }
+ }
+@@ -120,7 +122,10 @@ void FidoHidDevice::Transition(std::optional<State> next_state) {
+                              weak_factory_.GetWeakPtr()));
+       break;
+     case State::kReady: {
+-      DCHECK(!pending_transactions_.empty());
++      if (pending_transactions_.empty()) {
++        // Queued transactions may have been canceled while connecting.
++        break;
++      }
+ 
+       // Some devices fail when sent a wink command immediately followed by a
+       // CBOR command. Only try to wink if device claims support and it is
+diff --git a/device/fido/hid/fido_hid_device_unittest.cc b/device/fido/hid/fido_hid_device_unittest.cc
+index 9b73559ac530c2b9d1ead43d4d4e5d149a3d0bd8..69965a8964e97db158790d215ff8bfef3f2f5d8d 100644
+--- a/device/fido/hid/fido_hid_device_unittest.cc
++++ b/device/fido/hid/fido_hid_device_unittest.cc
+@@ -23,11 +23,15 @@
+ #include "base/run_loop.h"
+ #include "base/strings/string_number_conversions.h"
+ #include "base/task/single_thread_task_runner.h"
++#include "base/test/bind.h"
+ #include "base/test/task_environment.h"
+ #include "base/test/test_future.h"
+ #include "base/time/time.h"
++#include "components/cbor/values.h"
+ #include "device/fido/authenticator_get_assertion_response.h"
++#include "device/fido/ctap2_device_operation.h"
+ #include "device/fido/ctap_get_assertion_request.h"
++#include "device/fido/device_response_converter.h"
+ #include "device/fido/fido_device.h"
+ #include "device/fido/fido_device_authenticator.h"
+ #include "device/fido/fido_parsing_utils.h"
+@@ -1218,4 +1222,42 @@ TEST_F(FidoHidDeviceTest, GetAssertionMultiBatchMessageError) {
+             std::get<0>(assertion_future.Get()));
+ }
+ 
++// Canceling a queued operation should invoke its callback asynchronously.
++// Regression test for https://crbug.com/590513444
++TEST_F(FidoHidDeviceTest, CancelQueuedCtap2OperationPostsCallback) {
++  std::unique_ptr<FidoHidDevice> device = GetMockDevice();
++  device->set_supported_protocol(ProtocolVersion::kCtap2);
++
++  using GetAssertionOperation =
++      Ctap2DeviceOperation<CtapGetAssertionRequest,
++                           AuthenticatorGetAssertionResponse>;
++  CtapGetAssertionRequest request(test_data::kRelyingPartyId,
++                                  test_data::kClientDataJson);
++  std::optional<CtapDeviceResponseCode> received_status;
++  base::RunLoop run_loop;
++  std::unique_ptr<GetAssertionOperation> operation;
++  operation = std::make_unique<GetAssertionOperation>(
++      device.get(), std::move(request),
++      base::BindLambdaForTesting(
++          [&](CtapDeviceResponseCode status,
++              std::optional<AuthenticatorGetAssertionResponse>) {
++            received_status = status;
++            operation.reset();
++            run_loop.Quit();
++          }),
++      base::BindOnce(&ReadCTAPGetAssertionResponse, device->DeviceTransport()),
++      /*string_fixup_predicate=*/nullptr,
++      base::BindOnce([](const cbor::Value& v) { return v.Clone(); }));
++
++  operation->Start();
++  operation->Cancel();
++
++  EXPECT_FALSE(received_status.has_value());
++  EXPECT_TRUE(operation);
++
++  run_loop.Run();
++  EXPECT_EQ(CtapDeviceResponseCode::kCtap2ErrKeepAliveCancel, received_status);
++  EXPECT_FALSE(operation);
++}
++
+ }  // namespace device

@@ -1,0 +1,175 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Philip Rogers <pdr@chromium.org>
+Date: Thu, 26 Nov 2026 13:30:16 -0800
+Subject: Validate implicit anchors against AnchorMap in
+ GetPositionAnchorElement
+
+GetPositionAnchorElement() returned element->ImplicitAnchorElement()
+directly for StylePositionAnchor::Type::kAuto without checking whether
+the implicit anchor is an acceptable anchor in anchor_map (unlike
+Type::kName, AnchorEvaluatorImpl::ResolveAnchorReference(), and
+LayoutBox::AcceptableImplicitAnchor()). As a result, a non-acceptable
+or cross-document implicit anchor could be passed to
+AnchorPositionVisibilityObserver::MonitorAnchor(), attaching
+an IntersectionObserver to another document's element during layout.
+
+Validate Type::kAuto implicit anchors via anchor_map->AnchorReference()
+in GetPositionAnchorElement().
+
+Bug: 589815785
+Change-Id: I3a37db839da8c13d2735675634b1c8a9d61cc6bc
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8858909
+Auto-Submit: Philip Rogers <pdr@chromium.org>
+Commit-Queue: Philip Rogers <pdr@chromium.org>
+Reviewed-by: Morten Stenshorne <mstensho@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#1756033}
+
+Electron adaptation notes (43-x-y):
+- third_party/blink/renderer/core/layout/out_of_flow_layout_part.cc: GetPositionAnchorElement() conflicted because this branch reads the anchor via `style.PositionAnchor()` (StylePositionAnchor) instead of upstream's `style.GetDefaultAnchorData()` (DefaultAnchorData), and StylePositionAnchor::Type has no `kNormal` enumerator here. Re-applied the hunk by hand on the branch's accessor: hoisted `anchored_box`, introduced the `AnchorKey key` variant, made Type::kAuto resolve the implicit anchor into the key (returning nullptr when absent) and Type::kName use ToAnchorScopedName(position_anchor.GetName(), ...), then moved the fragmentation-aware `anchor_map->AnchorReference(anchored_box, actual_containing_block, key)` lookup after the switch so both key types are validated against the AnchorMap, exactly as upstream. The `case Type::kNormal: NOTREACHED();` arm was omitted since the enumerator does not exist on this branch.
+- third_party/blink/web_tests/external/wpt/css/css-anchor-position/position-visibility-anchor-visible-cross-document-implicit.html: new WPT, applied cleanly.
+
+diff --git a/third_party/blink/renderer/core/layout/out_of_flow_layout_part.cc b/third_party/blink/renderer/core/layout/out_of_flow_layout_part.cc
+index 1fceeecc7ad7702886261018fdfffa04d54748fd..85aad99becc6754fd23e4bbc034f9e84b64a8059 100644
+--- a/third_party/blink/renderer/core/layout/out_of_flow_layout_part.cc
++++ b/third_party/blink/renderer/core/layout/out_of_flow_layout_part.cc
+@@ -391,39 +391,43 @@ const Element* GetPositionAnchorElement(const BlockNode& node,
+     return nullptr;
+   }
+ 
++  const LayoutBox& anchored_box = *node.GetLayoutBox();
+   const StylePositionAnchor& position_anchor = style.PositionAnchor();
++  AnchorKey key;
+   using Type = StylePositionAnchor::Type;
+   switch (position_anchor.GetType()) {
+     case Type::kNone:
+       return nullptr;
+-    case Type::kAuto:
+-      if (const auto* element = DynamicTo<Element>(node.GetDOMNode())) {
+-        return element->ImplicitAnchorElement();
++    case Type::kAuto: {
++      const auto* element = DynamicTo<Element>(node.GetDOMNode());
++      const Element* implicit_anchor =
++          element ? element->ImplicitAnchorElement() : nullptr;
++      if (!implicit_anchor) {
++        return nullptr;
+       }
+-      return nullptr;
+-    case Type::kName: {
+-      const LayoutBox& anchored_box = *node.GetLayoutBox();
+-
+-      // OOFs in fragmentation do not follow the actual containing block
+-      // structure (instead they become direct children of a fragmentainer). We
+-      // need to pass the actual (CSS) containing block in such cases, in order
+-      // to determine which anchors in the list are acceptable.
+-      const LayoutObject* actual_containing_block = nullptr;
+-      if (anchored_box.MightBeInsideFragmentationContext()) {
+-        actual_containing_block = anchored_box.Container();
+-      }
+-
+-      if (const PhysicalAnchorReference* reference =
+-              anchor_map->AnchorReference(
+-                  anchored_box, actual_containing_block,
+-                  ToAnchorScopedName(position_anchor.GetName(),
+-                                     anchored_box))) {
+-        DCHECK(reference->GetLayoutObject());
+-        return &reference->GetElement();
+-      }
+-      return nullptr;
++      key = implicit_anchor;
++      break;
+     }
++    case Type::kName:
++      key = ToAnchorScopedName(position_anchor.GetName(), anchored_box);
++      break;
+   }
++
++  // OOFs in fragmentation do not follow the actual containing block
++  // structure (instead they become direct children of a fragmentainer). We
++  // need to pass the actual (CSS) containing block in such cases, in order
++  // to determine which anchors in the list are acceptable.
++  const LayoutObject* actual_containing_block = nullptr;
++  if (anchored_box.MightBeInsideFragmentationContext()) {
++    actual_containing_block = anchored_box.Container();
++  }
++
++  if (const PhysicalAnchorReference* reference = anchor_map->AnchorReference(
++          anchored_box, actual_containing_block, key)) {
++    DCHECK(reference->GetLayoutObject());
++    return &reference->GetElement();
++  }
++  return nullptr;
+ }
+ 
+ // Updates `node`'s associated `PaintLayer` for `position-visibility`. See:
+diff --git a/third_party/blink/web_tests/external/wpt/css/css-anchor-position/position-visibility-anchor-visible-cross-document-implicit.html b/third_party/blink/web_tests/external/wpt/css/css-anchor-position/position-visibility-anchor-visible-cross-document-implicit.html
+new file mode 100644
+index 0000000000000000000000000000000000000000..d35e3d7e929b8a755157c97733d7b2940f992b76
+--- /dev/null
++++ b/third_party/blink/web_tests/external/wpt/css/css-anchor-position/position-visibility-anchor-visible-cross-document-implicit.html
+@@ -0,0 +1,66 @@
++<!DOCTYPE html>
++<html class="reftest-wait">
++<meta charset="utf-8">
++<title>CSS Anchor Positioning: cross-document implicit anchor is ignored for position-visibility: anchor-visible</title>
++<link rel="help" href="https://drafts.csswg.org/css-anchor-position-1/#position-visibility">
++<link rel="help" href="https://drafts.csswg.org/css-anchor-position-1/#target-anchor-element">
++<link rel="match" href="/css/reference/ref-filled-green-100px-square.xht">
++<script src="/common/reftest-wait.js"></script>
++<script src="/common/rendering-utils.js"></script>
++<style>
++  #container {
++    width: 100px;
++    height: 100px;
++    background: red;
++  }
++  #anchor {
++    position: fixed;
++    anchor-name: --a;
++    width: 100px;
++    height: 100px;
++  }
++  #popover {
++    position: fixed;
++    position-anchor: auto;
++    position-visibility: anchor-visible;
++    inset: auto;
++    top: anchor(--a top);
++    left: anchor(--a left);
++    width: 100px;
++    height: 100px;
++    margin: 0;
++    padding: 0;
++    border: 0;
++    background: green;
++  }
++  iframe {
++    position: fixed;
++    visibility: hidden;
++    width: 100px;
++    height: 100px;
++    border: 0;
++  }
++</style>
++<p>Test passes if there is a filled green square and <strong>no red</strong>.</p>
++<div id="container">
++  <div id="anchor"></div>
++</div>
++<div id="popover" popover="manual"></div>
++<iframe id="iframe" srcdoc="
++  <div style='overflow: hidden; width: 50px; height: 50px;'>
++    <div style='height: 100px;'></div>
++    <div id='foreign_anchor' style='width: 50px; height: 50px;'></div>
++  </div>
++"></iframe>
++<script>
++  window.addEventListener('load', async () => {
++    const iframe = document.getElementById('iframe');
++    const popover = document.getElementById('popover');
++    const foreignAnchor = iframe.contentDocument.getElementById('foreign_anchor');
++    popover.showPopover({ source: foreignAnchor });
++    await waitForAtLeastOneFrame();
++    await waitForAtLeastOneFrame();
++    takeScreenshot();
++  });
++</script>
++</html>

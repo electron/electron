@@ -1,0 +1,72 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Leszek Swirski <leszeks@chromium.org>
+Date: Fri, 4 Dec 2026 12:35:50 +0100
+Subject: [maglev] Remove unused BasicBlock::is_inline()
+
+BasicBlock::is_inline() and MergePointInterpreterFrameState::is_inline()
+were added in https://crrev.com/c/6994738 solely for the receiver
+ExceptionPhi special case in StraightForwardRegisterAllocator. Now that
+https://crrev.com/c/8891459 removed that special case, they have no
+remaining callers.
+
+TAG=agy
+CONV=67d60908-d1ae-401e-b5d5-8977856afb1e
+
+Bug: 592533078
+Change-Id: I5c6b643f8623af18659d42d81b73870f92aa82aa
+Reviewed-on: https://chromium-review.googlesource.com/c/v8/v8/+/8900609
+Commit-Queue: Leszek Swirski <leszeks@chromium.org>
+Reviewed-by: Victor Gomes <victorgomes@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#113173}
+
+Electron adaptation notes (43-x-y):
+- src/maglev/maglev-interpreter-frame-state.cc: the MergePointInterpreterFrameState constructor hunk conflicted only because the initializer-list layout differs on this branch (no unit_ member; merge_offset_ is initialized first rather than after bitfield_). Re-applied by hand: replaced the two-line bitfield_ initializer with the upstream single-line bitfield_(kBasicBlockTypeBits::encode(type)) and kept the branch's existing initializer order, without adding the duplicate merge_offset_(merge_offset) context line the 3-way merge pulled in from upstream.
+- src/maglev/maglev-basic-block.h, src/maglev/maglev-interpreter-frame-state.h: applied cleanly by the 3-way merge (BasicBlock::is_inline(), MergePointInterpreterFrameState::is_inline() and the kIsInline bitfield removed). Verified the prerequisite https://crrev.com/c/8891459 is already on this branch (b399496bf63) and that no callers of these symbols remain in src/.
+
+diff --git a/src/maglev/maglev-basic-block.h b/src/maglev/maglev-basic-block.h
+index ebe519c9b814b6c513e81c7380edcb0d680c8eb6..21075210778de60db03e830311e51e387b3c5556 100644
+--- a/src/maglev/maglev-basic-block.h
++++ b/src/maglev/maglev-basic-block.h
+@@ -262,7 +262,6 @@ class BasicBlock {
+   bool is_exception_handler_block() const {
+     return has_state() && state_->is_exception_handler();
+   }
+-  bool is_inline() const { return has_state() && state_->is_inline(); }
+ 
+   // If the basic block is an empty (unnecessary) block containing only an
+   // unconditional jump to the successor block, return the successor block.
+diff --git a/src/maglev/maglev-interpreter-frame-state.cc b/src/maglev/maglev-interpreter-frame-state.cc
+index d5454200e6dc48336263061575a7c4af8fcc8335..8a8838e95abe6d44d7508e4670f8be91e377e943 100644
+--- a/src/maglev/maglev-interpreter-frame-state.cc
++++ b/src/maglev/maglev-interpreter-frame-state.cc
+@@ -218,8 +218,7 @@ MergePointInterpreterFrameState::MergePointInterpreterFrameState(
+     : merge_offset_(merge_offset),
+       predecessor_count_(predecessor_count),
+       predecessors_so_far_(predecessors_so_far),
+-      bitfield_(kBasicBlockTypeBits::encode(type) |
+-                kIsInline::encode(info.is_inline())),
++      bitfield_(kBasicBlockTypeBits::encode(type)),
+       predecessors_(predecessors),
+       frame_state_(info, liveness),
+       context_scope_info_(context_scope_info),
+diff --git a/src/maglev/maglev-interpreter-frame-state.h b/src/maglev/maglev-interpreter-frame-state.h
+index d47c476d065523cb549b9cb5599356dff552748b..c78cebd303e63aaae07480a8f7e4eeb7a7cdb6e8 100644
+--- a/src/maglev/maglev-interpreter-frame-state.h
++++ b/src/maglev/maglev-interpreter-frame-state.h
+@@ -468,8 +468,6 @@ class MergePointInterpreterFrameState {
+            basic_block_type() == BasicBlockType::kUnusedExceptionHandlerStart;
+   }
+ 
+-  bool is_inline() const { return kIsInline::decode(bitfield_); }
+-
+   bool is_unmerged_loop() const {
+     // If this is a loop and not all predecessors are set, then the loop isn't
+     // merged yet.
+@@ -523,7 +521,6 @@ class MergePointInterpreterFrameState {
+   using kBasicBlockTypeBits = base::BitField<BasicBlockType, 0, 2>;
+   using kIsResumableLoopBit = kBasicBlockTypeBits::Next<bool, 1>;
+   using kIsLoopWithPeeledIterationBit = kIsResumableLoopBit::Next<bool, 1>;
+-  using kIsInline = kIsLoopWithPeeledIterationBit::Next<bool, 1>;
+ 
+   // For each non-Phi value in the frame state, store its alternative
+   // representations to avoid re-converting on Phi creation.

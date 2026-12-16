@@ -1,0 +1,89 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Rune Lillesveen <futhark@chromium.org>
+Date: Fri, 4 Dec 2026 02:47:48 -0800
+Subject: [M156] Mark resumed elements for skipped style recalc child-dirty
+
+Original change's description:
+> Mark resumed elements for skipped style recalc child-dirty
+>
+> We relied on SetChildNeedsNeedsStyleRecalc() in
+> RecalcStyleForStyleContainer() and
+> UpdateStyleAndLayoutTreeForOutOfFlow() to make sure resumed skipped
+> style recalc for interleaved recalcs to start traversing the skipped
+> elements' children. That requires the skipped recalc to be resumed when
+> laying out the skipped element.
+>
+> However, we may disallow skipping recalc for a container subtree while
+> still allowing skipping for another container further down the tree.
+> In that case, we must do the SetChildNeedsStyleRecalc() at the point of
+> resuming the skipped recalc.
+>
+> We still need to keep SetChildNeedsStyleRecalc() for when the
+> interleaving starts because the recalc root update requires it.
+>
+> Bug: 589815788
+> Change-Id: I134175c0f2b5de8d00e01c16e3f272e7e02aafae
+> Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8887055
+> Commit-Queue: Rune Lillesveen <futhark@chromium.org>
+> Reviewed-by: Morten Stenshorne <mstensho@chromium.org>
+> Cr-Commit-Position: refs/heads/main@{#1760912}
+
+(cherry picked from commit 9725dc271884525b844a40850ebfe2a73e47a6ae)
+
+Bug: 592898007,589815788
+Change-Id: I134175c0f2b5de8d00e01c16e3f272e7e02aafae
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8888934
+Auto-Submit: chrome-cherry-picker@chops-service-accounts.iam.gserviceaccount.com <chrome-cherry-picker@chops-service-accounts.iam.gserviceaccount.com>
+Pure-Cherry-Pick: rubber-stamper@appspot.gserviceaccount.com <rubber-stamper@appspot.gserviceaccount.com>
+Commit-Queue: rubber-stamper@appspot.gserviceaccount.com <rubber-stamper@appspot.gserviceaccount.com>
+Cr-Commit-Position: refs/branch-heads/8078@{#2577}
+Cr-Branched-From: c50edc4214d81e4f944c3415d55104a49e46d214-refs/heads/main@{#1706539}
+
+diff --git a/third_party/blink/renderer/core/dom/element.cc b/third_party/blink/renderer/core/dom/element.cc
+index cfab24f69969885cc4f004f225285674d3a1ee73..e4c15fc85edb953309f5f760c03f5152b468ebee 100644
+--- a/third_party/blink/renderer/core/dom/element.cc
++++ b/third_party/blink/renderer/core/dom/element.cc
+@@ -5048,8 +5048,9 @@ bool Element::SkipStyleRecalcForContainer(
+ 
+   // This needs to be cleared to satisfy the DCHECKed invariants in
+   // Element::RebuildLayoutTree(). ChildNeedsStyleRecalc() is flipped back on
+-  // before resuming the style recalc when the container is laid out. The stored
+-  // child_change contains the correct flags to resume recalc of child nodes.
++  // when resuming the skipped style recalc in Element::RecalcStyle(). The
++  // stored child_change contains the correct flags to resume recalc of child
++  // nodes.
+   ClearChildNeedsStyleRecalc();
+   return true;
+ }
+@@ -5161,6 +5162,10 @@ void Element::RecalcStyle(const StyleRecalcChange change,
+       GetDocument().GetStyleEngine().DecrementSkippedContainerRecalc();
+       child_change = cq_data->ClearAndReturnRecalcChangeForChildren().Combine(
+           child_change);
++      // Mark ChildNeedsStyleRecalc() to make sure we traverse children even if
++      // the child_change itself does not say so. ChildNeedsStyleRecalc() was
++      // cleared when skipping.
++      SetChildNeedsStyleRecalc();
+     }
+   }
+ 
+diff --git a/third_party/blink/web_tests/external/wpt/css/css-conditional/container-queries/crashtests/chrome-bug-589815788-crash.html b/third_party/blink/web_tests/external/wpt/css/css-conditional/container-queries/crashtests/chrome-bug-589815788-crash.html
+new file mode 100644
+index 0000000000000000000000000000000000000000..c8920c1f44465a16e4c5e77d9ae439f3462ce973
+--- /dev/null
++++ b/third_party/blink/web_tests/external/wpt/css/css-conditional/container-queries/crashtests/chrome-bug-589815788-crash.html
+@@ -0,0 +1,15 @@
++<!DOCTYPE html>
++<title>Chrome crash 589815788</title>
++<link rel="help" href="https://crbug.com/589815788">
++<div style="position: absolute; position-area: bottom">
++  <div style="container-type: inline-size">
++    <div id="c"></div>
++    <div id="d"></div>
++  </div>
++</div>
++<script>
++  document.body.offsetTop;
++  c.remove();
++  d.style.color = 'green';
++  document.body.offsetTop;
++</script>

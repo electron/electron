@@ -1,0 +1,714 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Jeremy Roman <jbroman@chromium.org>
+Date: Wed, 2 Dec 2026 09:46:53 -0800
+Subject: [blink] Preserve WindowProxy realm across argument conversion
+
+Because a WindowProxy is reused across navigations and frame swaps,
+looking up the receiver's creation context after Web IDL argument
+conversion can wrap a returned object in a post-navigation realm or fail
+after a swap to a remote frame.
+
+Capture the receiver's creation context in a local handle before
+argument conversion on non-static, same-origin-only operations and
+attribute setters of interfaces that can receive a WindowProxy, and use
+it when wrapping return values or resolving the receiver's script state.
+Deriving the receiver's script state from that local context handle also
+keeps a detached context alive across garbage collection during
+conversion (since ScriptState only references its context weakly), while
+avoiding extra lookups on attribute getters, unrelated interfaces, and
+callbacks that do not need the receiver's context.
+
+Fixed: 583907057
+Change-Id: I2885ecb6324d6bf82be8d808a2d3d6b89fd7d618
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8878049
+Reviewed-by: Andrey Kosyakov <caseq@chromium.org>
+Commit-Queue: Jeremy Roman <jbroman@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#1760414}
+
+Electron adaptation notes (43-x-y):
+- third_party/blink/renderer/bindings/scripts/bind_gen/interface.py: all seven conflicts were formatting-only, because upstream main had reformatted this file (black-style multi-line `S(...)` / `body.extend([...])` layouts) while the branch still uses the older yapf layout. Re-applied each change by hand in the branch's layout: added the `receiver_context` SymbolNode and the conditional `receiver_script_state` definition in bind_callback_local_vars(); added the IsEsIterableObject assert in _make_overload_dispatcher_per_arg_size(); added the `snapshot_receiver_context` branch (`args.append("${receiver_context}")`) and switched the observable-array / iterator V8SetReturnValue emitters to FormatNode with `receiver_or_context` in make_v8_set_return_value(); inserted `make_snapshot_receiver_context(cg_context)` before make_steps_of_ce_reactions() in both the attribute-setter and operation function builders. Upstream's context also contained an `is_in_secure_context` SymbolNode from a different change that this branch lacks; it was not added. The new helper functions at the top of the file merged unchanged.
+- third_party/blink/renderer/platform/bindings/v8_set_return_value.h: applied unchanged (V8 on this branch provides Object::GetCreationContext(v8::Isolate*)).
+- third_party/blink/renderer/bindings/core/v8/window_proxy_test.cc and web_tests: applied unchanged.
+
+diff --git a/third_party/blink/renderer/bindings/core/v8/window_proxy_test.cc b/third_party/blink/renderer/bindings/core/v8/window_proxy_test.cc
+index 70bd72425bac009c0e735e5157a752ae6d6ea49f..ec149f68fb5a7f8a265788367503691c873f1570 100644
+--- a/third_party/blink/renderer/bindings/core/v8/window_proxy_test.cc
++++ b/third_party/blink/renderer/bindings/core/v8/window_proxy_test.cc
+@@ -4,14 +4,28 @@
+ 
+ #include "third_party/blink/renderer/bindings/core/v8/window_proxy.h"
+ 
++#include "base/containers/span.h"
+ #include "base/memory/raw_ref.h"
++#include "third_party/blink/public/web/web_navigation_params.h"
+ #include "third_party/blink/public/web/web_script_source.h"
++#include "third_party/blink/renderer/bindings/core/v8/v8_binding_for_core.h"
++#include "third_party/blink/renderer/core/frame/frame_test_helpers.h"
+ #include "third_party/blink/renderer/core/frame/local_dom_window.h"
++#include "third_party/blink/renderer/core/frame/web_local_frame_impl.h"
++#include "third_party/blink/renderer/core/frame/web_remote_frame_impl.h"
+ #include "third_party/blink/renderer/core/testing/sim/sim_request.h"
+ #include "third_party/blink/renderer/core/testing/sim/sim_test.h"
+ #include "third_party/blink/renderer/platform/bindings/dom_wrapper_world.h"
++#include "third_party/blink/renderer/platform/bindings/v8_binding.h"
++#include "third_party/blink/renderer/platform/heap/persistent.h"
+ #include "third_party/blink/renderer/platform/testing/unit_test_helpers.h"
++#include "third_party/blink/renderer/platform/weborigin/kurl.h"
++#include "v8/include/v8-context.h"
++#include "v8/include/v8-external.h"
++#include "v8/include/v8-function.h"
+ #include "v8/include/v8-local-handle.h"
++#include "v8/include/v8-microtask-queue.h"
++#include "v8/include/v8-object.h"
+ 
+ namespace blink {
+ 
+@@ -40,6 +54,76 @@ class WindowProxyTest : public SimTest {
+     return did_clear_window_object_count_;
+   }
+ 
++ protected:
++  void LoadPageWithIframe() {
++    SimRequest main_resource("https://example.com/index.html", "text/html");
++    LoadURL("https://example.com/index.html");
++    main_resource.Complete(
++        "<!DOCTYPE html><html><body><iframe></iframe></body></html>");
++    ASSERT_TRUE(MainFrame().FirstChild());
++  }
++
++  v8::Local<v8::Context> ChildContext(DOMWrapperWorld& world) {
++    auto* child = To<WebLocalFrameImpl>(MainFrame().FirstChild());
++    CHECK(child);
++    return ToV8Context(child->GetFrame(), world);
++  }
++
++  void InstallCallback(v8::Local<v8::Context> context,
++                       const char* name,
++                       v8::FunctionCallback callback) {
++    v8::Isolate* isolate = Window().GetIsolate();
++    v8::Context::Scope context_scope(context);
++    v8::MicrotasksScope microtasks_scope(
++        isolate, context->GetMicrotaskQueue(),
++        v8::MicrotasksScope::kDoNotRunMicrotasks);
++    v8::Local<v8::Function> fn =
++        v8::Function::New(context, callback,
++                          v8::External::New(isolate, this,
++                                            v8::kExternalPointerTypeTagDefault))
++            .ToLocalChecked();
++    ASSERT_TRUE(context->Global()
++                    ->Set(context, V8AtomicString(isolate, name), fn)
++                    .FromMaybe(false));
++  }
++
++  void ExpectCreationContext(v8::Local<v8::Context> expected,
++                             v8::Local<v8::Value> value) {
++    ASSERT_FALSE(value.IsEmpty());
++    ASSERT_TRUE(value->IsObject());
++    EXPECT_EQ(expected, value.As<v8::Object>()->GetCreationContextChecked(
++                            Window().GetIsolate()));
++  }
++
++  static void NavigateChildCrossOriginCallback(
++      const v8::FunctionCallbackInfo<v8::Value>& info) {
++    auto* self =
++        static_cast<WindowProxyTest*>(info.DataV2().As<v8::External>()->Value(
++            v8::kExternalPointerTypeTagDefault));
++    auto* child = To<WebLocalFrameImpl>(self->MainFrame().FirstChild());
++    ASSERT_TRUE(child);
++    auto params = WebNavigationParams::CreateWithHTMLStringForTesting(
++        base::span_from_cstring("<!DOCTYPE html><p>other origin</p>"),
++        KURL("https://other.example.com/page.html"));
++    {
++      v8::HandleScope scope(info.GetIsolate());
++      child->CommitNavigation(std::move(params), nullptr);
++    }
++    info.GetIsolate()->LowMemoryNotification();
++  }
++
++  static void SwapChildToRemoteCallback(
++      const v8::FunctionCallbackInfo<v8::Value>& info) {
++    auto* self =
++        static_cast<WindowProxyTest*>(info.DataV2().As<v8::External>()->Value(
++            v8::kExternalPointerTypeTagDefault));
++    WebFrame* child = self->MainFrame().FirstChild();
++    ASSERT_TRUE(child);
++    frame_test_helpers::SwapRemoteFrame(child,
++                                        frame_test_helpers::CreateRemote());
++    info.GetIsolate()->LowMemoryNotification();
++  }
++
+  private:
+   int did_clear_window_object_count_ = 0;
+ };
+@@ -171,6 +255,112 @@ TEST_F(WindowProxyTest, IsolatedWorldReinitializedAfterNavigation) {
+   EXPECT_TRUE(window_top->StrictEquals(top_via_saved));
+ }
+ 
++TEST_F(WindowProxyTest,
++       CrossOriginNavigationDuringArgumentConversionPreservesRealm) {
++  LoadPageWithIframe();
++  v8::Isolate* const isolate = Window().GetIsolate();
++  v8::HandleScope scope(isolate);
++  v8::Local<v8::Context> initial_context =
++      ChildContext(DOMWrapperWorld::MainWorld(isolate));
++  InstallCallback(MainFrame().MainWorldScriptContext(), "navigateCrossOrigin",
++                  NavigateChildCrossOriginCallback);
++
++  v8::Local<v8::Value> style =
++      MainFrame().ExecuteScriptAndReturnValue(WebScriptSource(R"JS(
++        getComputedStyle.call(window[0], document.body, {
++          toString() { navigateCrossOrigin(); return ''; }
++        })
++      )JS"));
++  EXPECT_NE(initial_context, ChildContext(DOMWrapperWorld::MainWorld(isolate)));
++  ExpectCreationContext(initial_context, style);
++}
++
++TEST_F(WindowProxyTest,
++       UnrootedReceiverContextSurvivesGCDuringArgumentConversion) {
++  LoadPageWithIframe();
++  v8::Isolate* const isolate = Window().GetIsolate();
++  v8::HandleScope scope(isolate);
++  constexpr int32_t kIsolatedWorldId = 42;
++  Persistent<DOMWrapperWorld> isolated_world =
++      DOMWrapperWorld::EnsureIsolatedWorld(isolate, kIsolatedWorldId);
++  v8::Local<v8::Context> main_iso_context =
++      ToV8Context(MainFrame().GetFrame(), *isolated_world);
++  InstallCallback(main_iso_context, "navigateCrossOrigin",
++                  NavigateChildCrossOriginCallback);
++
++  // Run in an isolated world without holding any handle to the child's
++  // pre-navigation context (including via window[0].scrollTo). In the main
++  // world, LocalDOMWindow's eagerly created Document wrapper transitively
++  // retains the pre-navigation context via blink_receiver on the stack; in an
++  // isolated world, ScriptState only references it weakly after navigation, so
++  // it survives GC only if the scrollTo binding roots it.
++  v8::Local<v8::Value> promise =
++      MainFrame().ExecuteScriptInIsolatedWorldAndReturnValue(
++          kIsolatedWorldId, WebScriptSource(R"JS(
++            scrollTo.call(window[0], {
++              get top() { navigateCrossOrigin(); return 0; }
++            })
++          )JS"),
++          BackForwardCacheAware::kAllow);
++  ASSERT_FALSE(promise.IsEmpty());
++  ASSERT_TRUE(promise->IsPromise());
++  EXPECT_EQ(KURL("https://other.example.com/page.html"),
++            To<WebLocalFrameImpl>(MainFrame().FirstChild())
++                ->GetFrame()
++                ->GetDocument()
++                ->Url());
++  v8::Local<v8::Context> promise_context =
++      promise.As<v8::Object>()->GetCreationContextChecked(isolate);
++  EXPECT_NE(promise_context, main_iso_context);
++  EXPECT_NE(promise_context, ChildContext(*isolated_world));
++}
++
++TEST_F(WindowProxyTest, RemoteSwapDuringArgumentConversionPreservesRealm) {
++  LoadPageWithIframe();
++  v8::Isolate* const isolate = Window().GetIsolate();
++  v8::HandleScope scope(isolate);
++  v8::Local<v8::Context> initial_context =
++      ChildContext(DOMWrapperWorld::MainWorld(isolate));
++  InstallCallback(MainFrame().MainWorldScriptContext(), "swapToRemote",
++                  SwapChildToRemoteCallback);
++
++  v8::Local<v8::Value> style =
++      MainFrame().ExecuteScriptAndReturnValue(WebScriptSource(R"JS(
++        getComputedStyle.call(window[0], document.body, {
++          toString() { swapToRemote(); return ''; }
++        })
++      )JS"));
++  EXPECT_TRUE(MainFrame().FirstChild()->IsWebRemoteFrame());
++  ExpectCreationContext(initial_context, style);
++}
++
++TEST_F(WindowProxyTest,
++       IsolatedWorldNavigationDuringArgumentConversionPreservesRealm) {
++  LoadPageWithIframe();
++  v8::Isolate* const isolate = Window().GetIsolate();
++  v8::HandleScope scope(isolate);
++  constexpr int32_t kIsolatedWorldId = 42;
++  Persistent<DOMWrapperWorld> isolated_world =
++      DOMWrapperWorld::EnsureIsolatedWorld(isolate, kIsolatedWorldId);
++
++  v8::Local<v8::Context> initial_iso_context = ChildContext(*isolated_world);
++  EXPECT_NE(initial_iso_context,
++            ChildContext(DOMWrapperWorld::MainWorld(isolate)));
++  InstallCallback(ToV8Context(MainFrame().GetFrame(), *isolated_world),
++                  "navigateCrossOrigin", NavigateChildCrossOriginCallback);
++
++  v8::Local<v8::Value> style =
++      MainFrame().ExecuteScriptInIsolatedWorldAndReturnValue(
++          kIsolatedWorldId, WebScriptSource(R"JS(
++            getComputedStyle.call(window[0], document.body, {
++              toString() { navigateCrossOrigin(); return ''; }
++            })
++          )JS"),
++          BackForwardCacheAware::kAllow);
++  EXPECT_NE(initial_iso_context, ChildContext(*isolated_world));
++  ExpectCreationContext(initial_iso_context, style);
++}
++
+ }  // namespace
+ 
+ }  // namespace blink
+diff --git a/third_party/blink/renderer/bindings/scripts/bind_gen/interface.py b/third_party/blink/renderer/bindings/scripts/bind_gen/interface.py
+index 38de3c222757d5b4b4e5ee0d3dcdb12569b292a3..66ac177c7abc75c3291178ac7ba4d02e51e84374 100644
+--- a/third_party/blink/renderer/bindings/scripts/bind_gen/interface.py
++++ b/third_party/blink/renderer/bindings/scripts/bind_gen/interface.py
+@@ -58,6 +58,56 @@ def _is_none_or_str(arg):
+     return arg is None or isinstance(arg, str)
+ 
+ 
++def _is_cross_origin_accessible(cg_context):
++    target = cg_context.member_like or cg_context.operation_group
++    if not target or "CrossOrigin" not in target.extended_attributes:
++        return False
++    if cg_context.attribute_set:
++        return "Setter" in target.extended_attributes.values_of("CrossOrigin")
++    return True
++
++
++def _may_have_window_proxy_receiver(cg_context):
++    interface = cg_context.interface
++    return bool(
++        interface
++        and (
++            interface.identifier == "Window"
++            or any(d.identifier == "Window" for d in interface.subclasses)
++        )
++    )
++
++
++def _should_snapshot_receiver_context(cg_context):
++    """Returns True if |v8_receiver| may be a WindowProxy whose context or
++    DOMWindow can change during argument conversion."""
++    return (
++        _may_have_window_proxy_receiver(cg_context)
++        and not cg_context.no_alloc_direct_call
++        and bool(cg_context.operation or cg_context.attribute_set)
++        and not (cg_context.member_like and cg_context.member_like.is_static)
++        and not _is_cross_origin_accessible(cg_context)
++    )
++
++
++def make_snapshot_receiver_context(cg_context):
++    if not _should_snapshot_receiver_context(cg_context):
++        return None
++    return SequenceNode(
++        [
++            WeakDependencyNode(
++                dep_syms=[
++                    "v8_receiver",
++                    "blink_receiver",
++                    "receiver_context",
++                    "receiver_script_state",
++                ]
++            ),
++            EmptyNode(),
++        ]
++    )
++
++
+ def backward_compatible_api_func(cg_context):
+     """
+     Returns the Blink function name compatible with the old bindings generator.
+@@ -315,11 +365,17 @@ def bind_callback_local_vars(code_node, cg_context):
+                               "\"${class_like.identifier}\";")),
+         S("current_context", ("v8::Local<v8::Context> ${current_context} = "
+                               "${isolate}->GetCurrentContext();")),
++        S("receiver_context",
++          ("v8::Local<v8::Context> ${receiver_context} = "
++           "bindings::GetCreationContextOrCurrent(${isolate}, "
++           "${v8_receiver});")),
+         S("current_script_state",
+           ("ScriptState* ${current_script_state} = "
+            "ScriptState::From(${isolate}, ${current_context});")),
+         S("receiver_script_state",
+-          ("ScriptState* ${receiver_script_state} = "
++          "ScriptState* ${receiver_script_state} = " +
++          ("ScriptState::From(${isolate}, ${receiver_context});"
++           if _should_snapshot_receiver_context(cg_context) else
+            "ScriptState::ForRelevantRealm(${isolate}, ${v8_receiver});")),
+         S("isolate", "v8::Isolate* ${isolate} = ${info}.GetIsolate();"),
+         S("non_undefined_argument_length",
+@@ -1244,6 +1300,12 @@ def _make_overload_dispatcher_per_arg_size(cg_context, items):
+     # 12.9. if Type(V) is Object and ... @@iterator ...
+     func_like = find(lambda t, u: u.is_sequence or u.is_frozen_array)
+     if func_like:
++        # IsEsIterableObject runs author @@iterator script before per-overload
++        # receiver_context snapshotting.
++        assert not (cg_context.operation_group
++                    and not cg_context.operation_group.is_static
++                    and _may_have_window_proxy_receiver(cg_context)
++                    and not _is_cross_origin_accessible(cg_context))
+         dispatch_if("{value}->IsArray() || "  # Excessive optimization
+                     "bindings::IsEsIterableObject"
+                     "(${isolate}, {value}, ${exception_state})")
+@@ -1776,10 +1838,19 @@ def make_v8_set_return_value(cg_context):
+             args.append("bindings::V8ReturnValue::kNonNullable")
+         return T("bindings::V8SetReturnValue({});".format(", ".join(args)))
+ 
++    snapshot_receiver_context = _should_snapshot_receiver_context(cg_context)
++    receiver_or_context = (
++        "${receiver_context}"
++        if snapshot_receiver_context
++        else "${blink_receiver}"
++    )
++
+     if return_type_body.is_interface:
+         args = ["${info}", "${return_value}"]
+-        if (return_type_body.identifier == "Window"
+-                or return_type_body.identifier == "Location"):
++        if snapshot_receiver_context:
++            args.append("${receiver_context}")
++        elif (return_type_body.identifier == "Window"
++              or return_type_body.identifier == "Location"):
+             args.append("${blink_receiver}")
+             args.append("bindings::V8ReturnValue::kMaybeCrossOrigin")
+         elif cg_context.constructor or cg_context.member_like.is_static:
+@@ -1791,16 +1862,17 @@ def make_v8_set_return_value(cg_context):
+         return T("bindings::V8SetReturnValue({});".format(", ".join(args)))
+ 
+     if return_type_body.is_observable_array:
+-        return T("bindings::V8SetReturnValue"
+-                 "(${info}, ${return_value}->GetExoticObject(), "
+-                 "${blink_receiver});")
++        return F(
++            "bindings::V8SetReturnValue"
++            "(${info}, ${return_value}->GetExoticObject(), {});",
++            receiver_or_context)
+ 
+     if return_type_body.is_async_iterator or return_type_body.is_sync_iterator:
+         # Async iterator objects and sync iterator objects (default iterator
+         # objects, map iterator objects, and set iterator objects) are
+         # implemented as ScriptWrappable instances.
+-        return T("bindings::V8SetReturnValue(${info}, ${return_value}, "
+-                 "${blink_receiver});")
++        return F("bindings::V8SetReturnValue(${info}, ${return_value}, {});",
++                 receiver_or_context)
+ 
+     if return_type.is_promise:
+         return T("bindings::V8SetReturnValue(${info}, ${return_value});")
+@@ -2118,6 +2190,7 @@ EventListener* event_handler = JSEventHandler::CreateOrNull(
+         return func_def
+ 
+     body.extend([
++        make_snapshot_receiver_context(cg_context),
+         make_steps_of_ce_reactions(cg_context),
+         EmptyNode(),
+     ])
+@@ -2611,6 +2684,7 @@ def make_operation_function_def(cg_context, function_name):
+         EmptyNode(),
+         make_check_argument_length(cg_context),
+         EmptyNode(),
++        make_snapshot_receiver_context(cg_context),
+         make_steps_of_ce_reactions(cg_context),
+         EmptyNode(),
+         make_check_security_of_return_value(cg_context),
+diff --git a/third_party/blink/renderer/platform/bindings/v8_set_return_value.h b/third_party/blink/renderer/platform/bindings/v8_set_return_value.h
+index 5e30fdc1b3b83b645cb3c5f8435aa1ffc9e04c0c..ba21591d568849efaf225afcb6c994865db17857 100644
+--- a/third_party/blink/renderer/platform/bindings/v8_set_return_value.h
++++ b/third_party/blink/renderer/platform/bindings/v8_set_return_value.h
+@@ -82,6 +82,18 @@ struct V8ReturnValue {
+   }
+ };
+ 
++// Returns `object`'s creation context, falling back to `isolate`'s current
++// context if unavailable (e.g. a detached or remote proxy).
++inline v8::Local<v8::Context> GetCreationContextOrCurrent(
++    v8::Isolate* isolate,
++    v8::Local<v8::Object> object) {
++  v8::Local<v8::Context> context;
++  if (!object->GetCreationContext(isolate).ToLocal(&context)) [[unlikely]] {
++    context = isolate->GetCurrentContext();
++  }
++  return context;
++}
++
+ // V8 handle types
+ template <FunctionCallbackInfoOrPropertyCallbackInfo CallbackInfo,
+           typename S,
+@@ -401,29 +413,34 @@ void V8SetReturnValue(const CallbackInfo& info,
+   //    to create an appropriate wrapper object, and the ScriptState associated
+   //    with the current context will still have the correct v8::Isolate and
+   //    DOMWrapperWorld.
+-  v8::Local<v8::Context> context;
+-  if (!V8ReturnValue::GetReceiver(info)->GetCreationContext().ToLocal(
+-          &context)) {
+-    context = info.GetIsolate()->GetCurrentContext();
+-  }
++  v8::Local<v8::Context> context = GetCreationContextOrCurrent(
++      info.GetIsolate(), V8ReturnValue::GetReceiver(info));
+   V8ReturnValue::SetWrapper(info, wrappable, context);
+ }
+ 
+-// This `current_context` variant is for static operations where there is no
+-// receiver object.
++// These `creation_context` variants are for static operations where there is no
++// receiver object, and for operations whose receiver's creation context may
++// change during execution (e.g. `WindowProxy`) and is captured beforehand.
++template <FunctionCallbackInfoOrPropertyCallbackInfo CallbackInfo>
++void V8SetReturnValue(const CallbackInfo& info,
++                      const ScriptWrappable& value,
++                      v8::Local<v8::Context> creation_context) {
++  ScriptWrappable* wrappable = const_cast<ScriptWrappable*>(&value);
++  if (DOMDataStore::SetReturnValue(info.GetReturnValue(), wrappable,
++                                   creation_context)) {
++    return;
++  }
++  V8ReturnValue::SetWrapper(info, wrappable, creation_context);
++}
++
+ template <FunctionCallbackInfoOrPropertyCallbackInfo CallbackInfo>
+ void V8SetReturnValue(const CallbackInfo& info,
+                       const ScriptWrappable* value,
+-                      v8::Local<v8::Context> current_context) {
++                      v8::Local<v8::Context> creation_context) {
+   if (!value) [[unlikely]] {
+     return info.GetReturnValue().SetNull();
+   }
+-  ScriptWrappable* wrappable = const_cast<ScriptWrappable*>(value);
+-  if (DOMDataStore::SetReturnValue(info.GetReturnValue(), wrappable,
+-                                   current_context)) {
+-    return;
+-  }
+-  V8ReturnValue::SetWrapper(info, wrappable, current_context);
++  V8SetReturnValue(info, *value, creation_context);
+ }
+ 
+ // EnumerationBase
+diff --git a/third_party/blink/web_tests/external/wpt/css/cssom/getComputedStyle-realm.html b/third_party/blink/web_tests/external/wpt/css/cssom/getComputedStyle-realm.html
+new file mode 100644
+index 0000000000000000000000000000000000000000..f35b3a14257bb8ab164d4520f79cabc35dde1f12
+--- /dev/null
++++ b/third_party/blink/web_tests/external/wpt/css/cssom/getComputedStyle-realm.html
+@@ -0,0 +1,103 @@
++<!DOCTYPE html>
++<meta charset="utf-8">
++<title>CSSOM: getComputedStyle preserves receiver Window realm</title>
++<link rel="help" href="https://drafts.csswg.org/cssom/#dom-window-getcomputedstyle">
++<link rel="help" href="https://html.spec.whatwg.org/multipage/nav-history-apis.html#windowproxy">
++<script src="/resources/testharness.js"></script>
++<script src="/resources/testharnessreport.js"></script>
++<body>
++<script>
++"use strict";
++
++function loadIframe(t, src) {
++  return new Promise((resolve, reject) => {
++    const iframe = document.createElement("iframe");
++    t.add_cleanup(() => iframe.remove());
++    iframe.onload = () => resolve(iframe);
++    iframe.onerror = reject;
++    if (src !== undefined) {
++      iframe.src = src;
++    }
++    document.body.appendChild(iframe);
++  });
++}
++
++promise_test(async (t) => {
++  const iframe1 = await loadIframe(t);
++  const iframe2 = await loadIframe(t);
++  const w1 = iframe1.contentWindow;
++  const w2 = iframe2.contentWindow;
++
++  const style = w1.getComputedStyle.call(w2, document.body);
++  assert_equals(Object.getPrototypeOf(style), w2.CSSStyleDeclaration.prototype);
++  assert_not_equals(Object.getPrototypeOf(style), w1.CSSStyleDeclaration.prototype);
++  assert_not_equals(Object.getPrototypeOf(style), window.CSSStyleDeclaration.prototype);
++}, "getComputedStyle.call creates CSSStyleDeclaration in the receiver Window's realm");
++
++promise_test(async (t) => {
++  const iframe1 = await loadIframe(t);
++  const iframe2 = await loadIframe(t);
++  const w1 = iframe1.contentWindow;
++  const w2 = iframe2.contentWindow;
++  const w2Proto = w2.CSSStyleDeclaration.prototype;
++
++  iframe2.remove();
++
++  const directStyle = w2.getComputedStyle(document.body);
++  assert_equals(Object.getPrototypeOf(directStyle), w2Proto);
++
++  const crossRealmStyle = w1.getComputedStyle.call(w2, document.body);
++  assert_equals(Object.getPrototypeOf(crossRealmStyle), w2Proto);
++  assert_not_equals(Object.getPrototypeOf(crossRealmStyle), w1.CSSStyleDeclaration.prototype);
++}, "getComputedStyle on a detached iframe Window preserves the receiver realm");
++
++promise_test(async (t) => {
++  const iframe = await loadIframe(t);
++  const w = iframe.contentWindow;
++  const oldProto = w.CSSStyleDeclaration.prototype;
++
++  const style = getComputedStyle.call(w, document.body, {
++    toString() {
++      iframe.remove();
++      return "";
++    },
++  });
++
++  assert_equals(Object.getPrototypeOf(style), oldProto);
++  assert_not_equals(Object.getPrototypeOf(style), window.CSSStyleDeclaration.prototype);
++}, "getComputedStyle preserves receiver realm when receiver iframe is detached during argument conversion");
++
++promise_test(async (t) => {
++  const openerFrame = await loadIframe(
++      t, "/common/blank.html?pipe=header(Origin-Agent-Cluster,%3F0)");
++  const popup = openerFrame.contentWindow.open("javascript:void(0)");
++  assert_not_equals(popup, null, "popup opened");
++  t.add_cleanup(() => popup.close());
++
++  const reloadDone = new Promise((resolve, reject) => {
++    openerFrame.onload = resolve;
++    openerFrame.onerror = reject;
++  });
++  openerFrame.src =
++      "/common/blank.html?reloaded&pipe=header(Origin-Agent-Cluster,%3F0)";
++  await reloadDone;
++
++  // Diverge the opener's document.domain from the popup's initial document
++  // while keeping them same-origin so navigating the popup to about:blank
++  // replaces its Window.
++  openerFrame.contentDocument.domain = openerFrame.contentDocument.domain;
++
++  const oldProto = popup.CSSStyleDeclaration.prototype;
++  const style = getComputedStyle.call(popup, document.body, {
++    toString() {
++      popup.location.href = "about:blank";
++      return "";
++    },
++  });
++
++  assert_equals(Object.getPrototypeOf(style), oldProto);
++  assert_not_equals(
++      Object.getPrototypeOf(style), window.CSSStyleDeclaration.prototype);
++}, "getComputedStyle preserves pre-navigation realm when argument conversion navigates receiver to about:blank");
++</script>
++</body>
+diff --git a/third_party/blink/web_tests/external/wpt/css/cssom/getComputedStyle-realm.html.headers b/third_party/blink/web_tests/external/wpt/css/cssom/getComputedStyle-realm.html.headers
+new file mode 100644
+index 0000000000000000000000000000000000000000..e007de4d7bfd8bd5a26b503f338e1da696ddb941
+--- /dev/null
++++ b/third_party/blink/web_tests/external/wpt/css/cssom/getComputedStyle-realm.html.headers
+@@ -0,0 +1 @@
++Origin-Agent-Cluster: ?0
+diff --git a/third_party/blink/web_tests/external/wpt/dom/observable/tentative/observable-event-target-window-realm.window.js b/third_party/blink/web_tests/external/wpt/dom/observable/tentative/observable-event-target-window-realm.window.js
+new file mode 100644
+index 0000000000000000000000000000000000000000..fb70b9b1f4f64d58daff7788090e79cc1d98f43b
+--- /dev/null
++++ b/third_party/blink/web_tests/external/wpt/dom/observable/tentative/observable-event-target-window-realm.window.js
+@@ -0,0 +1,104 @@
++'use strict';
++
++function loadIframe(t, src) {
++  return new Promise((resolve, reject) => {
++    const iframe = document.createElement('iframe');
++    t.add_cleanup(() => iframe.remove());
++    iframe.onload = () => resolve(iframe);
++    iframe.onerror = reject;
++    if (src !== undefined) {
++      iframe.src = src;
++    }
++    document.body.appendChild(iframe);
++  });
++}
++
++promise_test(async (t) => {
++  assert_implements(EventTarget.prototype.when,
++                    'EventTarget.prototype.when is supported');
++
++  const iframe1 = await loadIframe(t);
++  const iframe2 = await loadIframe(t);
++  const w1 = iframe1.contentWindow;
++  const w2 = iframe2.contentWindow;
++
++  const obs = w1.EventTarget.prototype.when.call(w2, 'click');
++  assert_equals(Object.getPrototypeOf(obs), w2.Observable.prototype);
++  assert_not_equals(Object.getPrototypeOf(obs), w1.Observable.prototype);
++  assert_not_equals(Object.getPrototypeOf(obs), window.Observable.prototype);
++}, 'EventTarget.prototype.when.call creates Observable in the receiver Window\'s realm');
++
++promise_test(async (t) => {
++  assert_implements(EventTarget.prototype.when,
++                    'EventTarget.prototype.when is supported');
++
++  const iframe1 = await loadIframe(t);
++  const iframe2 = await loadIframe(t);
++  const w1 = iframe1.contentWindow;
++  const w2 = iframe2.contentWindow;
++  const w2Proto = w2.Observable.prototype;
++
++  iframe2.remove();
++
++  const directObs = w2.when('click');
++  assert_equals(Object.getPrototypeOf(directObs), w2Proto);
++
++  const crossRealmObs = w1.EventTarget.prototype.when.call(w2, 'click');
++  assert_equals(Object.getPrototypeOf(crossRealmObs), w2Proto);
++  assert_not_equals(Object.getPrototypeOf(crossRealmObs),
++                    w1.Observable.prototype);
++}, 'EventTarget.prototype.when on a detached iframe Window preserves the receiver realm');
++
++promise_test(async (t) => {
++  assert_implements(EventTarget.prototype.when,
++                    'EventTarget.prototype.when is supported');
++
++  const iframe = await loadIframe(t);
++  const w = iframe.contentWindow;
++  const oldProto = w.Observable.prototype;
++
++  const obs = EventTarget.prototype.when.call(w, 'click', {
++    get capture() {
++      iframe.remove();
++      return true;
++    },
++  });
++
++  assert_equals(Object.getPrototypeOf(obs), oldProto);
++  assert_not_equals(Object.getPrototypeOf(obs), window.Observable.prototype);
++}, 'EventTarget.prototype.when preserves receiver realm when receiver iframe is detached in options getter');
++
++promise_test(async (t) => {
++  assert_implements(EventTarget.prototype.when,
++                    'EventTarget.prototype.when is supported');
++
++  const openerFrame = await loadIframe(
++      t, '/common/blank.html?pipe=header(Origin-Agent-Cluster,%3F0)');
++  const popup = openerFrame.contentWindow.open('javascript:void(0)');
++  assert_not_equals(popup, null, 'popup opened');
++  t.add_cleanup(() => popup.close());
++
++  const reloadDone = new Promise((resolve, reject) => {
++    openerFrame.onload = resolve;
++    openerFrame.onerror = reject;
++  });
++  openerFrame.src =
++      '/common/blank.html?reloaded&pipe=header(Origin-Agent-Cluster,%3F0)';
++  await reloadDone;
++
++  // Diverge the opener's document.domain from the popup's initial document
++  // while keeping them same-origin so navigating the popup to about:blank
++  // replaces its Window.
++  openerFrame.contentDocument.domain = openerFrame.contentDocument.domain;
++
++  const oldProto = popup.Observable.prototype;
++  const obs = EventTarget.prototype.when.call(popup, {
++    toString() {
++      popup.location.href = 'about:blank';
++      return 'click';
++    },
++  });
++
++  assert_equals(Object.getPrototypeOf(obs), oldProto);
++  assert_not_equals(Object.getPrototypeOf(obs), window.Observable.prototype);
++}, 'EventTarget.prototype.when preserves pre-navigation realm when type toString navigates receiver to about:blank');
+diff --git a/third_party/blink/web_tests/external/wpt/dom/observable/tentative/observable-event-target-window-realm.window.js.headers b/third_party/blink/web_tests/external/wpt/dom/observable/tentative/observable-event-target-window-realm.window.js.headers
+new file mode 100644
+index 0000000000000000000000000000000000000000..e007de4d7bfd8bd5a26b503f338e1da696ddb941
+--- /dev/null
++++ b/third_party/blink/web_tests/external/wpt/dom/observable/tentative/observable-event-target-window-realm.window.js.headers
+@@ -0,0 +1 @@
++Origin-Agent-Cluster: ?0

@@ -1,0 +1,149 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Anna Sato <annasato@chromium.org>
+Date: Sun, 6 Dec 2026 21:37:28 -0800
+Subject: [M156] Workers: Terminate a frozen script right away when deferring
+ shutdown
+
+Original change's description:
+> Workers: Terminate a frozen script right away when deferring shutdown
+>
+> Since https://crrev.com/c/8800633, a worker that is terminated while
+> frozen inside a V8 interrupt defers its shutdown until the interrupted
+> script finishes. A busy script usually doesn't finish on its own, so the
+> shutdown waited for the forcible termination after 2 seconds. This
+> regressed page loads that navigate away from and back to a page with
+> such a worker by 2 seconds.
+>
+> Terminate the interrupted script right away instead. It stops at the
+> first stack check after the interrupt returns, and DidProcessTask() of
+> the interrupted task then runs the deferred shutdown as before.
+>
+> Bug: 575891843
+> Change-Id: If5957d6165c2bd9395e8c3722e031d9f73a36537
+> Fixed: 592893701
+> Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8899183
+> Reviewed-by: Yoshisato Yanagisawa <yyanagisawa@chromium.org>
+> Commit-Queue: Anna Sato <annasato@chromium.org>
+> Cr-Commit-Position: refs/heads/main@{#1762709}
+
+(cherry picked from commit 9430b534c88742187a4d0be7ce48bdedc04945b5)
+
+Bug: 592896143,575891843,592893701
+Change-Id: If5957d6165c2bd9395e8c3722e031d9f73a36537
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8910543
+Reviewed-by: Yoshisato Yanagisawa <yyanagisawa@chromium.org>
+Cr-Commit-Position: refs/branch-heads/8078@{#2612}
+Cr-Branched-From: c50edc4214d81e4f944c3415d55104a49e46d214-refs/heads/main@{#1706539}
+
+diff --git a/third_party/blink/renderer/core/workers/worker_thread.cc b/third_party/blink/renderer/core/workers/worker_thread.cc
+index 67a46f8419b962fe9ad916c10dadb19f93f654b3..5215b8cbf6f98a4ef8a5493cc3f0756b33586d92 100644
+--- a/third_party/blink/renderer/core/workers/worker_thread.cc
++++ b/third_party/blink/renderer/core/workers/worker_thread.cc
+@@ -819,6 +819,10 @@ void WorkerThread::PrepareForShutdownOnWorkerThread() {
+             WorkerThreadDebugger::From(GetIsolate())) {
+       debugger->WorkerThreadDestroyed(this);
+     }
++    // Don't wait for the interrupted script to finish, which may take until
++    // the forcible termination. It stops at the first stack check after the
++    // interrupt returns.
++    GetIsolate()->TerminateExecution();
+     return;
+   }
+   {
+diff --git a/third_party/blink/renderer/core/workers/worker_thread_test.cc b/third_party/blink/renderer/core/workers/worker_thread_test.cc
+index 1ee5c239a298fe89d387973bb5119b6d7f9c74d1..5b956003f29660178350ea5cd4c70ca9ba71b658 100644
+--- a/third_party/blink/renderer/core/workers/worker_thread_test.cc
++++ b/third_party/blink/renderer/core/workers/worker_thread_test.cc
+@@ -622,14 +622,11 @@ TEST_F(WorkerThreadTest, MAYBE_TerminateFrozenScript) {
+ 
+   FreezeAndWaitForNestedLoop(false /* is_in_back_forward_cache */);
+ 
+-  // Terminate() schedules a forcible termination task.
++  // The interrupted script is terminated right away, without the forcible
++  // termination task, which doesn't run here.
+   worker_thread_->Terminate();
+-  EXPECT_TRUE(IsForcibleTerminationTaskScheduled());
+-  EXPECT_EQ(ExitCode::kNotTerminated, GetExitCode());
+-
+-  test::RunDelayedTasks(kDelay);
+   worker_thread_->WaitForShutdownForTesting();
+-  EXPECT_EQ(ExitCode::kAsyncForciblyTerminated, GetExitCode());
++  EXPECT_EQ(ExitCode::kGracefullyTerminated, GetExitCode());
+ }
+ 
+ // TODO(crbug.com/1508694): The test is flaky on Linux TSan
+@@ -758,40 +755,30 @@ TEST_F(WorkerThreadTest, MAYBE_FreezeClosingScript) {
+ 
+   FreezeAndWaitForNestedLoop(true /* is_in_back_forward_cache */);
+ 
+-  // Terminate() schedules a forcible termination task.
++  // The interrupted script is terminated right away, without the forcible
++  // termination task, which doesn't run here.
+   worker_thread_->Terminate();
+-  EXPECT_TRUE(IsForcibleTerminationTaskScheduled());
+-  EXPECT_EQ(ExitCode::kNotTerminated, GetExitCode());
+-
+-  test::RunDelayedTasks(kDelay);
+   worker_thread_->WaitForShutdownForTesting();
+-  EXPECT_EQ(ExitCode::kAsyncForciblyTerminated, GetExitCode());
++  EXPECT_EQ(ExitCode::kGracefullyTerminated, GetExitCode());
+ }
+ 
+-// After shutdown is deferred, the interrupted script may finish on its own
+-// before forcible termination. DidProcessTask() of that task must then run the
+-// deferred shutdown.
++// After shutdown is deferred, DidProcessTask() of the interrupted task must run
++// it without running microtasks first.
+ // Like the other frozen worker tests, this is disabled on Linux TSan.
+ #if BUILDFLAG(IS_LINUX) && defined(THREAD_SANITIZER)
+-#define MAYBE_TerminateFrozenScriptThatFinishes \
+-  DISABLED_TerminateFrozenScriptThatFinishes
++#define MAYBE_TerminateFrozenScriptSkipsMicrotasks \
++  DISABLED_TerminateFrozenScriptSkipsMicrotasks
+ #else
+-#define MAYBE_TerminateFrozenScriptThatFinishes \
+-  TerminateFrozenScriptThatFinishes
++#define MAYBE_TerminateFrozenScriptSkipsMicrotasks \
++  TerminateFrozenScriptSkipsMicrotasks
+ #endif
+-TEST_F(WorkerThreadTest, MAYBE_TerminateFrozenScriptThatFinishes) {
+-  constexpr base::TimeDelta kDelay = base::Milliseconds(10);
+-  SetForcibleTerminationDelay(kDelay);
+-
++TEST_F(WorkerThreadTest, MAYBE_TerminateFrozenScriptSkipsMicrotasks) {
+   {
+     testing::InSequence s;
+-    ExpectReportingCalls();
++    ExpectReportingCallsForWorkerForciblyTerminated();
+   }
+-  ON_CALL(*reporting_proxy_, WillEvaluateScriptMock()).WillByDefault([this] {
+-    InstallShouldStop();
+-  });
+-  // A microtask queued after the script finishes must not run once shutdown
+-  // has been deferred.
++  // A microtask queued after the script stops must not run once shutdown has
++  // been deferred.
+   std::atomic<bool> microtask_ran{false};
+   ON_CALL(*reporting_proxy_, DidEvaluateTopLevelScriptMock(_, _))
+       .WillByDefault([this, &microtask_ran] {
+@@ -802,19 +789,12 @@ TEST_F(WorkerThreadTest, MAYBE_TerminateFrozenScriptThatFinishes) {
+                 base::BindOnce([](std::atomic<bool>* ran) { *ran = true; },
+                                base::Unretained(&microtask_ran)));
+       });
+-  worker_thread_->StartWithSourceCode(security_origin_.get(),
+-                                      "while (!shouldStop()) {}");
++  StartWithSourceCodeNotToFinish();
+   reporting_proxy_->WaitUntilWillEvaluateScript();
+ 
+   FreezeAndWaitForNestedLoop(true /* is_in_back_forward_cache */);
+ 
+-  // Terminate() schedules a forcible termination task, but it doesn't run
+-  // until RunDelayedTasks(). Let the script finish on its own instead.
+   worker_thread_->Terminate();
+-  EXPECT_TRUE(IsForcibleTerminationTaskScheduled());
+-  EXPECT_EQ(ExitCode::kNotTerminated, GetExitCode());
+-  should_stop_ = true;
+-
+   worker_thread_->WaitForShutdownForTesting();
+   EXPECT_EQ(ExitCode::kGracefullyTerminated, GetExitCode());
+   EXPECT_FALSE(microtask_ran);

@@ -1,0 +1,77 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Colin Blundell <blundell@chromium.org>
+Date: Thu, 10 Dec 2026 23:57:16 -0800
+Subject: [M156] [Blink] Use cached_content_id_ in CN2DRP::OnFlushForImage
+
+Original change's description:
+> [Blink] Use cached_content_id_ in CN2DRP::OnFlushForImage
+>
+> CanvasNon2DResourceProvider::OnFlushForImage() calls
+> cached_snapshot_->PaintImageForCurrentFrame() to read the snapshot's
+> content ID [1]. If `texture_backing_` was cleared (e.g. via Transfer())
+> and the shared GPU context was lost, this calls
+> SharedGpuContext::ContextProviderWrapper() [2] ->
+> viz::Gpu::EstablishGpuChannelSync(), which runs queued async
+> EstablishGpuChannel() callbacks inline [3]. Those callbacks can trigger
+> Oilpan GC and run the owning WebGL context's Dispose() pre-finalizer,
+> freeing the provider and `cached_snapshot_` while
+> CreateImageFromMailboxIfNeeded() is still on the stack (UAF on `this`).
+>
+> CanvasNon2DResourceProvider already records `cached_content_id_` on the
+> sole assignment of `cached_snapshot_` in Snapshot() [4], and only resets
+> it after `cached_snapshot_.reset()` [5]. Since
+> AcceleratedStaticBitmapImage's content ID is initialized once at
+> construction and never modified [6], `cached_content_id_` always holds
+> `cached_snapshot_`'s content ID while `cached_snapshot_` is non-null.
+> Compare `cached_content_id_` directly in OnFlushForImage() instead.
+>
+> [1]
+> https://source.chromium.org/chromium/chromium/src/+/main:third_party/blink/renderer/platform/graphics/canvas_non_2d_resource_provider.cc;l=428-437;drc=eea1c689c081c51a0529745ea4b2dca0cd6b864f
+> [2]
+> https://source.chromium.org/chromium/chromium/src/+/main:third_party/blink/renderer/platform/graphics/accelerated_static_bitmap_image.cc;l=408-422;drc=eea1c689c081c51a0529745ea4b2dca0cd6b864f
+> [3]
+> https://source.chromium.org/chromium/chromium/src/+/main:services/viz/public/cpp/gpu/gpu.cc;l=401-403;drc=eea1c689c081c51a0529745ea4b2dca0cd6b864f
+> [4]
+> https://source.chromium.org/chromium/chromium/src/+/main:third_party/blink/renderer/platform/graphics/canvas_non_2d_resource_provider.cc;l=688-707;drc=eea1c689c081c51a0529745ea4b2dca0cd6b864f
+> [5]
+> https://source.chromium.org/chromium/chromium/src/+/main:third_party/blink/renderer/platform/graphics/canvas_non_2d_resource_provider.cc;l=547-552;drc=eea1c689c081c51a0529745ea4b2dca0cd6b864f
+> [6]
+> https://source.chromium.org/chromium/chromium/src/+/main:third_party/blink/renderer/platform/graphics/accelerated_static_bitmap_image.cc;l=267;drc=eea1c689c081c51a0529745ea4b2dca0cd6b864f
+>
+> Bug: 589323194
+> Change-Id: Ib40659829c3f09e5a071a6779158d7d7bcf492b5
+> Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8917148
+> Commit-Queue: Colin Blundell <blundell@chromium.org>
+> Reviewed-by: Vasiliy Telezhnikov <vasilyt@chromium.org>
+> Cr-Commit-Position: refs/heads/main@{#1765504}
+
+(cherry picked from commit 419e8c8c9460fbfd57fb83054618e92dfa8944fd)
+
+Bug: 595016820,589323194
+Change-Id: Ib40659829c3f09e5a071a6779158d7d7bcf492b5
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8942188
+Commit-Queue: Colin Blundell <blundell@chromium.org>
+Reviewed-by: Vasiliy Telezhnikov <vasilyt@chromium.org>
+Cr-Commit-Position: refs/branch-heads/8078@{#2722}
+Cr-Branched-From: c50edc4214d81e4f944c3415d55104a49e46d214-refs/heads/main@{#1706539}
+
+Electron adaptation notes (43-x-y):
+- third_party/blink/renderer/platform/graphics/canvas_non_2d_resource_provider.cc: this file does not exist on this branch; the non-2D provider has not yet been split out and lives as `CanvasNon2DResourceProviderSharedImage` inside third_party/blink/renderer/platform/graphics/canvas_resource_provider.cc. The patch-added copy of the upstream file was removed from the index and disk.
+- third_party/blink/renderer/platform/graphics/canvas_resource_provider.cc: applied the upstream one-line change by hand to CanvasNon2DResourceProviderSharedImage::OnFlushForImage(): compare `cached_content_id_ == content_id` instead of calling `cached_snapshot_->PaintImageForCurrentFrame().GetContentIdForFrame(0)`. Verified that on this branch the Non2D class has its own `cached_content_id_`, records it on the sole assignment of `cached_snapshot_` in Snapshot(), and only invalidates it after `cached_snapshot_.reset()`, so the invariant upstream relies on holds. The sibling Canvas2DResourceProviderSharedImage::OnFlushForImage() was left untouched, as upstream did not change the 2D provider.
+- third_party/blink/renderer/platform/graphics/canvas_non_2d_resource_provider_test.cc: test-only file that does not exist on this branch; dropped.
+
+diff --git a/third_party/blink/renderer/platform/graphics/canvas_resource_provider.cc b/third_party/blink/renderer/platform/graphics/canvas_resource_provider.cc
+index 6e02472e54abdcc3b9c731c09d59b375303941e6..fce8f08c3facbda972058c8309c7d3ef3cf1b2a0 100644
+--- a/third_party/blink/renderer/platform/graphics/canvas_resource_provider.cc
++++ b/third_party/blink/renderer/platform/graphics/canvas_resource_provider.cc
+@@ -1188,9 +1188,7 @@ void Canvas2DResourceProviderSharedImage::OnFlushForImage(
+ 
+ void CanvasNon2DResourceProviderSharedImage::OnFlushForImage(
+     cc::PaintImage::ContentId content_id) {
+-  if (cached_snapshot_ &&
+-      cached_snapshot_->PaintImageForCurrentFrame().GetContentIdForFrame(0) ==
+-          content_id) {
++  if (cached_snapshot_ && cached_content_id_ == content_id) {
+     // This handles the case where the cached snapshot is referenced by an
+     // ImageBitmap that is being transferred to a worker.
+     cached_snapshot_.reset();

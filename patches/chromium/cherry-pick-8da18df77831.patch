@@ -1,0 +1,75 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Philip Rogers <pdr@chromium.org>
+Date: Thu, 10 Dec 2026 12:13:16 -0800
+Subject: [M156] Retain SVGImage in SVGImage::ServiceAnimations()
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Original change's description:
+> Retain SVGImage in SVGImage::ServiceAnimations()
+>
+> This patch fixes a use-after-free in SVGImage::ServiceAnimations() by
+> holding a scoped_refptr<SVGImage>, keeping `this` (and transitively
+> `chrome_client_` and `document_host_`) alive until the method returns.
+>
+> ServiceAnimations() previously relied on Persistent<ImageObserver> to
+> keep SVGImage alive via ImageResourceContent. However, observer
+> notifications during UpdateAllLifecyclePhasesExceptPaint() can call
+> ImageResourceContent::ClearImage(), dropping the sole reference to
+> SVGImage while the observer stays alive. With
+> https://crrev.com/8c690b5c3f35b deferring shutdown out of ~SVGImage(),
+> execution then returns into ServiceAnimations() on the freed SVGImage.
+>
+> Fixed: 593151081
+> Change-Id: I2c67699712f2b4c8f36fda7d60f75f4b6e3b44e9
+> Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8906030
+> Auto-Submit: Philip Rogers <pdr@chromium.org>
+> Commit-Queue: Fredrik Söderquist <fs@opera.com>
+> Reviewed-by: Fredrik Söderquist <fs@opera.com>
+> Cr-Commit-Position: refs/heads/main@{#1764191}
+
+(cherry picked from commit b99edf468dfdfcf847e6b1c2942a064b89478e1c)
+
+Bug: 594603993,593151081
+Change-Id: I2c67699712f2b4c8f36fda7d60f75f4b6e3b44e9
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8955360
+Pure-Cherry-Pick: rubber-stamper@appspot.gserviceaccount.com <rubber-stamper@appspot.gserviceaccount.com>
+Commit-Queue: Philip Rogers <pdr@chromium.org>
+Commit-Queue: rubber-stamper@appspot.gserviceaccount.com <rubber-stamper@appspot.gserviceaccount.com>
+Reviewed-by: Philip Rogers <pdr@chromium.org>
+Auto-Submit: chrome-cherry-picker@chops-service-accounts.iam.gserviceaccount.com <chrome-cherry-picker@chops-service-accounts.iam.gserviceaccount.com>
+Cr-Commit-Position: refs/branch-heads/8078@{#2712}
+Cr-Branched-From: c50edc4214d81e4f944c3415d55104a49e46d214-refs/heads/main@{#1706539}
+
+diff --git a/third_party/blink/renderer/core/svg/graphics/svg_image.cc b/third_party/blink/renderer/core/svg/graphics/svg_image.cc
+index a384e27540735de91d81ce3cae2674da6a5f85ff..396f803fd2fc6e3a3464e0bbe96a01ce244ae2d9 100644
+--- a/third_party/blink/renderer/core/svg/graphics/svg_image.cc
++++ b/third_party/blink/renderer/core/svg/graphics/svg_image.cc
+@@ -616,6 +616,14 @@ void SVGImage::ServiceAnimations(
+   if (!GetImageObserver())
+     return;
+ 
++  // Keep `this` (and transitively `chrome_client_` and `document_host_`) alive
++  // across observer callbacks and lifecycle updates. Retaining only
++  // `ImageObserver` (`ImageResourceContent`) is not sufficient because
++  // `ImageResourceContent::ClearImage()` can drop its reference to this
++  // `SVGImage` while the observer itself remains alive.
++  scoped_refptr<SVGImage> protect_self(this);
++  Persistent<ImageObserver> protect_observer(GetImageObserver());
++
+   // If none of our observers (sic!) are visible, or for some other reason
+   // does not want us to keep running animations, stop them until further
+   // notice (next paint.)
+@@ -630,11 +638,6 @@ void SVGImage::ServiceAnimations(
+ 
+   LocalFrame* frame = GetFrame();
+ 
+-  // The calls below may trigger GCs, so set up the required persistent
+-  // reference on the ImageResourceContent which owns this SVGImage. By
+-  // transitivity, that will keep the associated SVGImageChromeClient object
+-  // alive.
+-  Persistent<ImageObserver> protect(GetImageObserver());
+   frame->GetPage()->Animator().ServiceScriptedAnimations(
+       monotonic_animation_start_time);
+ 

@@ -1,0 +1,58 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Guido Urdaneta <guidou@chromium.org>
+Date: Fri, 4 Dec 2026 06:40:38 -0800
+Subject: Avoid UAF on RenderFrameHost in GetMediaDeviceIDSalt
+
+ChromeBrowsingDataModelDelegate::BrowsingDataAccessed() can trigger
+synchronous notifications that destroy the RenderFrameHost (and
+potentially start shutting down or destroy the BrowserContext).
+Previously, ChromeContentBrowserClient::GetMediaDeviceIDSalt() accessed
+rfh->GetStorageKey() and browser_context after BrowsingDataAccessed().
+
+Copy rfh->GetStorageKey() and browser_context->UniqueId() and capture a
+WeakPtr to BrowserContext before calling BrowsingDataAccessed(), then
+check !allowed || !browser_context || browser_context->ShutdownStarted()
+before looking up MediaDeviceSaltService. Also copy
+frame_host->GetStorageKey() by value in GetMediaDeviceSaltAndOrigin() so
+the storage_key reference cannot dangle during GetMediaDeviceIDSalt().
+
+Fixed: 592700902
+Change-Id: I0cabe9bc4c089775c1ca24c116a9aa09741fe340
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8895551
+Reviewed-by: Palak Agarwal <agpalak@chromium.org>
+Commit-Queue: Guido Urdaneta <guidou@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#1762729}
+
+Electron adaptation notes (43-x-y):
+- chrome/browser/BUILD.gn: conflicting non-shipping (test/doc/build-list or chrome-browser-only) file; kept the branch version, dropping the upstream hunks for this file. The code hunks applied as upstream.
+- chrome/browser/chrome_content_browser_client.cc: conflicting non-shipping (test/doc/build-list or chrome-browser-only) file; kept the branch version, dropping the upstream hunks for this file. The code hunks applied as upstream.
+- chrome/browser/chrome_content_browser_client_unittest.cc: conflicting non-shipping (test/doc/build-list or chrome-browser-only) file; kept the branch version, dropping the upstream hunks for this file. The code hunks applied as upstream.
+
+diff --git a/content/browser/media/media_devices_util.cc b/content/browser/media/media_devices_util.cc
+index d7f506660632b923b200ac8ac032958ed978530a..185d4e67423e3430f4892eb628eccca5a6b39a61 100644
+--- a/content/browser/media/media_devices_util.cc
++++ b/content/browser/media/media_devices_util.cc
+@@ -31,6 +31,7 @@
+ #include "media/base/media_switches.h"
+ #include "media/capture/video/video_capture_device_descriptor.h"
+ #include "net/cookies/site_for_cookies.h"
++#include "third_party/blink/public/common/storage_key/storage_key.h"
+ #include "url/origin.h"
+ 
+ namespace content {
+@@ -152,9 +153,14 @@ void GetMediaDeviceSaltAndOrigin(GlobalRenderFrameHostId render_frame_host_id,
+   WebContents* web_contents = WebContents::FromRenderFrameHost(frame_host);
+   bool is_background = web_contents && web_contents->IsNeverComposited();
+   std::string frame_salt = frame_host->GetMediaDeviceIDSaltBase();
++  // Copy the storage key instead of passing `frame_host->GetStorageKey()`
++  // directly: the embedder's `GetMediaDeviceIDSalt()` may synchronously
++  // dispatch UI/observer notifications (e.g., for site data access) that
++  // destroy `frame_host`, invalidating a reference into `frame_host`.
++  blink::StorageKey storage_key = frame_host->GetStorageKey();
+ 
+   GetContentClient()->browser()->GetMediaDeviceIDSalt(
+-      frame_host, site_for_cookies, frame_host->GetStorageKey(),
++      frame_host, site_for_cookies, storage_key,
+       base::BindOnce(&GotSalt, std::move(frame_salt), std::move(origin),
+                      has_focus, is_background, std::move(source_id),
+                      std::move(callback)));

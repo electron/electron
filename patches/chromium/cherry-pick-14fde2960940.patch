@@ -1,0 +1,216 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Rune Lillesveen <futhark@chromium.org>
+Date: Mon, 14 Dec 2026 11:08:16 -0800
+Subject: [M150] Promote skipped size container to reattach layout tree
+
+Original change's description:
+> Promote skipped size container to reattach layout tree
+>
+> A size container skipped for style recalc may need to upgrade its
+> child_change_ to force re-attachment if we didn't need the re-attachment
+> at skip time, but the layout of an ancestor container would lead to an
+> interleaved style recalc which causes an ancestor of the skipped size
+> container to have its layout tree rebuilt.
+>
+> AttachLayoutTree would stop at the skipped inner container waiting for
+> its layout, but we would not resume re-attachment from the original
+> child_change_.
+>
+> Also fixes missing pseudo-element update for when MarkReattach() is
+> true.
+>
+> Bug: 591937780
+> Change-Id: Ib4dc1a9c8681991b184a852cb216759fe3ab1ed0
+> Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8888731
+> Reviewed-by: Morten Stenshorne <mstensho@chromium.org>
+> Commit-Queue: Rune Lillesveen <futhark@chromium.org>
+> Cr-Commit-Position: refs/heads/main@{#1760757}
+
+(cherry picked from commit d35727576d2f82ee8f2a22eccc0b192d256d98ca)
+
+Bug: 594975437,591937780
+Change-Id: Ib4dc1a9c8681991b184a852cb216759fe3ab1ed0
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8982916
+Commit-Queue: rubber-stamper@appspot.gserviceaccount.com <rubber-stamper@appspot.gserviceaccount.com>
+Auto-Submit: chrome-cherry-picker@chops-service-accounts.iam.gserviceaccount.com <chrome-cherry-picker@chops-service-accounts.iam.gserviceaccount.com>
+Pure-Cherry-Pick: rubber-stamper@appspot.gserviceaccount.com <rubber-stamper@appspot.gserviceaccount.com>
+Cr-Commit-Position: refs/branch-heads/7871@{#4825}
+Cr-Branched-From: f542126b8c1b3e80104b26bb05ec830bd1206f29-refs/heads/main@{#1639810}
+
+diff --git a/third_party/blink/renderer/core/css/container_query_data.h b/third_party/blink/renderer/core/css/container_query_data.h
+index d2e20046678f8454fc9f51ff216c6de13ba16c5d..7cddc1349a5de92d87439f7c6f74aab01479d7a5 100644
+--- a/third_party/blink/renderer/core/css/container_query_data.h
++++ b/third_party/blink/renderer/core/css/container_query_data.h
+@@ -34,6 +34,11 @@ class ContainerQueryData final : public GarbageCollected<ContainerQueryData>,
+     child_change_ = child_change;
+   }
+ 
++  void NotifyReattachLayoutTreeWasBlocked() {
++    CHECK(child_change_.has_value());
++    child_change_ = child_change_->ForceReattachLayoutTree();
++  }
++
+   bool SkippedStyleRecalc() const { return child_change_.has_value(); }
+ 
+   ContainerQueryEvaluator* GetContainerQueryEvaluator() const {
+diff --git a/third_party/blink/renderer/core/css/style_recalc_change.cc b/third_party/blink/renderer/core/css/style_recalc_change.cc
+index 21525f2836356009de0600cb17c8b4627f288a48..d97aa8d2576abad8c6229a8b75cb88ba0f9bcc07 100644
+--- a/third_party/blink/renderer/core/css/style_recalc_change.cc
++++ b/third_party/blink/renderer/core/css/style_recalc_change.cc
+@@ -68,7 +68,7 @@ bool StyleRecalcChange::ShouldRecalcStyleFor(const Node& node) const {
+ 
+ bool StyleRecalcChange::ShouldUpdatePseudoElement(
+     const PseudoElement& pseudo_element) const {
+-  if (UpdatePseudoElements()) {
++  if (UpdatePseudoElements() || MarkReattachLayoutTree()) {
+     return true;
+   }
+   if (pseudo_element.NeedsStyleRecalc()) {
+diff --git a/third_party/blink/renderer/core/dom/element.cc b/third_party/blink/renderer/core/dom/element.cc
+index e4c15fc85edb953309f5f760c03f5152b468ebee..a2250f2ecc92f5188cbeabf42a64babd0bb5aa0c 100644
+--- a/third_party/blink/renderer/core/dom/element.cc
++++ b/third_party/blink/renderer/core/dom/element.cc
+@@ -4691,6 +4691,35 @@ void Element::AttachLayoutTree(AttachContext& context) {
+     // NeedsReattachLayoutTree bit set.
+     DCHECK(!ChildNeedsReattachLayoutTree());
+ 
++    if (skipped_container_descendants) {
++      // If style recalc was skipped for this size container's children,
++      // we don't attach the layout tree for its descendants. Notify that a
++      // reattach was blocked so descendants are marked for re-attachment when
++      // resuming style recalc.
++      //
++      // This may e.g. occur when we have nested size containers where:
++      //
++      // 1. The style recalc did not invalidate the outer container for layout
++      //    so that the style recalc would not be skipped for its descendants.
++      // 2. The inner container was marked for layout for the same style recalc
++      //    pass, causing its descendants to be skipped, but no ancestors were
++      //    mark for layout tree re-attachment so the stored child_change_ in
++      //    ContainerQueryData would not include and kReattach when resuming.
++      // 3. An ancestor box of the outer container changed size so that when the
++      //    outer container is laid out, its associated @container queries are
++      //    affected.
++      // 4. The interleaved style recalc for the outer container marks a
++      //    descendant for re-attachment due to display change resulting from a
++      //    @container evaluation change. This descendant is an ancestor of the
++      //    inner size container.
++      // 5. AttachLayoutTree() during layout tree rebuild for the interleaved
++      //    style update stops at the skipped inner size container, which is
++      //    right here.
++      // 6. Now, since the inner size container or any of its ancestors needed a
++      //    layout tree rebuild when it was skipped, we need to adjust the
++      //    ContainerQueryData::child_change_ to force re-attachment here.
++      GetContainerQueryData()->NotifyReattachLayoutTreeWasBlocked();
++    }
+     if (skip_lock_descendants) {
+       // If an element is locked we shouldn't attach the layout tree for its
+       // descendants. We should notify that we blocked a reattach so that we
+diff --git a/third_party/blink/web_tests/external/wpt/css/css-conditional/container-queries/nested-size-container-box-tree-changes.html b/third_party/blink/web_tests/external/wpt/css/css-conditional/container-queries/nested-size-container-box-tree-changes.html
+new file mode 100644
+index 0000000000000000000000000000000000000000..e074c45ec3e6d97d72de331bb7332fe202aaa908
+--- /dev/null
++++ b/third_party/blink/web_tests/external/wpt/css/css-conditional/container-queries/nested-size-container-box-tree-changes.html
+@@ -0,0 +1,102 @@
++<!doctype html>
++<title>CSS Container Queries Test: Nested size containers box tree changes</title>
++<link rel="help" href="https://drafts.csswg.org/css-conditional-5/#size-container">
++<script src="/resources/testharness.js"></script>
++<script src="/resources/testharnessreport.js"></script>
++<script src="support/cq-testcommon.js"></script>
++<style>
++  .cb {
++    position: relative;
++    width: 200px;
++    height: 20px;
++  }
++  .cq {
++    container-type: inline-size;
++  }
++  .abs {
++    position: absolute;
++    width: 60px;
++  }
++  .blue {
++    color: blue;
++  }
++  .inner-cq {
++    container-type: inline-size;
++    width: 30px;
++  }
++  .inline {
++    display: inline;
++  }
++  .cqw {
++    width: 10cqw;
++  }
++  .with-before::before {
++    content: "hi";
++    display: block;
++    height: 25px;
++  }
++  @container (width < 150px) {
++    .turn-red { color: red; }
++    .turn-flow-root { display: flow-root; }
++  }
++</style>
++
++<div id="t1" class="cb">
++  <div class="cq">
++    <div class="cq turn-red">
++      <div class="turn-flow-root">
++        <div class="cq">
++          <div class="cq abs">
++            <div class="blue">
++              <div id="inner1" class="inner-cq">
++                <div id="target1" class="inline"></div>
++              </div>
++            </div>
++          </div>
++        </div>
++      </div>
++    </div>
++  </div>
++</div>
++
++<div id="t2" class="cb">
++  <div class="cq">
++    <div class="cqw"></div>
++    <div class="cq">
++      <div class="turn-flow-root">
++        <div class="cq">
++          <div id="before" class="cq abs with-before">
++            <div class="blue">
++              <div id="inner2" class="inner-cq">
++                <div id="target2" class="inline"></div>
++              </div>
++            </div>
++          </div>
++        </div>
++      </div>
++    </div>
++  </div>
++</div>
++
++<script>
++  setup(() => assert_implements_size_container_queries());
++
++  test(() => {
++    document.body.offsetTop;
++    target1.style.color = 'green';
++    inner1.style.width = '9px';
++    t1.style.width = '100px';
++    assert_equals(inner1.offsetWidth, 9);
++    assert_equals(getComputedStyle(target1).color, 'rgb(0, 128, 0)');
++  }, 'Nested size containers box tree changes');
++
++  test(() => {
++    assert_equals(before.offsetHeight, 25);
++    target2.style.color = 'green';
++    inner2.style.width = '9px';
++    t2.style.width = '100px';
++    assert_equals(before.offsetHeight, 25);
++    assert_equals(inner2.offsetWidth, 9);
++    assert_equals(getComputedStyle(target2).color, 'rgb(0, 128, 0)');
++  }, 'Nested size containers box tree changes with ::before');
++</script>

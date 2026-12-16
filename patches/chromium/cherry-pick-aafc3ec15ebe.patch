@@ -1,0 +1,67 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Bryan Oltman <bryanoltman@google.com>
+Date: Fri, 4 Dec 2026 10:56:29 -0800
+Subject: [M156] [macOS] Scope `allow file-issue-extension` GPU sandbox
+ permission
+
+Original change's description:
+> [macOS] Scope `allow file-issue-extension` GPU sandbox permission
+>
+> Restrict the com.apple.app-sandbox.read file-issue-extension rule in the
+> GPU seatbelt profile to require 1) macOS 14 and 2) an executable path
+> under /Volumes/, rather than allowing it unconditionally.
+>
+> This permission was originally added to address an issue observed on
+> macOS 14 bots (which run under /Volumes/Work/). Metal stopped issuing
+> this extension in macOS 15.
+>
+> Cq-Include-Trybots: luci.chromium.try:mac13-arm64-rel,mac14-arm64-rel,mac15-arm64-rel,mac14-tests,mac13-tests,mac15-x64-rel-tests;luci.chrome.try:mac-rel-ready
+> Change-Id: I75bd27e70107b828f5e386a333848a46fa3cedb9
+> Bug: 41485470
+> Fixed: 562398047,353750118
+> Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8896283
+> Reviewed-by: Avi Drissman <avi@chromium.org>
+> Commit-Queue: Bryan Oltman <bryanoltman@google.com>
+> Cr-Commit-Position: refs/heads/main@{#1761597}
+
+(cherry picked from commit 5be6f5e84cb9f0eafc9dc750b03b725de4cd52ae)
+
+Bug: 593322625,41485470,562398047,353750118
+Change-Id: I75bd27e70107b828f5e386a333848a46fa3cedb9
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8892635
+Pure-Cherry-Pick: rubber-stamper@appspot.gserviceaccount.com <rubber-stamper@appspot.gserviceaccount.com>
+Commit-Queue: rubber-stamper@appspot.gserviceaccount.com <rubber-stamper@appspot.gserviceaccount.com>
+Auto-Submit: chrome-cherry-picker@chops-service-accounts.iam.gserviceaccount.com <chrome-cherry-picker@chops-service-accounts.iam.gserviceaccount.com>
+Cr-Commit-Position: refs/branch-heads/8078@{#2587}
+Cr-Branched-From: c50edc4214d81e4f944c3415d55104a49e46d214-refs/heads/main@{#1706539}
+
+Electron adaptation notes (43-x-y):
+- sandbox/policy/mac/gpu.sb: the only conflict was context drift in the comment above the `allow file-issue-extension` rule (this branch has a one-line comment); the rule was replaced by the upstream os-version/executable-path guarded form verbatim. `os-version`, `executable-path` and `string-prefix?` are all defined in common.sb on this branch.
+
+diff --git a/sandbox/policy/mac/gpu.sb b/sandbox/policy/mac/gpu.sb
+index 9269f4f2cf06606d4e20b5f1ec80eb669ebf330e..e8e2fed338a69d13dd83ea4ae0b88dcd62ff5050 100644
+--- a/sandbox/policy/mac/gpu.sb
++++ b/sandbox/policy/mac/gpu.sb
+@@ -128,11 +128,17 @@
+ )
+ 
+ ; Metal issues a sandbox extension to permit MTLCompilerService to read source
+-; files from disk. It's much broader than we'd like (https://crbug.com/41485470).
+-(allow file-issue-extension
+-  (require-all
+-    (extension-class "com.apple.app-sandbox.read")
+-    (subpath "/")))
++; files from disk. It's much broader than we'd like, but is only known to be
++; needed on macOS 14 when running under `/Volumes/` (see
++; https://crbug.com/41485470 and https://crbug.com/353750118). Remove this
++; entirely when support for macOS 14 is dropped.
++(if (and (>= os-version 1400)
++         (< os-version 1500)
++         (string-prefix? (param executable-path) "/Volumes/"))
++  (allow file-issue-extension
++    (require-all
++      (extension-class "com.apple.app-sandbox.read")
++      (subpath "/"))))
+ 
+ (if (not (maybe-disable-metal-shader-cache))
+   (maybe-allow-metal-shader-cache-access))

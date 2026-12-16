@@ -1,0 +1,241 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Matt Menke <mmenke@chromium.org>
+Date: Tue, 8 Dec 2026 18:37:36 -0800
+Subject: Cherry pick "Fix NetworkContext HttpAuthPreferences destruction
+ order"
+
+Original change's description:
+> Fix NetworkContext HttpAuthPreferences destruction order
+>
+> The URLRequestContext's HttpAuthHandlerFactory has a raw pointer to the
+> NetworkContext's HttpAuthPreferences, whose scheme filter callback uses
+> the NetworkContext's URLMatchers. All of those were declared after
+> `url_request_context_owner_`, so they were destroyed before the
+> URLRequestContext. But ~URLRequestContext() cancels pending requests,
+> which can synchronously start new proxy tunnels that create auth
+> handlers, which then use the destroyed preferences.
+>
+> Fix this by declaring the preferences and matchers before
+> `url_request_context_owner_`, so they outlive the URLRequestContext.
+>
+> Bug: 589865717
+> Change-Id: I0234f1a51c2da00814842f770dca3044a22e6bb2
+> Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8857302
+> Reviewed-by: Kenichi Ishibashi <bashi@chromium.org>
+> Commit-Queue: mmenke <mmenke@chromium.org>
+> Auto-Submit: mmenke <mmenke@chromium.org>
+> Cr-Commit-Position: refs/heads/main@{#1757713}
+
+Bug: 592050030
+Change-Id: I0234f1a51c2da00814842f770dca3044a22e6bb2
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8894928
+Reviewed-by: Kenichi Ishibashi <bashi@chromium.org>
+Commit-Queue: Kenichi Ishibashi <bashi@chromium.org>
+Reviewed-by: mmenke <mmenke@chromium.org>
+Cr-Commit-Position: refs/branch-heads/8078@{#2666}
+Cr-Branched-From: c50edc4214d81e4f944c3415d55104a49e46d214-refs/heads/main@{#1706539}
+
+Electron adaptation notes (43-x-y):
+- services/network/network_context.cc: in the URLRequestContext-taking constructor, upstream's hunk also reformatted the cookie_manager_ initializer, but this branch's CookieManager constructor takes an extra first_party_sets_access_delegate argument (and the branch initializes first_party_sets_access_delegate_ there); kept the branch's initializer text and applied only the http_auth_merged_preferences_ move (now initialized right after network_service_ in both constructors, matching the new declaration order).
+- services/network/network_context.h: the upstream hunk's context includes the ENABLE_DEVICE_BOUND_SESSIONS device_bound_session_service_delegate_ block, which does not exist on this branch; inserted only the url_matcher_ and http_auth_merged_preferences_ declarations (with upstream's comments) immediately before url_request_context_owner_; the removals of the old declarations applied cleanly. Verified the initializer-list order matches the new declaration order.
+
+diff --git a/services/network/network_context.cc b/services/network/network_context.cc
+index 8f0c021489c93e0bcff204338471242e4eba75a7..24769e6f1761a6d9264e51b0750ea8ea2e32f9c9 100644
+--- a/services/network/network_context.cc
++++ b/services/network/network_context.cc
+@@ -825,6 +825,7 @@ NetworkContext::NetworkContext(
+     OnURLRequestContextBuilderConfiguredCallback
+         on_url_request_context_builder_configured)
+     : network_service_(network_service),
++      http_auth_merged_preferences_(network_service),
+       url_request_context_(nullptr),
+ #if BUILDFLAG(ENABLE_REPORTING)
+       is_observing_reporting_service_(false),
+@@ -837,7 +838,6 @@ NetworkContext::NetworkContext(
+           std::move(params_->first_party_sets_access_delegate_params),
+           network_service_->first_party_sets_manager()),
+       cors_preflight_controller_(network_service),
+-      http_auth_merged_preferences_(network_service),
+       ohttp_handler_(this),
+       prefetch_enabled_(
+           base::FeatureList::IsEnabled(features::kNetworkContextPrefetch) &&
+@@ -1014,6 +1014,7 @@ NetworkContext::NetworkContext(
+     net::URLRequestContext* url_request_context,
+     const std::vector<std::string>& cors_exempt_header_list)
+     : network_service_(network_service),
++      http_auth_merged_preferences_(network_service),
+       url_request_context_(url_request_context),
+ #if BUILDFLAG(ENABLE_REPORTING)
+       is_observing_reporting_service_(false),
+@@ -1032,7 +1033,6 @@ NetworkContext::NetworkContext(
+           std::make_unique<SocketFactory>(url_request_context_->net_log(),
+                                           url_request_context)),
+       cors_preflight_controller_(network_service),
+-      http_auth_merged_preferences_(network_service),
+       ohttp_handler_(this),
+       prefetch_enabled_(
+           base::FeatureList::IsEnabled(features::kNetworkContextPrefetch) &&
+diff --git a/services/network/network_context.h b/services/network/network_context.h
+index 89800f5590d6422fea58f252b6af3d675b731111..a760a3cfc88d1c2e3396db2dd55ae2956c6a91bd 100644
+--- a/services/network/network_context.h
++++ b/services/network/network_context.h
+@@ -899,6 +899,21 @@ class COMPONENT_EXPORT(NETWORK_SERVICE) NetworkContext
+   std::unique_ptr<domain_reliability::DomainReliabilityMonitor>
+       domain_reliability_monitor_;
+ 
++  // Used by `http_auth_merged_preferences_`'s scheme filter, via
++  // IsAllowedToUseAllHttpAuthSchemes(), so these must outlive the
++  // URLRequestContext, and be declared before it.
++  std::unique_ptr<url_matcher::URLMatcher> url_matcher_;
++
++  // Each network context holds its own HttpAuthPreferences.
++  // The dynamic preferences of `NetworkService` and the static
++  // preferences from `NetworkContext` are merged into
++  // `http_auth_merged_preferences_` which is then used to create
++  // HttpAuthHandlers via `NetworkContext::CreateHttpAuthHandlerFactory`.
++  //
++  // The URLRequestContext's HttpAuthHandlerFactory holds a raw pointer to this,
++  // so it must outlive the URLRequestContext, and be declared before it.
++  NetworkContextHttpAuthPreferences http_auth_merged_preferences_;
++
+   // Holds owning pointer to |url_request_context_|. Will contain a nullptr for
+   // |url_request_context| when the NetworkContextImpl doesn't own its own
+   // URLRequestContext.
+@@ -1044,13 +1059,6 @@ class COMPONENT_EXPORT(NETWORK_SERVICE) NetworkContext
+   std::unique_ptr<NetworkQualitiesPrefDelegate>
+       network_qualities_pref_delegate_;
+ 
+-  // Each network context holds its own HttpAuthPreferences.
+-  // The dynamic preferences of |NetworkService| and the static
+-  // preferences from |NetworkContext| would be merged to
+-  // `http_auth_merged_preferences_` which would then be used to create
+-  // HttpAuthHandle via |NetworkContext::CreateHttpAuthHandlerFactory|.
+-  NetworkContextHttpAuthPreferences http_auth_merged_preferences_;
+-
+   // Each network context holds its own WebBundleManager, which
+   // manages the lifetiem of a WebBundleURLLoaderFactory object.
+   WebBundleManager web_bundle_manager_;
+@@ -1097,8 +1105,6 @@ class COMPONENT_EXPORT(NETWORK_SERVICE) NetworkContext
+            base::UniquePtrComparator>
+       connection_change_observers_;
+ 
+-  std::unique_ptr<url_matcher::URLMatcher> url_matcher_;
+-
+   scoped_refptr<MojoBackendFileOperationsFactory>
+       http_cache_file_operations_factory_;
+ 
+diff --git a/services/network/network_context_unittest.cc b/services/network/network_context_unittest.cc
+index f7ee25b2283c44af643b443130f82ded2c8dbdaa..7f94d541f8e71e402ec240727a65ca38d6a41513 100644
+--- a/services/network/network_context_unittest.cc
++++ b/services/network/network_context_unittest.cc
+@@ -125,6 +125,8 @@
+ #include "net/dns/public/secure_dns_policy.h"
+ #include "net/dns/resolve_context.h"
+ #include "net/http/http_auth.h"
++#include "net/http/http_auth_handler.h"
++#include "net/http/http_auth_handler_factory.h"
+ #include "net/http/http_cache.h"
+ #include "net/http/http_network_session.h"
+ #include "net/http/http_request_headers.h"
+@@ -140,6 +142,7 @@
+ #include "net/http/transport_security_state.h"
+ #include "net/http/transport_security_state_test_util.h"
+ #include "net/log/net_log_source_type.h"
++#include "net/log/net_log_with_source.h"
+ #include "net/log/test_net_log.h"
+ #include "net/nqe/network_quality_estimator_test_util.h"
+ #include "net/proxy_resolution/configured_proxy_resolution_service.h"
+@@ -149,6 +152,7 @@
+ #include "net/reporting/reporting_target_type.h"
+ #include "net/socket/client_socket_pool.h"
+ #include "net/socket/transport_client_socket_pool.h"
++#include "net/ssl/ssl_info.h"
+ #include "net/storage_access_api/status.h"
+ #include "net/test/cert_test_util.h"
+ #include "net/test/embedded_test_server/controllable_http_response.h"
+@@ -1135,6 +1139,85 @@ TEST_F(NetworkContextTest, QueueEnterpriseReport) {
+   EXPECT_EQ(net::ReportingTargetType::kEnterprise, reports[0]->target_type);
+ }
+ 
++// ReportingService that runs a callback on shutdown.
++class ReportingServiceWithShutdownCallback : public net::TestReportingService {
++ public:
++  explicit ReportingServiceWithShutdownCallback(
++      base::OnceClosure on_shutdown_callback)
++      : on_shutdown_callback_(std::move(on_shutdown_callback)) {}
++
++  // net::ReportingService implementation:
++  void OnShutdown() override { std::move(on_shutdown_callback_).Run(); }
++
++ private:
++  base::OnceClosure on_shutdown_callback_;
++};
++
++// ~URLRequestContext() shuts down the ReportingService, which cancels its
++// uploads. Cancelling an upload can free up a socket slot, which can
++// synchronously start a connect job for another upload. If that connect job
++// tunnels through an existing HTTP/2 proxy session, it can synchronously create
++// a proxy auth handler. So the HttpAuthPreferences used by the
++// URLRequestContext's HttpAuthHandlerFactory, and everything they reference,
++// must still be alive when the ReportingService is shut down. Rather than
++// setting up that whole scenario, this test creates auth handlers directly when
++// the ReportingService is shut down.
++TEST_F(NetworkContextTest, CreateAuthHandlerOnReportingServiceShutdown) {
++  const url::SchemeHostPort kAllowedServer(GURL("https://server.test"));
++  const url::SchemeHostPort kOtherServer(GURL("https://other-server.test"));
++  // Digest is only allowed for servers and proxies that the policy allows to
++  // use all schemes.
++  constexpr char kDigestChallenge[] = "Digest realm=\"realm\", nonce=\"nonce\"";
++
++  net::URLRequestContext* url_request_context = nullptr;
++  bool on_shutdown_called = false;
++  auto reporting_service =
++      std::make_unique<ReportingServiceWithShutdownCallback>(
++          base::BindLambdaForTesting([&]() {
++            on_shutdown_called = true;
++            ASSERT_TRUE(url_request_context);
++
++            // Tries to create a Digest HttpAuthHandler, and returns the
++            // result. Uses both the HttpAuthPreferences and the URLMatcher
++            // for `target`, so crashes if either has been destroyed.
++            auto create_digest_handler =
++                [&](net::HttpAuth::Target target,
++                    const url::SchemeHostPort& scheme_host_port) {
++                  std::unique_ptr<net::HttpAuthHandler> handler;
++                  int rv =
++                      url_request_context->http_auth_handler_factory()
++                          ->CreateAuthHandlerFromString(
++                              kDigestChallenge, target, net::SSLInfo(),
++                              net::NetworkAnonymizationKey(), scheme_host_port,
++                              net::NetLogWithSource(),
++                              url_request_context->host_resolver(), &handler);
++                  EXPECT_EQ(rv == net::OK, !!handler);
++                  return rv;
++                };
++
++            EXPECT_THAT(create_digest_handler(net::HttpAuth::AUTH_SERVER,
++                                              kAllowedServer),
++                        net::test::IsOk());
++            EXPECT_THAT(
++                create_digest_handler(net::HttpAuth::AUTH_SERVER, kOtherServer),
++                net::test::IsError(net::ERR_UNSUPPORTED_AUTH_SCHEME));
++          }));
++
++  std::unique_ptr<NetworkContext> network_context = CreateContextWithParams(
++      CreateNetworkContextParamsForTesting(), std::move(reporting_service));
++  url_request_context = network_context->url_request_context();
++
++  mojom::HttpAuthDynamicParamsPtr auth_dynamic_params =
++      mojom::HttpAuthDynamicParams::New();
++  auth_dynamic_params->allowed_schemes = std::vector<std::string>{"basic"};
++  auth_dynamic_params->patterns_allowed_to_use_all_schemes =
++      std::vector<std::string>{"server.test"};
++  network_context->OnHttpAuthDynamicParamsChanged(auth_dynamic_params.get());
++
++  network_context.reset();
++  EXPECT_TRUE(on_shutdown_called);
++}
++
+ #if BUILDFLAG(ENABLE_REPORTING)
+ TEST_F(NetworkContextTest, AddVariationsHeadersToReportingRequest) {
+   base::test::ScopedFeatureList scoped_feature_list;

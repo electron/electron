@@ -1,0 +1,289 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Clemens Backes <clemensb@chromium.org>
+Date: Mon, 30 Nov 2026 12:09:44 +0000
+Subject: [wasm] Fix 32-bit stack check address wraparound
+
+Secondary Wasm and worker stacks on 32-bit targets can be mapped near
+either end of the 4 GiB address space. Computing sp - frame_size without
+checking for borrow underflows when sp < frame_size, and computing
+stack_limit + frame_size on ARM wraps modulo 2^32 near the top of the
+address space, letting large Wasm frames skip the lower guard page.
+
+Add MacroAssembler::CompareRealStackLimit on ARM (predicated subs/subscs
+chunks) and IA32 (borrow check before comparing with real_jslimit, using
+lea for < 4 KiB frames) for Liftoff and Turboshaft Wasm prologues, and
+guard C++ StackLimitCheck gap subtractions against unsigned underflow.
+
+TAG=agy
+CONV=6c8d89cb-7204-477a-8203-147e4c887deb
+
+Fixed: 587037183
+Change-Id: I5d6d4da34b59289cff8a7e464fb8388b3a7bbdfa
+Reviewed-on: https://chromium-review.googlesource.com/c/v8/v8/+/8833709
+Reviewed-by: Jakob Kummerow <jkummerow@chromium.org>
+Commit-Queue: Clemens Backes <clemensb@chromium.org>
+Reviewed-by: Thibaud Michaud <thibaudm@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#112904}
+
+Electron adaptation notes (43-x-y):
+- src/compiler/backend/arm/code-generator-arm.cc: AssembleConstructFrame on this branch has no stack_space/GetStackCheckOffset()/is_js_to_wasm (the frame size is required_slots * kSystemPointerSize and the check is nested inside `if (required_slots > 0)`); replaced the LoadStackLimit/add/cmp sequence by hand with `__ CompareRealStackLimit(static_cast<uint32_t>(required_slots * kSystemPointerSize))` under the branch's existing size condition.
+- src/compiler/backend/ia32/code-generator-ia32.cc: same as ARM; replaced the push/mov/sub/CompareStackLimit/pop sequence by hand with CompareRealStackLimit(required_slots * kSystemPointerSize) under the branch's existing condition.
+- src/execution/isolate.cc: StackLimitCheck::WasmGrowableStackHasOverflowed does not exist on this branch (no growable-stack initial check, and WasmHasOverflowed is not wrapped in V8_ENABLE_WEBASSEMBLY here), so that hunk was dropped; the StackBelowLimitWithGap helper and its use in JsHasOverflowed/WasmHasOverflowed applied as upstream.
+- src/wasm/baseline/arm/liftoff-assembler-arm-inl.h: PatchPrepareStackFrame on this branch uses `frame_size` instead of `max_stack_space`; replaced the LoadStackLimit/add/cmp sequence with CompareRealStackLimit(frame_size) and adjusted the comment's variable name.
+- src/wasm/baseline/ia32/liftoff-assembler-ia32-inl.h: same; replaced the push/mov/sub/CompareStackLimit/pop sequence with CompareRealStackLimit(frame_size) and adjusted the comment's variable name.
+- test/unittests/wasm/stacks-unittest.cc: does not exist on this branch; dropped the new WasmStackCheckWraparoundTest.
+- test/unittests/unittests.status: kept the branch version (the skip list for the dropped test does not apply here).
+
+diff --git a/src/codegen/arm/macro-assembler-arm.cc b/src/codegen/arm/macro-assembler-arm.cc
+index a753eb6f5ee18144fc65ab419ad0ad4d567b0f61..511e2a0678e9844b9627e6124d58b059cb458221 100644
+--- a/src/codegen/arm/macro-assembler-arm.cc
++++ b/src/codegen/arm/macro-assembler-arm.cc
+@@ -1664,6 +1664,28 @@ void MacroAssembler::LoadStackLimit(Register destination, StackLimitKind kind) {
+   ldr(destination, MemOperand(kRootRegister, offset));
+ }
+ 
++void MacroAssembler::CompareRealStackLimit(uint32_t stack_space) {
++  ASM_CODE_COMMENT(this);
++  UseScratchRegisterScope temps(this);
++  Register remaining = temps.Acquire();
++  LoadStackLimit(remaining, StackLimitKind::kRealStackLimit);
++  // Compute {sp - real_jslimit}; sets C iff {sp >= real_jslimit}.
++  sub(remaining, sp, remaining, SetCC);
++  // ARM32 immediates only encode an even-shifted 8-bit window and {ip} is our
++  // only scratch register. {Assembler::AddrMode1} splits multi-chunk immediates
++  // only when {!set_flags} (since unconditional {subs} chunks would lose
++  // earlier borrows), so emit the 0..4 chunks (0..3 for < 1 MiB frames)
++  // explicitly as predicated {subscs} instructions: any borrow clears C and
++  // skips the remaining chunks, leaving C set iff {sp >= real_jslimit} and
++  // {sp - real_jslimit >= stack_space}.
++  while (stack_space != 0) {
++    int shift = base::bits::CountTrailingZeros(stack_space) & ~1;
++    uint32_t chunk = stack_space & (0xFFu << shift);
++    sub(remaining, remaining, Operand(chunk), SetCC, cs);
++    stack_space &= ~chunk;
++  }
++}
++
+ void MacroAssembler::StackOverflowCheck(Register num_args, Register scratch,
+                                         Label* stack_overflow) {
+   ASM_CODE_COMMENT(this);
+diff --git a/src/codegen/arm/macro-assembler-arm.h b/src/codegen/arm/macro-assembler-arm.h
+index 45e46f917eed158ea53b675d7fc171830505e196..fff181cfe283b4493893fbb3db9cdb72b796e10d 100644
+--- a/src/codegen/arm/macro-assembler-arm.h
++++ b/src/codegen/arm/macro-assembler-arm.h
+@@ -963,6 +963,11 @@ class V8_EXPORT_PRIVATE MacroAssembler : public MacroAssemblerBase {
+   // ---------------------------------------------------------------------------
+   // Stack limit utilities
+   void LoadStackLimit(Register destination, StackLimitKind kind);
++  // Checks whether at least {stack_space} bytes are available between {sp} and
++  // the real stack limit without 32-bit wraparound at either end of the address
++  // space. Leaves the carry flag set ({cs}) iff enough stack space is
++  // available.
++  void CompareRealStackLimit(uint32_t stack_space);
+   void StackOverflowCheck(Register num_args, Register scratch,
+                           Label* stack_overflow);
+ 
+diff --git a/src/codegen/ia32/macro-assembler-ia32.cc b/src/codegen/ia32/macro-assembler-ia32.cc
+index d6afbfb8bcea85a50f05ce0c22ee283dfb367343..3be99e710d2ec6090a6f9f29bfaada41df9cb4b5 100644
+--- a/src/codegen/ia32/macro-assembler-ia32.cc
++++ b/src/codegen/ia32/macro-assembler-ia32.cc
+@@ -1262,6 +1262,31 @@ void MacroAssembler::CompareStackLimit(Register with, StackLimitKind kind) {
+   cmp(with, StackLimitAsOperand(kind));
+ }
+ 
++void MacroAssembler::CompareRealStackLimit(uint32_t stack_space) {
++  ASM_CODE_COMMENT(this);
++  if (stack_space == 0) {
++    CompareStackLimit(esp, StackLimitKind::kRealStackLimit);
++    return;
++  }
++  push(eax);
++  if (stack_space < 4 * KB) {
++    // Page 0 is never mapped, so {esp >= 4 * KB} and {esp - stack_space}
++    // cannot underflow (e.g. compiled JS-to-Wasm wrappers).
++    lea(eax, Operand(esp, -static_cast<int32_t>(stack_space)));
++    CompareStackLimit(eax, StackLimitKind::kRealStackLimit);
++  } else {
++    Label underflow;
++    mov(eax, esp);
++    sub(eax, Immediate(static_cast<int32_t>(stack_space)));
++    // On underflow ({esp < stack_space}), {sub} leaves CF = 1; skip the
++    // compare so {pop} preserves CF = 1 ({below}).
++    j(below, &underflow, Label::kNear);
++    CompareStackLimit(eax, StackLimitKind::kRealStackLimit);
++    bind(&underflow);
++  }
++  pop(eax);
++}
++
+ void MacroAssembler::StackOverflowCheck(Register num_args, Register scratch,
+                                         Label* stack_overflow,
+                                         bool include_receiver) {
+diff --git a/src/codegen/ia32/macro-assembler-ia32.h b/src/codegen/ia32/macro-assembler-ia32.h
+index cd2c42e15724b6a047ca89e6a7590c8e5ae1441e..5c02544191b310999a05444b37b42fdb329de1b0 100644
+--- a/src/codegen/ia32/macro-assembler-ia32.h
++++ b/src/codegen/ia32/macro-assembler-ia32.h
+@@ -696,6 +696,10 @@ class V8_EXPORT_PRIVATE MacroAssembler
+   // ---------------------------------------------------------------------------
+   // Stack limit utilities
+   void CompareStackLimit(Register with, StackLimitKind kind);
++  // Checks whether at least {stack_space} bytes are available between {esp}
++  // and the real stack limit without 32-bit unsigned underflow. Leaves CF = 0
++  // ({above_equal}) iff enough stack space is available.
++  void CompareRealStackLimit(uint32_t stack_space);
+   Operand StackLimitAsOperand(StackLimitKind kind);
+ 
+   void StackOverflowCheck(Register num_args, Register scratch,
+diff --git a/src/compiler/backend/arm/code-generator-arm.cc b/src/compiler/backend/arm/code-generator-arm.cc
+index aa2832641382bd9dc1bda6dbb38f418347b04f29..282c91db085835b0c85e7011937f72d18b17d56e 100644
+--- a/src/compiler/backend/arm/code-generator-arm.cc
++++ b/src/compiler/backend/arm/code-generator-arm.cc
+@@ -4003,15 +4003,13 @@ void CodeGenerator::AssembleConstructFrame() {
+       Label done;
+ 
+       // If the frame is bigger than the stack, we throw the stack overflow
+-      // exception unconditionally. Thereby we can avoid the integer overflow
+-      // check in the condition code.
++      // exception unconditionally. Otherwise check that at least
++      // {required_slots * kSystemPointerSize} bytes remain between {sp} and
++      // the real stack limit without 32-bit wraparound at either end of the
++      // address space.
+       if (required_slots * kSystemPointerSize < v8_flags.stack_size * KB) {
+-        UseScratchRegisterScope temps(masm());
+-        Register stack_limit = temps.Acquire();
+-        __ LoadStackLimit(stack_limit, StackLimitKind::kRealStackLimit);
+-        __ add(stack_limit, stack_limit,
+-               Operand(required_slots * kSystemPointerSize));
+-        __ cmp(sp, stack_limit);
++        __ CompareRealStackLimit(
++            static_cast<uint32_t>(required_slots * kSystemPointerSize));
+         __ b(cs, &done);
+       }
+ 
+diff --git a/src/compiler/backend/ia32/code-generator-ia32.cc b/src/compiler/backend/ia32/code-generator-ia32.cc
+index 80d58151ec324b7644a2b43901db809c6c6f1456..06ee0e9127c39f1892bbe6bdea76470ce01a7dff 100644
+--- a/src/compiler/backend/ia32/code-generator-ia32.cc
++++ b/src/compiler/backend/ia32/code-generator-ia32.cc
+@@ -4212,15 +4212,12 @@ void CodeGenerator::AssembleConstructFrame() {
+       Label done;
+ 
+       // If the frame is bigger than the stack, we throw the stack overflow
+-      // exception unconditionally. Thereby we can avoid the integer overflow
+-      // check in the condition code.
++      // exception unconditionally. Otherwise check that at least
++      // {required_slots * kSystemPointerSize} bytes remain between {esp} and
++      // the real stack limit without 32-bit underflow.
+       if (required_slots * kSystemPointerSize < v8_flags.stack_size * KB) {
+-        Register scratch = esi;
+-        __ push(scratch);
+-        __ mov(scratch, esp);
+-        __ sub(scratch, Immediate(required_slots * kSystemPointerSize));
+-        __ CompareStackLimit(scratch, StackLimitKind::kRealStackLimit);
+-        __ pop(scratch);
++        __ CompareRealStackLimit(
++            static_cast<uint32_t>(required_slots * kSystemPointerSize));
+         __ j(above_equal, &done, Label::kNear);
+       }
+ 
+diff --git a/src/execution/isolate.cc b/src/execution/isolate.cc
+index d1e67c5a6d33850d8e605e8f15f3a84801b5e848..e2653f1e99f5deae293cb4669169a6a27bf8aecd 100644
+--- a/src/execution/isolate.cc
++++ b/src/execution/isolate.cc
+@@ -8121,15 +8121,26 @@ bool StackLimitCheck::HandleStackOverflowAndTerminationRequest() {
+   return false;
+ }
+ 
++namespace {
++// Guard {sp - gap} against unsigned underflow when a 32-bit stack sits below
++// {gap} (e.g. a low-placed secondary Wasm stack).
++bool StackBelowLimitWithGap(uintptr_t sp, uintptr_t gap, uintptr_t limit) {
++  return sp < gap || sp - gap < limit;
++}
++}  // namespace
++
+ bool StackLimitCheck::JsHasOverflowed(uintptr_t gap) const {
+   StackGuard* stack_guard = isolate_->stack_guard();
+ #ifdef USE_SIMULATOR
+   // The simulator uses a separate JS stack.
+   Address jssp_address = Simulator::current(isolate_)->get_sp();
+   uintptr_t jssp = static_cast<uintptr_t>(jssp_address);
+-  if (jssp - gap < stack_guard->real_jslimit()) return true;
++  if (StackBelowLimitWithGap(jssp, gap, stack_guard->real_jslimit())) {
++    return true;
++  }
+ #endif  // USE_SIMULATOR
+-  return GetCurrentStackPosition() - gap < stack_guard->real_climit();
++  return StackBelowLimitWithGap(GetCurrentStackPosition(), gap,
++                                stack_guard->real_climit());
+ }
+ 
+ bool StackLimitCheck::WasmHasOverflowed(uintptr_t gap) const {
+@@ -8142,12 +8153,14 @@ bool StackLimitCheck::WasmHasOverflowed(uintptr_t gap) const {
+     // Use it if code is executed on the central stack.
+     Address jssp_address = Simulator::current(isolate_)->get_sp();
+     uintptr_t jssp = static_cast<uintptr_t>(jssp_address);
+-    if (jssp - gap < stack_guard->real_jslimit()) return true;
++    if (StackBelowLimitWithGap(jssp, gap, stack_guard->real_jslimit())) {
++      return true;
++    }
+ #endif  // USE_SIMULATOR
+     sp = GetCurrentStackPosition();
+     limit = stack_guard->real_climit();
+   }
+-  return sp - gap < limit;
++  return StackBelowLimitWithGap(sp, gap, limit);
+ }
+ 
+ SaveContext::SaveContext(Isolate* isolate) : isolate_(isolate) {
+diff --git a/src/wasm/baseline/arm/liftoff-assembler-arm-inl.h b/src/wasm/baseline/arm/liftoff-assembler-arm-inl.h
+index dbcd4362c0ebbb9495f764bac68873808550b027..ccf93c7809fb3ede568b44d627a1b4f7b36656aa 100644
+--- a/src/wasm/baseline/arm/liftoff-assembler-arm-inl.h
++++ b/src/wasm/baseline/arm/liftoff-assembler-arm-inl.h
+@@ -573,16 +573,13 @@ void LiftoffAssembler::PatchPrepareStackFrame(
+   patching_assembler.PadWithNops();
+ 
+   // If the frame is bigger than the stack, we throw the stack overflow
+-  // exception unconditionally. Thereby we can avoid the integer overflow
+-  // check in the condition code.
++  // exception unconditionally. Otherwise check that at least {frame_size}
++  // bytes remain between {sp} and the real stack limit without 32-bit
++  // wraparound at either end of the address space.
+   RecordComment("OOL: stack check for large frame");
+   Label continuation;
+   if (frame_size < v8_flags.stack_size * 1024) {
+-    UseScratchRegisterScope temps(this);
+-    Register stack_limit = temps.Acquire();
+-    LoadStackLimit(stack_limit, StackLimitKind::kRealStackLimit);
+-    add(stack_limit, stack_limit, Operand(frame_size));
+-    cmp(sp, stack_limit);
++    CompareRealStackLimit(frame_size);
+     b(cs /* higher or same */, &continuation);
+   }
+ 
+diff --git a/src/wasm/baseline/ia32/liftoff-assembler-ia32-inl.h b/src/wasm/baseline/ia32/liftoff-assembler-ia32-inl.h
+index c3468f9de80dca3274214becea0c080e8cc8cd15..0bfc51f038913a82c744f505a90394d5a32ca2fb 100644
+--- a/src/wasm/baseline/ia32/liftoff-assembler-ia32-inl.h
++++ b/src/wasm/baseline/ia32/liftoff-assembler-ia32-inl.h
+@@ -317,18 +317,13 @@ void LiftoffAssembler::PatchPrepareStackFrame(
+   patching_assembler.Nop(liftoff::kSubSpSize - patching_assembler.pc_offset());
+ 
+   // If the frame is bigger than the stack, we throw the stack overflow
+-  // exception unconditionally. Thereby we can avoid the integer overflow
+-  // check in the condition code.
++  // exception unconditionally. Otherwise check that at least {frame_size}
++  // bytes remain between {esp} and the real stack limit without 32-bit
++  // underflow.
+   RecordComment("OOL: stack check for large frame");
+   Label continuation;
+   if (frame_size < v8_flags.stack_size * 1024) {
+-    // We do not have a scratch register, so pick any and push it first.
+-    Register stack_limit = eax;
+-    push(stack_limit);
+-    mov(stack_limit, esp);
+-    sub(stack_limit, Immediate(frame_size));
+-    CompareStackLimit(stack_limit, StackLimitKind::kRealStackLimit);
+-    pop(stack_limit);
++    CompareRealStackLimit(frame_size);
+     j(above_equal, &continuation, Label::kNear);
+   }
+ 

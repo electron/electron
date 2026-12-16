@@ -1,0 +1,579 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Alex Moshchuk <alexmos@chromium.org>
+Date: Thu, 3 Dec 2026 17:52:39 -0800
+Subject: [M156] Close popup widgets whose creator frame isn't focused
+
+Merge conflict: content/common/features.h and features.cc didn't apply
+cleanly. On trunk, the new kPopupWidgetRequiresFocusedCreator
+declaration and definition sit right after
+kPointerLockRestoreScreenPosition, which doesn't exist on M156. I
+resolved this by adding only kPopupWidgetRequiresFocusedCreator, in the
+same alphabetical position. The rest of the CL is identical to the
+original change.
+
+This depends on crrev.com/c/8901842, the M156 cherry-pick of
+crrev.com/c/8836633, which makes ShowCreatedPopupWidgetInterceptor safe
+when its popup widget is destroyed. The updated
+TwoSubframesCreatePopupMenuWidgetsSimultaneously test needs it.
+
+Original change's description:
+> Close popup widgets whose creator frame isn't focused
+>
+> On Aura, while a popup widget (e.g. a <select> popup) is open, the root
+> RenderWidgetHostViewAura forwards the tab's keyboard events to it. The
+> browser didn't check that the frame that created the popup is the
+> focused frame, so a popup from a frame without focus could receive
+> keystrokes meant for another, possibly cross-site, frame.
+>
+> This CL makes the browser enforce that a popup widget belongs to the
+> focused frame:
+>
+> 1. WebContentsImpl::ShowCreatedWidget() refuses to show a popup unless
+>    its creator's frame tree is the WebContents' focused frame tree (this
+>    matters for inner WebContents such as <webview> guests), and the
+>    creator is the focused frame in that tree. The latter matches how
+>    TextInputManager::IsViewFocused() [1] decides whether a popup's
+>    creator is focused.
+> 2. WebContentsImpl::SetFocusedFrame() closes any pending or shown popups
+>    that weren't created by the newly focused frame, rather than relying
+>    on the renderer to close them.
+>
+> This also stops script from opening a picker in a frame that doesn't
+> have focus, even if it's same-origin with the focused frame (e.g. a
+> parent calling showPicker() on a <select> or date input in a
+> same-origin iframe). The picker now only opens once that frame has
+> focus. Allowing same-origin creators would have required re-checking
+> popups whenever the focused frame navigates or is removed, since those
+> don't go through SetFocusedFrame().
+>
+> Both checks are behind a new killswitch,
+> kPopupWidgetRequiresFocusedCreator, which is enabled by default.
+>
+> Test changes:
+> - SitePerProcessHitTestBrowserTest.ScrolledNestedPopupMenuTest now waits
+>   for its second popup to be shown before clicking the main frame to
+>   dismiss it, since that click moves focus and now closes a popup that
+>   hasn't been shown yet.
+> - TwoSubframesCreatePopupMenuWidgetsSimultaneously drops the second
+>   subframe's DidFocusFrame IPC, so that the browser still considers the
+>   first subframe focused and doesn't close its pending popup when the
+>   second one opens. It now also checks that only the first subframe's
+>   popup gets shown.
+> - Two PageContentProtoProviderPopupBrowserTest tests now focus the
+>   <select> in a subframe before calling showPicker() on it.
+> - openPicker() in the web tests' picker-common.js now focuses the
+>   element before calling showPicker() when it's in a subframe, since
+>   test_driver.bless() focuses the main frame.
+>
+> [1] https://source.chromium.org/chromium/chromium/src/+/7efc24c0d959e03e2c69a9b3ad8111c8eabac5af:content/browser/renderer_host/text_input_manager.cc;l=626
+>
+> Bug: 573982579
+> Change-Id: I1b96d169e62b407ef3e2f7683a8b286e84519423
+> Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8844758
+> Reviewed-by: Rakina Zata Amni <rakina@chromium.org>
+> Owners-Override: Alex Moshchuk <alexmos@chromium.org>
+> Commit-Queue: Alex Moshchuk <alexmos@chromium.org>
+> Cr-Commit-Position: refs/heads/main@{#1758585}
+
+(cherry picked from commit 03d7cb3447312f635ac35b5765d1b1f5deec2135)
+
+Bug: 592451785,573982579
+Change-Id: I1b96d169e62b407ef3e2f7683a8b286e84519423
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8901862
+Reviewed-by: Rakina Zata Amni <rakina@chromium.org>
+Owners-Override: Alex Moshchuk <alexmos@chromium.org>
+Commit-Queue: Alex Moshchuk <alexmos@chromium.org>
+Cr-Commit-Position: refs/branch-heads/8078@{#2568}
+Cr-Branched-From: c50edc4214d81e4f944c3415d55104a49e46d214-refs/heads/main@{#1706539}
+
+Electron adaptation notes (43-x-y):
+- Applied on top of the prerequisite "Close and reject popup widgets when creator RenderFrameHost is inactive" (https://chromium-review.googlesource.com/c/chromium/src/+/8424342), which this change's ShowCreatedWidget() hunk builds on (creator_rfh lookup and hoisted render_widget_host_impl).
+- content/browser/web_contents/web_contents_impl.cc: the anonymous-namespace context around the new GetFocusedFrameInFrameTree() helper (FrameVisibilityToVisibility, PopupExclusionAreaIntersection, CheckPopupPermissionExclusionAreaIntersection) does not exist on this branch; inserted only the new helper before the namespace's closing brace. The ShowCreatedWidget(), ClosePopupWidgetsNotCreatedByFrame() and SetFocusedFrame() hunks applied as upstream once the prerequisite was in place.
+- content/common/features.cc, content/common/features.h: upstream context lines kMouseEventPreservePointerType and kPrecomputeSiteInfo are not on this branch; added only kPopupWidgetRequiresFocusedCreator (same default-enabled killswitch) in alphabetical position.
+
+diff --git a/components/optimization_guide/content/browser/page_content_proto_provider_browsertest.cc b/components/optimization_guide/content/browser/page_content_proto_provider_browsertest.cc
+index 8eb767aab3ac2ca3ef460ea67e7704e38173353e..cedd0c4e606bce4ffcb55771d2a7874705c256ed 100644
+--- a/components/optimization_guide/content/browser/page_content_proto_provider_browsertest.cc
++++ b/components/optimization_guide/content/browser/page_content_proto_provider_browsertest.cc
+@@ -2611,8 +2611,13 @@ IN_PROC_BROWSER_TEST_F(PageContentProtoProviderPopupBrowserTest,
+       content::ChildFrameAt(web_contents()->GetPrimaryMainFrame(), 0);
+ 
+   content::ShowPopupWidgetWaiter new_popup_waiter(web_contents(), iframe);
+-  ASSERT_TRUE(content::ExecJs(
+-      iframe, "document.getElementById('select_input').showPicker();"));
++  // Focus the <select> first, since the browser only shows popups created by
++  // the focused frame.
++  ASSERT_TRUE(content::ExecJs(iframe, R"(
++      const select = document.getElementById('select_input');
++      select.focus();
++      select.showPicker();
++  )"));
+   new_popup_waiter.Wait();
+ 
+   LoadData(GetActionableAIPageContentOptions());
+@@ -2774,8 +2779,13 @@ IN_PROC_BROWSER_TEST_F(PageContentProtoProviderPopupBrowserTest,
+       content::ChildFrameAt(web_contents()->GetPrimaryMainFrame(), 0);
+ 
+   content::ShowPopupWidgetWaiter new_popup_waiter(web_contents(), iframe);
+-  ASSERT_TRUE(content::ExecJs(
+-      iframe, "document.getElementById('select_input').showPicker();"));
++  // Focus the <select> first, since the browser only shows popups created by
++  // the focused frame.
++  ASSERT_TRUE(content::ExecJs(iframe, R"(
++      const select = document.getElementById('select_input');
++      select.focus();
++      select.showPicker();
++  )"));
+   new_popup_waiter.Wait();
+ 
+   auto request = CreateDefaultNodeIdAllowlistPolicyOptionsForTest();
+diff --git a/content/browser/renderer_host/render_widget_host_browsertest.cc b/content/browser/renderer_host/render_widget_host_browsertest.cc
+index 6365419a2b6e138e89c641f5cc44434451a9c838..ff481ef08c7002c9eb535a5624bbad9ababe51ab 100644
+--- a/content/browser/renderer_host/render_widget_host_browsertest.cc
++++ b/content/browser/renderer_host/render_widget_host_browsertest.cc
+@@ -26,6 +26,7 @@
+ #include "content/browser/renderer_host/render_widget_host_view_base.h"
+ #include "content/browser/web_contents/web_contents_impl.h"
+ #include "content/common/content_navigation_policy.h"
++#include "content/common/features.h"
+ #include "content/common/input/synthetic_smooth_drag_gesture.h"
+ #include "content/public/browser/browser_context.h"
+ #include "content/public/browser/render_widget_host_observer.h"
+@@ -145,6 +146,12 @@ class RenderWidgetHostSitePerProcessTest : public ContentBrowserTest {
+     return &static_cast<input::InputRouterImpl*>(rwhi->input_router())
+                 ->touch_action_filter_;
+   }
++
++ private:
++  // Keep the popup focus checks enabled even if the killswitch is turned off,
++  // since the popup tests below rely on them.
++  base::test::ScopedFeatureList feature_list_{
++      features::kPopupWidgetRequiresFocusedCreator};
+ };
+ 
+ class TestInputEventObserver : public RenderWidgetHost::InputEventObserver {
+@@ -768,6 +775,15 @@ class PopupLifecycleTestInterceptor
+     frame_host_ = nullptr;
+   }
+ 
++  // Opens a popup by running `script` in the frame (e.g. calling showPicker()
++  // on a <select>), and waits until the renderer asks to show it.
++  void OpenPopupWithScriptAndWait(const std::string& script) {
++    EXPECT_TRUE(ExecJs(frame_host_, script));
++    ASSERT_TRUE(base::test::RunUntil([&]() { return show_popup_called_; }));
++    create_new_popup_widget_interceptor_.reset();
++    frame_host_ = nullptr;
++  }
++
+   void SimulateDelayedShowPopup(WebContentsImpl* contents) {
+     contents->ShowCreatedWidget(process_id_, routing_id_, initial_rect_,
+                                 initial_anchor_rect_);
+@@ -901,6 +917,154 @@ IN_PROC_BROWSER_TEST_F(RenderWidgetHostSitePerProcessTest,
+   EXPECT_TRUE(contents->GetPopupWidgets().empty());
+ }
+ 
++// Regression test for https://crbug.com/573982579: verify that a shown popup
++// widget created by an out-of-process subframe is destroyed when focus moves to
++// another frame, even if the renderer doesn't close the popup itself.
++// Otherwise, the popup would keep receiving keyboard input meant for the newly
++// focused frame.
++IN_PROC_BROWSER_TEST_F(RenderWidgetHostSitePerProcessTest,
++                       ShownSubframePopupDestroyedWhenFocusMovesToMainFrame) {
++  GURL main_url(embedded_test_server()->GetURL(
++      "a.com", "/cross_site_iframe_factory.html?a(b)"));
++  EXPECT_TRUE(NavigateToURL(shell(), main_url));
++
++  WebContentsImpl* contents = web_contents();
++  FrameTreeNode* root = contents->GetPrimaryFrameTree().root();
++  ASSERT_EQ(1u, root->child_count());
++  FrameTreeNode* child_node = root->child_at(0);
++
++  GURL subframe_select_url(embedded_test_server()->GetURL(
++      "b.com", "/site_isolation/page-with-select.html"));
++  EXPECT_TRUE(NavigateToURLFromRenderer(child_node, subframe_select_url));
++  SimulateEndOfPaintHoldingOnPrimaryMainFrame(contents);
++
++  PopupLifecycleTestInterceptor interceptor(child_node->current_frame_host(),
++                                            /*defer_show_popup=*/false);
++  interceptor.OpenSelectPopupAndWait();
++
++  ASSERT_TRUE(interceptor.popup_widget());
++  ASSERT_EQ(1u, contents->GetPopupWidgets().size());
++  EXPECT_TRUE(contents->GetPopupWidgets()[0]->IsShowing());
++  EXPECT_EQ(child_node, contents->GetPrimaryFrameTree().GetFocusedFrame());
++
++  // Focus a text field in the main frame.
++  EXPECT_TRUE(ExecJs(root->current_frame_host(), R"(
++      const input = document.createElement('input');
++      document.body.appendChild(input);
++      input.focus();
++  )"));
++  ASSERT_TRUE(base::test::RunUntil([&]() {
++    return contents->GetPrimaryFrameTree().GetFocusedFrame() == root;
++  }));
++
++  // The subframe's popup should have been destroyed when the main frame became
++  // focused.
++  EXPECT_FALSE(interceptor.popup_widget());
++  EXPECT_TRUE(contents->GetPopupWidgets().empty());
++}
++
++// Regression test for https://crbug.com/573982579: verify that the browser
++// doesn't show a popup widget created by a frame that isn't focused. Here, the
++// main frame calls showPicker() on a <select> while focus is in a cross-site
++// subframe.
++IN_PROC_BROWSER_TEST_F(RenderWidgetHostSitePerProcessTest,
++                       PopupFromUnfocusedFrameNotShown) {
++  GURL main_url(embedded_test_server()->GetURL(
++      "a.com", "/cross_site_iframe_factory.html?a(b)"));
++  EXPECT_TRUE(NavigateToURL(shell(), main_url));
++  SimulateEndOfPaintHoldingOnPrimaryMainFrame(web_contents());
++
++  WebContentsImpl* contents = web_contents();
++  FrameTreeNode* root = contents->GetPrimaryFrameTree().root();
++  ASSERT_EQ(1u, root->child_count());
++  FrameTreeNode* child_node = root->child_at(0);
++
++  // Add a <select> to the main frame.
++  EXPECT_TRUE(ExecJs(root->current_frame_host(), R"(
++      const select = document.createElement('select');
++      select.add(new Option('Apple'));
++      select.add(new Option('Orange'));
++      document.body.prepend(select);
++  )"));
++
++  // Focus a text field in the cross-site subframe.
++  EXPECT_TRUE(ExecJs(child_node->current_frame_host(), R"(
++      const input = document.createElement('input');
++      document.body.appendChild(input);
++      input.focus();
++  )"));
++  ASSERT_TRUE(base::test::RunUntil([&]() {
++    return contents->GetPrimaryFrameTree().GetFocusedFrame() == child_node;
++  }));
++
++  // Open the main frame's <select> popup without focusing it.
++  PopupLifecycleTestInterceptor interceptor(root->current_frame_host(),
++                                            /*defer_show_popup=*/false);
++  interceptor.OpenPopupWithScriptAndWait(
++      "document.querySelector('select').showPicker();");
++
++  // The browser should refuse to show the popup and destroy it, since its
++  // creator isn't the focused frame.
++  ASSERT_TRUE(
++      base::test::RunUntil([&]() { return !interceptor.popup_widget(); }));
++  EXPECT_TRUE(contents->GetPopupWidgets().empty());
++  EXPECT_EQ(child_node, contents->GetPrimaryFrameTree().GetFocusedFrame());
++}
++
++// Regression test for https://crbug.com/573982579: verify that the browser
++// doesn't show a popup widget created by an inner WebContents (e.g. a <webview>
++// guest) while the outer WebContents has focus. The inner WebContents' own
++// frame tree has no focused frame, so its main frame would otherwise count as
++// focused.
++IN_PROC_BROWSER_TEST_F(RenderWidgetHostSitePerProcessTest,
++                       PopupFromUnfocusedInnerWebContentsNotShown) {
++  GURL main_url(embedded_test_server()->GetURL(
++      "a.com", "/cross_site_iframe_factory.html?a(a)"));
++  EXPECT_TRUE(NavigateToURL(shell(), main_url));
++  SimulateEndOfPaintHoldingOnPrimaryMainFrame(web_contents());
++
++  WebContentsImpl* contents = web_contents();
++  FrameTreeNode* root = contents->GetPrimaryFrameTree().root();
++  ASSERT_EQ(1u, root->child_count());
++
++  // Replace the subframe with an inner WebContents showing a <select>.
++  auto* inner_contents = static_cast<WebContentsImpl*>(
++      CreateAndAttachInnerContents(root->child_at(0)->current_frame_host()));
++  EXPECT_TRUE(NavigateToURLFromRenderer(
++      inner_contents, embedded_test_server()->GetURL(
++                          "b.com", "/site_isolation/page-with-select.html")));
++
++  // Focus a text field in the outer WebContents' main frame.
++  EXPECT_TRUE(ExecJs(root->current_frame_host(), R"(
++      const input = document.createElement('input');
++      document.body.appendChild(input);
++      input.focus();
++  )"));
++  ASSERT_TRUE(base::test::RunUntil([&]() {
++    return contents->GetFocusedFrameTree() ==
++               &contents->GetPrimaryFrameTree() &&
++           contents->GetPrimaryFrameTree().GetFocusedFrame() == root;
++  }));
++
++  // Make sure the inner WebContents passes the visibility and active window
++  // checks in ShowCreatedWidget(), so that only the focus check matters.
++  inner_contents->WasShown();
++  inner_contents->GetPrimaryMainFrame()->GetRenderWidgetHost()->SetActive(true);
++
++  // Open the inner WebContents' <select> popup without focusing it.
++  PopupLifecycleTestInterceptor interceptor(
++      inner_contents->GetPrimaryMainFrame(), /*defer_show_popup=*/false);
++  interceptor.OpenPopupWithScriptAndWait(
++      "document.querySelector('select').showPicker();");
++
++  // The browser should refuse to show the popup and destroy it, since the
++  // inner WebContents doesn't have focus.
++  ASSERT_TRUE(
++      base::test::RunUntil([&]() { return !interceptor.popup_widget(); }));
++  EXPECT_TRUE(inner_contents->GetPopupWidgets().empty());
++  EXPECT_EQ(&contents->GetPrimaryFrameTree(), contents->GetFocusedFrameTree());
++}
++
+ #endif
+ 
+ #if !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_IOS)
+diff --git a/content/browser/site_per_process_browsertest.cc b/content/browser/site_per_process_browsertest.cc
+index 8a800a9070a13796bcb6828dc5bcb2d63c98451a..bcbc477a6572512e405d4afa4f889d070df677ed 100644
+--- a/content/browser/site_per_process_browsertest.cc
++++ b/content/browser/site_per_process_browsertest.cc
+@@ -6346,6 +6346,26 @@ class NewPopupWidgetCreatedObserver {
+   base::OnceCallback<void(int32_t pending_widget_routing_id)> test_callback_;
+ };
+ 
++// Drops LocalFrameHost::DidFocusFrame() calls from a frame, so that the
++// browser doesn't learn that the frame got focus.
++class DropDidFocusFrameInterceptor
++    : public blink::mojom::LocalFrameHostInterceptorForTesting {
++ public:
++  explicit DropDidFocusFrameInterceptor(RenderFrameHostImpl* frame_host)
++      : swapped_impl_(frame_host->local_frame_host_receiver_for_testing(),
++                      this) {}
++
++  blink::mojom::LocalFrameHost* GetForwardingInterface() override {
++    return swapped_impl_.old_impl();
++  }
++
++  void DidFocusFrame() override {}
++
++ private:
++  mojo::test::ScopedSwapImplForTesting<blink::mojom::LocalFrameHost>
++      swapped_impl_;
++};
++
+ // Test for https://crbug.com/612276.  Similar to
+ // TwoSubframesOpenWindowsSimultaneously, but use popup menu widgets instead of
+ // windows.
+@@ -6385,8 +6405,8 @@ IN_PROC_BROWSER_TEST_P(SitePerProcessBrowserTest,
+ 
+   // Open both <select> menus by focusing each item and sending a space key
+   // at the focused node. This creates a popup widget in both processes.
+-  // Wait for and then drop the ViewHostMsg_ShowWidget messages, so that both
+-  // widgets are left in pending-but-not-shown state.
++  // Wait for and then drop the ShowPopup messages, so that both widgets are
++  // left in pending-but-not-shown state.
+   input::NativeWebKeyboardEvent event(
+       blink::WebKeyboardEvent::Type::kChar, blink::WebInputEvent::kNoModifiers,
+       blink::WebInputEvent::GetStaticTimeStampForTests());
+@@ -6415,6 +6435,11 @@ IN_PROC_BROWSER_TEST_P(SitePerProcessBrowserTest,
+       static_cast<RenderWidgetHostImpl*>(
+           web_contents()->pending_widgets_[first_popup_global_id]));
+ 
++  // Don't let the browser learn that the second subframe got focus, since that
++  // would close the first subframe's pending popup.
++  DropDidFocusFrameInterceptor drop_focus_interceptor(
++      child2->current_frame_host());
++
+   base::RunLoop run_loop2;
+   int32_t routing_id2;
+   NewPopupWidgetCreatedObserver interceptor2(
+@@ -6438,7 +6463,10 @@ IN_PROC_BROWSER_TEST_P(SitePerProcessBrowserTest,
+   // pending widgets map in the original bug).
+   EXPECT_EQ(routing_id1, routing_id2);
+ 
+-  // Now simulate both widgets being shown.
++  // Now simulate both widgets being shown. Each ShowPopup should find its own
++  // widget despite the matching routing IDs. Only the first subframe's popup
++  // should be shown, since the browser still considers the first subframe to
++  // be the focused frame.
+   interceptor1.ResumeShowPopupWidget();
+   interceptor2.ResumeShowPopupWidget();
+   EXPECT_FALSE(web_contents()->pending_widgets_.contains(
+@@ -6446,6 +6474,13 @@ IN_PROC_BROWSER_TEST_P(SitePerProcessBrowserTest,
+   EXPECT_FALSE(web_contents()->pending_widgets_.contains(
+       GlobalRoutingID(process2->GetDeprecatedID(), routing_id2)));
+ 
++  std::vector<RenderWidgetHostView*> popups = web_contents()->GetPopupWidgets();
++  ASSERT_EQ(1u, popups.size());
++  EXPECT_EQ(process1, popups[0]->GetRenderWidgetHost()->GetProcess());
++  EXPECT_TRUE(popups[0]->IsShowing());
++  EXPECT_FALSE(
++      RenderWidgetHostImpl::FromID(process2->GetDeprecatedID(), routing_id2));
++
+   // There are posted tasks that must be run before the test shuts down, lest
+   // they access deleted state.
+   RunPostedTasks();
+diff --git a/content/browser/site_per_process_hit_test_browsertest.cc b/content/browser/site_per_process_hit_test_browsertest.cc
+index cd44d0124fd18de7c8cda44d95313c1611877208..966ae6b8c50465779870145808396d779587cc0d 100644
+--- a/content/browser/site_per_process_hit_test_browsertest.cc
++++ b/content/browser/site_per_process_hit_test_browsertest.cc
+@@ -6289,15 +6289,19 @@ IN_PROC_BROWSER_TEST_F(SitePerProcessHitTestBrowserTest,
+   down_event.SetPositionInWidget(15, 15);
+   rwhv_grandchild->ProcessMouseEvent(down_event, ui::LatencyInfo());
+ 
++  // Wait for the popup to be shown before dismissing it. Clicking the root
++  // frame moves focus away from the grandchild, which would close the popup
++  // before it's shown.
++  popup_waiter->Wait();
++  EXPECT_EQ(unscrolled_popup_rect.y(),
++            popup_waiter->last_initial_rect().y() + 20);
++
+   // Dismiss the popup again. This time there is no need to worry about
+   // compositor frame updates because it is sufficient to send the click to
+   // the root frame.
+   DispatchMouseDownEventAndWaitUntilDispatch(web_contents(), rwhv_root,
+                                              gfx::PointF(1, 1), rwhv_root,
+                                              gfx::PointF(1, 1));
+-  popup_waiter->Wait();
+-  EXPECT_EQ(unscrolled_popup_rect.y(),
+-            popup_waiter->last_initial_rect().y() + 20);
+ 
+   // There are posted tasks that must be run before the test shuts down, lest
+   // they access deleted state.
+diff --git a/content/browser/web_contents/web_contents_impl.cc b/content/browser/web_contents/web_contents_impl.cc
+index e554e1cb635d348a628324231b782e0d83519aef..45c2106b50fdf1cc01b0df4ca1238ee59e738fa3 100644
+--- a/content/browser/web_contents/web_contents_impl.cc
++++ b/content/browser/web_contents/web_contents_impl.cc
+@@ -1368,6 +1368,16 @@ class WebContentsOfBrowserContext : public base::SupportsUserData::Data {
+   std::set<raw_ptr<WebContentsImpl>> web_contents_set_;
+ };
+ 
++// Returns the focused frame in `rfh`'s frame tree. If no frame in the tree is
++// focused yet, returns the tree's main frame, matching the rule that
++// TextInputManager::IsViewFocused() uses for popup widgets.
++RenderFrameHostImpl* GetFocusedFrameInFrameTree(RenderFrameHostImpl* rfh) {
++  FrameTreeNode* focused_node =
++      rfh->frame_tree_node()->frame_tree().GetFocusedFrame();
++  return focused_node ? focused_node->current_frame_host()
++                      : rfh->GetMainFrame();
++}
++
+ }  // namespace
+ 
+ WebContentsImpl::WebContentsImpl(BrowserContext* browser_context)
+@@ -6044,6 +6054,21 @@ void WebContentsImpl::ShowCreatedWidget(int process_id,
+     return;
+   }
+ 
++  // Do not show a popup widget unless its creator is the focused frame. On
++  // Aura, a popup widget receives the tab's keyboard input while it's open, so
++  // a popup opened by a frame that doesn't have focus could take keystrokes
++  // meant for the focused (possibly cross-site) frame. A frame tree keeps its
++  // focused frame when focus moves to another frame tree (e.g. from a
++  // <webview> guest to its embedder), so also check that the creator's frame
++  // tree is the focused one. See https://crbug.com/573982579.
++  if (base::FeatureList::IsEnabled(
++          features::kPopupWidgetRequiresFocusedCreator) &&
++      (GetFocusedFrameTree() != creator_rfh->frame_tree() ||
++       creator_rfh != GetFocusedFrameInFrameTree(creator_rfh))) {
++    render_widget_host_impl->ShutdownAndDestroyWidget(true);
++    return;
++  }
++
+   RenderWidgetHostImpl* rwh = GetPrimaryMainFrame()->GetRenderWidgetHost();
+   if (base::FeatureList::IsEnabled(
+           blink::features::kBlockSelectPopupUnfocusedWindow) &&
+@@ -6187,6 +6212,24 @@ void WebContentsImpl::ClosePopupWidgetsForFrame(
+   }
+ }
+ 
++void WebContentsImpl::ClosePopupWidgetsNotCreatedByFrame(
++    const RenderFrameHostImpl& focused_frame) {
++  GlobalRenderFrameHostId focused_frame_id = focused_frame.GetGlobalId();
++  std::vector<base::WeakPtr<RenderWidgetHostImpl>> widgets_to_destroy;
++  for (const auto& [_, host] : created_widgets_) {
++    std::optional<GlobalRenderFrameHostId> creator_frame_id =
++        host->GetPopupCreatorFrameId();
++    if (creator_frame_id && *creator_frame_id != focused_frame_id) {
++      widgets_to_destroy.push_back(host->GetWeakPtr());
++    }
++  }
++  for (base::WeakPtr<RenderWidgetHostImpl>& widget : widgets_to_destroy) {
++    if (widget) {
++      widget->ShutdownAndDestroyWidget(true);
++    }
++  }
++}
++
+ void WebContentsImpl::CreateMediaPlayerHostForRenderFrameHost(
+     RenderFrameHostImpl* frame_host,
+     mojo::PendingAssociatedReceiver<media::mojom::MediaPlayerHost> receiver) {
+@@ -10800,6 +10843,15 @@ void WebContentsImpl::SetFocusedFrame(FrameTreeNode* node,
+     SetFocusedFrameTree(&node->frame_tree());
+   }
+ 
++  // Close any popup widgets that weren't created by the newly focused frame.
++  // The renderer doesn't always close its popup when its frame loses focus
++  // (and a compromised renderer may never do so), and a popup that stays open
++  // keeps receiving keyboard input on Aura. See https://crbug.com/573982579.
++  if (base::FeatureList::IsEnabled(
++          features::kPopupWidgetRequiresFocusedCreator)) {
++    ClosePopupWidgetsNotCreatedByFrame(*node->current_frame_host());
++  }
++
+   CloseListenerManager::DidChangeFocusedFrame(this);
+ }
+ 
+diff --git a/content/browser/web_contents/web_contents_impl.h b/content/browser/web_contents/web_contents_impl.h
+index 7ad61051c0dd2c9c3f1cbed60a066e107dfaacc1..85e36a644a17a9e580300d15b1858369460c26b8 100644
+--- a/content/browser/web_contents/web_contents_impl.h
++++ b/content/browser/web_contents/web_contents_impl.h
+@@ -2071,6 +2071,11 @@ class CONTENT_EXPORT WebContentsImpl
+   // `render_frame_host`.
+   void ClosePopupWidgetsForFrame(RenderFrameHost* render_frame_host);
+ 
++  // Closes and destroys any pending or shown popup widgets that were created by
++  // a frame other than `focused_frame`.
++  void ClosePopupWidgetsNotCreatedByFrame(
++      const RenderFrameHostImpl& focused_frame);
++
+   // Finds the new CreatedWindow by |main_frame_widget_route_id|, initializes
+   // it for renderer-initiated creation, and returns it. Note that this can only
+   // be called once as this call also removes it from the internal map.
+diff --git a/content/common/features.cc b/content/common/features.cc
+index b3f9c8f5e9d4c0c8c4b2cd41c181d82e35d8bad7..5918bd6a90030859f9aded9f0841d8e45025f4f3 100644
+--- a/content/common/features.cc
++++ b/content/common/features.cc
+@@ -550,6 +550,14 @@ BASE_FEATURE(kPermissionsPolicyVerificationInContent,
+              base::FEATURE_ENABLED_BY_DEFAULT);
+ #endif  // !BUILDFLAG(IS_ANDROID)
+ 
++// When enabled, the browser only shows a popup widget (e.g. a <select> popup)
++// if the frame that created it is the focused frame, and closes popup widgets
++// when focus moves to a different frame. See https://crbug.com/573982579.
++// TODO(crbug.com/573982579): Remove this killswitch after it has been on
++// stable for a few milestones.
++BASE_FEATURE(kPopupWidgetRequiresFocusedCreator,
++             base::FEATURE_ENABLED_BY_DEFAULT);
++
+ // If enabled, responses with an operative Cookie-Indices will not be used
+ // if the relevant cookie values have changed.
+ BASE_FEATURE(kPrefetchCookieIndices, base::FEATURE_DISABLED_BY_DEFAULT);
+diff --git a/content/common/features.h b/content/common/features.h
+index 2f2bdd140ef9e37ddfa7c32b6d2b544e773bb851..cd5ac5126d905ea3833f6794cbd66b1192113c47 100644
+--- a/content/common/features.h
++++ b/content/common/features.h
+@@ -186,6 +186,7 @@ CONTENT_EXPORT BASE_DECLARE_FEATURE(kNavigationThrottleRunner2);
+ #if !BUILDFLAG(IS_ANDROID)
+ CONTENT_EXPORT BASE_DECLARE_FEATURE(kPermissionsPolicyVerificationInContent);
+ #endif
++CONTENT_EXPORT BASE_DECLARE_FEATURE(kPopupWidgetRequiresFocusedCreator);
+ CONTENT_EXPORT BASE_DECLARE_FEATURE(kPrefetchCookieIndices);
+ CONTENT_EXPORT BASE_DECLARE_FEATURE(kPrefetchDevtoolsUserAgentOverride);
+ CONTENT_EXPORT BASE_DECLARE_FEATURE(kPreloadingConfig);
+diff --git a/third_party/blink/web_tests/fast/forms/resources/picker-common.js b/third_party/blink/web_tests/fast/forms/resources/picker-common.js
+index 22466b1d7f386140442190af46247dccfd759da0..40e1738e824f008319b99ddafb789a4604c058af 100644
+--- a/third_party/blink/web_tests/fast/forms/resources/picker-common.js
++++ b/third_party/blink/web_tests/fast/forms/resources/picker-common.js
+@@ -35,6 +35,11 @@ function openPicker(element) {
+       }
+       return test_driver.send_keys(element, activation_key);
+     } else {
++      // The browser only shows a picker created by the focused frame, and
++      // test_driver.bless() above focuses the main frame, so focus the
++      // element if it's in a subframe.
++      if (element.ownerDocument !== document)
++        element.focus();
+       return element.showPicker(); // Should work for file, color, and date/time
+     }
+   })

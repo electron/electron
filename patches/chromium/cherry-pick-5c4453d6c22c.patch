@@ -1,0 +1,377 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Koji Ishii <kojii@chromium.org>
+Date: Mon, 7 Dec 2026 14:34:33 -0800
+Subject: [M156] [frame] Prevent mutating `LocalFrameView::plugins_` while
+ iterating
+
+Original change's description:
+> [frame] Prevent mutating `LocalFrameView::plugins_` while iterating
+>
+> Add `LocalFrameView::ForAllPlugins()` to track active iteration depth of
+> `plugins_` across `UpdateStyleAndLayoutIfNeededRecursive()`,
+> `ForAllChildViewsAndPlugins()`, and `UpdateRenderThrottlingStatus()`,
+> and `CHECK` in `AddPlugin()` and `RemovePlugin()` that `plugins_` is not
+> being iterated.
+>
+> During `UpdateStyleAndLayoutIfNeededRecursive()`,
+> `WebPluginContainerImpl::UpdateAllLifecyclePhases()` traverses the flat
+> tree via
+> `DisplayLockUtilities::LockedInclusiveAncestorPreventingPaint()`. If a
+> DOM or invalidation bug leaves a dirty shadow root on a plugin's
+> ancestor chain, lazy `SlotAssignment::RecalcAssignment()` can detach
+> plugins and call `RemovePlugin()`, rehashing `plugins_` and freeing its
+> backing store under the active iterator. Crashing deterministically via
+> `CHECK` prevents the use-after-poison without hiding underlying bugs.
+>
+> Bug: 591965513
+> Change-Id: I7ca6ec1502898e4267c11c93ad5b2b8cb6bbb962
+> Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8886610
+> Reviewed-by: Kent Tamura <tkent@chromium.org>
+> Commit-Queue: Koji Ishii <kojii@chromium.org>
+> Cr-Commit-Position: refs/heads/main@{#1761019}
+
+(cherry picked from commit 6d509a19a56bfb397ff69095d99cbc7c2cab7a36)
+
+Bug: 593322267,591965513
+Change-Id: I7ca6ec1502898e4267c11c93ad5b2b8cb6bbb962
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8912087
+Reviewed-by: Kent Tamura <tkent@chromium.org>
+Commit-Queue: Kent Tamura <tkent@chromium.org>
+Cr-Commit-Position: refs/branch-heads/8078@{#2632}
+Cr-Branched-From: c50edc4214d81e4f944c3415d55104a49e46d214-refs/heads/main@{#1706539}
+
+Electron adaptation notes (43-x-y):
+- third_party/blink/renderer/core/frame/local_frame_view.cc: in ForAllChildViewsAndPlugins() replaced the plugins_ loop with ForAllPlugins() while keeping the branch's following fenced-frames iteration block. This branch's LocalFrameView::UpdateRenderThrottlingStatus() has no plugin propagation loop (WebPlugin has no UpdateRenderThrottlingStatus() here), so the upstream hunk converting that loop has no counterpart and was not added. ForAllPlugins(), the UpdateStyleAndLayoutIfNeededRecursive() conversion, and the AddPlugin()/RemovePlugin() CHECKs applied as upstream.
+- third_party/blink/renderer/platform/runtime_enabled_features.json5: inserted the LocalFrameViewCheckPluginsIteration entry by hand between ListOwnerMustHaveCSSBox and LocalNetworkAccessNonSecureContextAllowed (the neighbouring LineBreak*/LocalNetworkAccessForWebRTCOptOut entries from upstream context do not exist here).
+- third_party/blink/renderer/core/frame/local_frame_view_test.cc: took the upstream includes. Because WebPlugin::UpdateRenderThrottlingStatus() and the corresponding LocalFrameView plugin propagation do not exist on this branch, removed the UpdateRenderThrottlingStatus override/callback from the CallbackWebPlugin test helper and dropped the two tests that depend on it (RemovePluginCrashesDuringUpdateRenderThrottlingStatus, NestedPluginsIterationKeepsGuardActive); the other four new tests are kept.
+
+diff --git a/third_party/blink/renderer/core/frame/local_frame_view.cc b/third_party/blink/renderer/core/frame/local_frame_view.cc
+index 2c337c96c39f34b778b8eaee10cee99e988f62cb..629ed560e895d43380e9bb1a21a279e1eb97903a 100644
+--- a/third_party/blink/renderer/core/frame/local_frame_view.cc
++++ b/third_party/blink/renderer/core/frame/local_frame_view.cc
+@@ -31,11 +31,13 @@
+ #include <utility>
+ 
+ #include "base/auto_reset.h"
++#include "base/check_op.h"
+ #include "base/feature_list.h"
+ #include "base/functional/callback.h"
+ #include "base/functional/function_ref.h"
+ #include "base/memory/ptr_util.h"
+ #include "base/metrics/field_trial_params.h"
++#include "base/numerics/checked_math.h"
+ #include "base/numerics/safe_conversions.h"
+ #include "base/timer/lap_timer.h"
+ #include "base/trace_event/typed_macros.h"
+@@ -359,6 +361,30 @@ void LocalFrameView::Trace(Visitor* visitor) const {
+   visitor->Trace(pending_scroll_marker_selection_updates_);
+ }
+ 
++void LocalFrameView::ForAllPlugins(
++    base::FunctionRef<void(WebPluginContainerImpl&)> function) {
++  if (plugins_.empty()) {
++    return;
++  }
++  if (RuntimeEnabledFeatures::LocalFrameViewCheckPluginsIterationEnabled()) {
++    base::AutoReset<int> iterating_plugins(
++        &plugins_iteration_count_,
++        base::CheckAdd(plugins_iteration_count_, 1).ValueOrDie());
++    for (const auto& plugin : plugins_) {
++      function(*plugin);
++    }
++    return;
++  }
++  // Kill-switch fallback: iterate a snapshot so mutating `plugins_` does not
++  // invalidate active iterators.
++  HeapVector<Member<WebPluginContainerImpl>, 4> plugins(plugins_);
++  for (const auto& plugin : plugins) {
++    if (plugins_.Contains(plugin)) {
++      function(*plugin);
++    }
++  }
++}
++
+ void LocalFrameView::ForAllChildViewsAndPlugins(
+     base::FunctionRef<void(EmbeddedContentView&)> function) {
+ #if DCHECK_IS_ON()
+@@ -378,9 +404,8 @@ void LocalFrameView::ForAllChildViewsAndPlugins(
+ #endif
+   }
+ 
+-  for (const auto& plugin : plugins_) {
+-    function(*plugin);
+-  }
++  ForAllPlugins(
++      [&function](WebPluginContainerImpl& plugin) { function(plugin); });
+ 
+   if (Document* document = frame_->GetDocument()) {
+     if (DocumentFencedFrames* fenced_frames =
+@@ -3405,9 +3430,9 @@ void LocalFrameView::UpdateStyleAndLayoutIfNeededRecursive() {
+   // TODO(rendering-core) This currently runs the entire lifecycle on plugin
+   // WebViews. We should have a way to only run these other Documents to the
+   // same lifecycle stage as this frame.
+-  for (const auto& plugin : plugins_) {
+-    plugin->UpdateAllLifecyclePhases();
+-  }
++  ForAllPlugins([](WebPluginContainerImpl& plugin) {
++    plugin.UpdateAllLifecyclePhases();
++  });
+   CheckDoesNotNeedLayout();
+ 
+   // FIXME: Calling layout() shouldn't trigger script execution or have any
+@@ -4026,11 +4051,21 @@ void LocalFrameView::DetachFromLayout() {
+ }
+ 
+ void LocalFrameView::AddPlugin(WebPluginContainerImpl* plugin) {
++  // Mutating `plugins_` while iterating it (e.g., via lazy slot assignment
++  // recalc detaching a plugin during lifecycle updates) can rehash the set and
++  // invalidate active iterators.
++  if (RuntimeEnabledFeatures::LocalFrameViewCheckPluginsIterationEnabled()) {
++    CHECK_EQ(plugins_iteration_count_, 0);
++  }
+   DCHECK(!plugins_.Contains(plugin));
+   plugins_.insert(plugin);
+ }
+ 
+ void LocalFrameView::RemovePlugin(WebPluginContainerImpl* plugin) {
++  // See comment in `AddPlugin()`.
++  if (RuntimeEnabledFeatures::LocalFrameViewCheckPluginsIterationEnabled()) {
++    CHECK_EQ(plugins_iteration_count_, 0);
++  }
+   DCHECK(plugins_.Contains(plugin));
+   plugins_.erase(plugin);
+ }
+diff --git a/third_party/blink/renderer/core/frame/local_frame_view.h b/third_party/blink/renderer/core/frame/local_frame_view.h
+index 527ef1e164ce863b5b74d7938abf9b6897538521..cb215adc2196c96a66544129c26b7953a7bd34b0 100644
+--- a/third_party/blink/renderer/core/frame/local_frame_view.h
++++ b/third_party/blink/renderer/core/frame/local_frame_view.h
+@@ -1082,6 +1082,7 @@ class CORE_EXPORT LocalFrameView final
+   void CollectDraggableRegions(LayoutObject&,
+                                Vector<DraggableRegionValue>&) const;
+ 
++  void ForAllPlugins(base::FunctionRef<void(WebPluginContainerImpl&)>);
+   void ForAllChildViewsAndPlugins(
+       base::FunctionRef<void(EmbeddedContentView&)>);
+ 
+@@ -1228,6 +1229,7 @@ class CORE_EXPORT LocalFrameView final
+ #endif
+ 
+   PluginSet plugins_;
++  int plugins_iteration_count_ = 0;
+   HeapHashSet<Member<Scrollbar>> scrollbars_;
+ 
+   // TODO(bokan): This is unneeded when root-layer-scrolls is turned on.
+diff --git a/third_party/blink/renderer/core/frame/local_frame_view_test.cc b/third_party/blink/renderer/core/frame/local_frame_view_test.cc
+index 18eb99941c7316e42d4cbc31d2975806ea730b36..f1b3d00a4c86f459b99d7be6741436462d04d155 100644
+--- a/third_party/blink/renderer/core/frame/local_frame_view_test.cc
++++ b/third_party/blink/renderer/core/frame/local_frame_view_test.cc
+@@ -5,7 +5,12 @@
+ #include "third_party/blink/renderer/core/frame/local_frame_view.h"
+ 
+ #include <memory>
++#include <utility>
+ 
++#include "base/functional/callback.h"
++#include "base/functional/callback_helpers.h"
++#include "base/test/bind.h"
++#include "base/test/gtest_util.h"
+ #include "base/test/metrics/histogram_tester.h"
+ #include "base/test/scoped_feature_list.h"
+ #include "base/test/with_feature_override.h"
+@@ -13,12 +18,19 @@
+ #include "testing/gmock/include/gmock/gmock.h"
+ #include "third_party/blink/public/common/features.h"
+ #include "third_party/blink/public/mojom/scroll/scrollbar_mode.mojom-blink.h"
++#include "third_party/blink/public/web/web_plugin_params.h"
+ #include "third_party/blink/renderer/core/css/css_style_declaration.h"
++#include "third_party/blink/renderer/core/dom/document.h"
++#include "third_party/blink/renderer/core/dom/element.h"
++#include "third_party/blink/renderer/core/exported/web_plugin_container_impl.h"
+ #include "third_party/blink/renderer/core/frame/frame_test_helpers.h"
+ #include "third_party/blink/renderer/core/frame/visual_viewport.h"
+ #include "third_party/blink/renderer/core/html/html_anchor_element.h"
+ #include "third_party/blink/renderer/core/html/html_element.h"
+ #include "third_party/blink/renderer/core/html/html_iframe_element.h"
++#include "third_party/blink/renderer/core/html/html_plugin_element.h"
++#include "third_party/blink/renderer/core/html_names.h"
++#include "third_party/blink/renderer/core/layout/layout_object.h"
+ #include "third_party/blink/renderer/core/layout/layout_view.h"
+ #include "third_party/blink/renderer/core/loader/document_loader.h"
+ #include "third_party/blink/renderer/core/media_type_names.h"
+@@ -28,6 +40,8 @@
+ #include "third_party/blink/renderer/core/paint/timing/paint_timing.h"
+ #include "third_party/blink/renderer/core/script/classic_script.h"
+ #include "third_party/blink/renderer/core/testing/core_unit_test_helper.h"
++#include "third_party/blink/renderer/core/testing/fake_web_plugin.h"
++#include "third_party/blink/renderer/core/testing/scoped_mock_overlay_scrollbars.h"
+ #include "third_party/blink/renderer/core/testing/sim/sim_request.h"
+ #include "third_party/blink/renderer/core/testing/sim/sim_test.h"
+ #include "third_party/blink/renderer/platform/graphics/paint/paint_artifact.h"
+@@ -1005,5 +1019,149 @@ TEST_F(LocalFrameViewSimTest, ResizeObserverErrorMutatesScrollOffset) {
+       GetDocument().GetLayoutView()->DescendantNeedsPaintPropertyUpdate());
+ }
+ 
++class CallbackWebPlugin : public FakeWebPlugin {
++ public:
++  explicit CallbackWebPlugin(const WebPluginParams& params)
++      : FakeWebPlugin(params) {}
++
++  void SetOnUpdateAllLifecyclePhases(base::RepeatingClosure callback) {
++    on_update_all_lifecycle_phases_ = std::move(callback);
++  }
++  void SetOnUpdateVisibility(base::RepeatingClosure callback) {
++    on_update_visibility_ = std::move(callback);
++  }
++
++  void UpdateAllLifecyclePhases(DocumentUpdateReason) override {
++    if (on_update_all_lifecycle_phases_) {
++      on_update_all_lifecycle_phases_.Run();
++    }
++  }
++  void UpdateVisibility(bool) override {
++    if (on_update_visibility_) {
++      on_update_visibility_.Run();
++    }
++  }
++
++ private:
++  base::RepeatingClosure on_update_all_lifecycle_phases_;
++  base::RepeatingClosure on_update_visibility_;
++};
++
++std::pair<CallbackWebPlugin*, WebPluginContainerImpl*> CreateCallbackPlugin(
++    Element* element) {
++  auto* plugin_element = To<HTMLPlugInElement>(element);
++  CHECK(plugin_element);
++  auto* web_plugin = new CallbackWebPlugin(WebPluginParams());
++  auto* container =
++      MakeGarbageCollected<WebPluginContainerImpl>(*plugin_element, web_plugin);
++  CHECK(web_plugin->Initialize(container));
++  return {web_plugin, container};
++}
++
++using LocalFrameViewDeathTest = LocalFrameViewTest;
++
++TEST_F(LocalFrameViewDeathTest,
++       RemovePluginCrashesDuringUpdateAllLifecyclePhases) {
++  SetBodyInnerHTML("<embed id='e'>");
++  auto [web_plugin, container] = CreateCallbackPlugin(GetElementById("e"));
++
++  LocalFrameView* frame_view = GetDocument().View();
++  frame_view->AddPlugin(container);
++  web_plugin->SetOnUpdateAllLifecyclePhases(base::BindLambdaForTesting(
++      [frame_view, container]() { frame_view->RemovePlugin(container); }));
++
++  EXPECT_CHECK_DEATH_WITH(UpdateAllLifecyclePhasesForTest(),
++                          "plugins_iteration_count_");
++
++  web_plugin->SetOnUpdateAllLifecyclePhases(base::NullCallback());
++  frame_view->RemovePlugin(container);
++  container->Dispose();
++}
++
++TEST_F(LocalFrameViewDeathTest,
++       AddPluginCrashesDuringUpdateAllLifecyclePhases) {
++  SetBodyInnerHTML("<embed id='e1'><embed id='e2'>");
++  auto [web_plugin1, container1] = CreateCallbackPlugin(GetElementById("e1"));
++  auto [web_plugin2, container2] = CreateCallbackPlugin(GetElementById("e2"));
++
++  LocalFrameView* frame_view = GetDocument().View();
++  frame_view->AddPlugin(container1);
++  web_plugin1->SetOnUpdateAllLifecyclePhases(base::BindLambdaForTesting(
++      [frame_view, container2]() { frame_view->AddPlugin(container2); }));
++
++  EXPECT_CHECK_DEATH_WITH(UpdateAllLifecyclePhasesForTest(),
++                          "plugins_iteration_count_");
++
++  web_plugin1->SetOnUpdateAllLifecyclePhases(base::NullCallback());
++  frame_view->RemovePlugin(container1);
++  container1->Dispose();
++  container2->Dispose();
++}
++
++TEST_F(LocalFrameViewDeathTest,
++       RemovePluginCrashesDuringForAllChildViewsAndPlugins) {
++  SetBodyInnerHTML("<embed id='e'>");
++  auto [web_plugin, container] = CreateCallbackPlugin(GetElementById("e"));
++  container->Show();
++  container->SetParentVisible(true);
++
++  LocalFrameView* frame_view = GetDocument().View();
++  frame_view->AddPlugin(container);
++  web_plugin->SetOnUpdateVisibility(base::BindLambdaForTesting(
++      [frame_view, container]() { frame_view->RemovePlugin(container); }));
++
++  EXPECT_CHECK_DEATH_WITH(frame_view->Hide(), "plugins_iteration_count_");
++
++  web_plugin->SetOnUpdateVisibility(base::NullCallback());
++  frame_view->RemovePlugin(container);
++  container->Dispose();
++}
++
++TEST_F(LocalFrameViewTest, PluginsMutationUsesSnapshotWhenKillSwitchDisabled) {
++  ScopedLocalFrameViewCheckPluginsIterationForTest disable_check(false);
++
++  SetBodyInnerHTML("<embed id='e1'><embed id='e2'><embed id='e3'>");
++  auto [web_plugin1, container1] = CreateCallbackPlugin(GetElementById("e1"));
++  auto [web_plugin2, container2] = CreateCallbackPlugin(GetElementById("e2"));
++  auto [web_plugin3, container3] = CreateCallbackPlugin(GetElementById("e3"));
++
++  LocalFrameView* frame_view = GetDocument().View();
++  frame_view->AddPlugin(container1);
++  frame_view->AddPlugin(container2);
++
++  int called_count = 0;
++  web_plugin1->SetOnUpdateAllLifecyclePhases(base::BindLambdaForTesting(
++      [&called_count, frame_view, container2, container3]() {
++        ++called_count;
++        frame_view->RemovePlugin(container2);
++        frame_view->AddPlugin(container3);
++      }));
++  web_plugin2->SetOnUpdateAllLifecyclePhases(base::BindLambdaForTesting(
++      [&called_count, frame_view, container1, container3]() {
++        ++called_count;
++        frame_view->RemovePlugin(container1);
++        frame_view->AddPlugin(container3);
++      }));
++
++  UpdateAllLifecyclePhasesForTest();
++  EXPECT_EQ(called_count, 1);
++  EXPECT_EQ(frame_view->Plugins().size(), 2u);
++  EXPECT_TRUE(frame_view->Plugins().Contains(container3));
++
++  web_plugin1->SetOnUpdateAllLifecyclePhases(base::NullCallback());
++  web_plugin2->SetOnUpdateAllLifecyclePhases(base::NullCallback());
++  if (frame_view->Plugins().Contains(container1)) {
++    frame_view->RemovePlugin(container1);
++  }
++  if (frame_view->Plugins().Contains(container2)) {
++    frame_view->RemovePlugin(container2);
++  }
++  frame_view->RemovePlugin(container3);
++  EXPECT_TRUE(frame_view->Plugins().empty());
++  container1->Dispose();
++  container2->Dispose();
++  container3->Dispose();
++}
++
+ }  // namespace
+ }  // namespace blink
+diff --git a/third_party/blink/renderer/platform/runtime_enabled_features.json5 b/third_party/blink/renderer/platform/runtime_enabled_features.json5
+index b762b9bf878cc62239ab3102d8e27979a7544c9d..28e74ec38ab702e05e3f57f10b655be1030dbdc3 100644
+--- a/third_party/blink/renderer/platform/runtime_enabled_features.json5
++++ b/third_party/blink/renderer/platform/runtime_enabled_features.json5
+@@ -3754,6 +3754,13 @@
+       name: "ListOwnerMustHaveCSSBox",
+       status: "stable",
+     },
++    {
++      // CHECKs that LocalFrameView::plugins_ is not mutated during iteration.
++      // When disabled, falls back to iterating a snapshot.
++      // https://crbug.com/591965513
++      name: "LocalFrameViewCheckPluginsIteration",
++      status: "stable",
++    },
+     {
+       // Reverse origin trial allowing Local Network Access requests on
+       // non-secure contexts (but still requiring a permission grant from the

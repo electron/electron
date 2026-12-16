@@ -1,0 +1,250 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Victor Gomes <victorgomes@chromium.org>
+Date: Tue, 1 Dec 2026 17:04:09 +0100
+Subject: [maglev] Split MaglevCompilationInfo constructors
+
+Replace the 9-parameter private constructor with separate main-thread
+Maglev (owns JSHeapBroker) and off-thread Turbolev (borrows
+JSHeapBroker and uses pinned SharedFunctionInfo/BytecodeArray handles)
+constructors, removing the optional/maybe-handle branches. Share
+tracing and source-position initialization in a private helper and drop
+the unused override parameter from SpecializeToFunctionContext.
+
+Bug: 585341230
+Change-Id: I1d7852500b71163599f0913ee64c0c0907a62619
+Reviewed-on: https://chromium-review.googlesource.com/c/v8/v8/+/8889209
+Auto-Submit: Victor Gomes <victorgomes@chromium.org>
+Reviewed-by: Leszek Swirski <leszeks@chromium.org>
+Commit-Queue: Victor Gomes <victorgomes@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#112957}
+
+Electron adaptation notes (43-x-y):
+- src/maglev/maglev-compilation-info.cc: rewrote the conflicted constructor region by hand to the upstream split (main-thread Maglev ctor / off-thread Turbolev ctor / InitTracingAndSourcePositions helper), keeping the branch's direct `zone_(isolate->allocator(), kMaglevZoneName)` initializer and `ZoneAllocationPolicy(&zone_)` (this branch has no std::optional<Zone>/zone_ptr_), and keeping the branch's `collect_source_positions_ = isolate->NeedsDetailedOptimizedCodeLineInfo();` (no trace_json_enabled_/NeedsSourcePositionTables on this branch, so that upstream-context block was not introduced). The SpecializeToFunctionContext override-parameter removal and header changes applied as upstream.
+
+diff --git a/src/maglev/maglev-compilation-info.cc b/src/maglev/maglev-compilation-info.cc
+index 465171cb9012205eb5de7fcea2c4b3456a2b22c4..3f97fccc8ae45fa1271fba5017fa0cc6ee9886ca 100644
+--- a/src/maglev/maglev-compilation-info.cc
++++ b/src/maglev/maglev-compilation-info.cc
+@@ -4,7 +4,7 @@
+ 
+ #include "src/maglev/maglev-compilation-info.h"
+ 
+-#include <optional>
++#include <utility>
+ 
+ #include "src/codegen/compiler.h"
+ #include "src/compiler/compilation-dependencies.h"
+@@ -47,15 +47,11 @@ class V8_NODISCARD MaglevCompilationHandleScope final {
+   PersistentHandlesScope persistent_;
+ };
+ 
+-static bool SpecializeToFunctionContext(
+-    Isolate* isolate, BytecodeOffset osr_offset,
+-    DirectHandle<JSFunction> function,
+-    std::optional<bool> specialize_to_function_context_override) {
++static bool SpecializeToFunctionContext(Isolate* isolate,
++                                        BytecodeOffset osr_offset,
++                                        DirectHandle<JSFunction> function) {
+   if (osr_offset != BytecodeOffset::None()) return false;
+   if (!v8_flags.maglev_function_context_specialization) return false;
+-  if (specialize_to_function_context_override.has_value()) {
+-    return specialize_to_function_context_override.value();
+-  }
+   if (function->shared()->function_context_independent_compiled()) {
+     return false;
+   }
+@@ -67,74 +63,82 @@ static bool SpecializeToFunctionContext(
+ 
+ MaglevCompilationInfo::MaglevCompilationInfo(
+     Isolate* isolate, IndirectHandle<JSFunction> function,
+-    BytecodeOffset osr_offset, std::optional<compiler::JSHeapBroker*> js_broker,
+-    std::optional<bool> specialize_to_function_context, bool is_turbolev,
+-    std::optional<std::string> function_name,
+-    MaybeIndirectHandle<SharedFunctionInfo> shared,
+-    MaybeIndirectHandle<BytecodeArray> bytecode)
++    BytecodeOffset osr_offset)
+     : zone_(isolate->allocator(), kMaglevZoneName),
+-      broker_(js_broker.has_value()
+-                  ? js_broker.value()
+-                  : new compiler::JSHeapBroker(isolate, zone(),
+-                                               v8_flags.trace_heap_broker,
+-                                               CodeKind::MAGLEV)),
++      broker_(new compiler::JSHeapBroker(
++          isolate, zone(), v8_flags.trace_heap_broker, CodeKind::MAGLEV)),
+       toplevel_function_(function),
+-      function_name_(
+-          function_name.has_value()
+-              ? std::move(*function_name)
+-              : std::string(function->shared()->DebugNameCStr().get())),
++      function_name_(function->shared()->DebugNameCStr().get()),
+       osr_offset_(osr_offset),
+       trace_id_(static_cast<uint16_t>(
+           reinterpret_cast<uint64_t>(this) ^ function.address() ^
+-          (shared.is_null() ? function->shared() : *shared.ToHandleChecked())
+-              ->function_literal_id(kRelaxedLoad))),
+-      owns_broker_(!js_broker.has_value()),
+-      is_turbolev_(is_turbolev),
+-      flags_(is_turbolev ? CompilationFlags::ForTurbolev()
+-                         : CompilationFlags::ForMaglev()),
+-      specialize_to_function_context_(SpecializeToFunctionContext(
+-          isolate, osr_offset, function, specialize_to_function_context)) {
+-  DCHECK_EQ(owns_broker_, shared.is_null());
+-  DCHECK_EQ(owns_broker_, bytecode.is_null());
+-  if (owns_broker_) {
+-    canonical_handles_ = std::make_unique<CanonicalHandlesMap>(
+-        isolate->heap(), ZoneAllocationPolicy(&zone_));
+-    compiler::CurrentHeapBrokerScope current_broker(broker_);
+-
+-    MaglevCompilationHandleScope compilation(isolate, this);
+-
+-    compiler::CompilationDependencies* deps =
+-        zone()->New<compiler::CompilationDependencies>(broker(), zone());
+-    USE(deps);  // The deps register themselves in the heap broker.
+-
+-    broker()->AttachCompilationInfo(this);
+-
+-    // Heap broker initialization may already use IsPendingAllocation.
+-    isolate->heap()->PublishMainThreadPendingAllocations();
+-    broker()->InitializeAndStartSerializing(
+-        direct_handle(function->native_context(), isolate));
+-    broker()->StopSerializing();
+-
+-    // Serialization may have allocated.
+-    isolate->heap()->PublishMainThreadPendingAllocations();
+-
+-    toplevel_compilation_unit_ =
+-        MaglevCompilationUnit::New(zone(), this, function);
+-  } else {
+-    // When borrowing an external broker off-thread (TurbolevFrontendPipeline),
+-    // use the SharedFunctionInfo and BytecodeArray handles pinned on the main
+-    // thread rather than re-reading them concurrently from the JSFunction.
+-    toplevel_compilation_unit_ = MaglevCompilationUnit::New(
+-        zone(), this, function, shared.ToHandleChecked(),
+-        bytecode.ToHandleChecked());
+-  }
++          function->shared()->function_literal_id(kRelaxedLoad))),
++      owns_broker_(true),
++      is_turbolev_(false),
++      flags_(CompilationFlags::ForMaglev()),
++      specialize_to_function_context_(
++          SpecializeToFunctionContext(isolate, osr_offset, function)) {
++  canonical_handles_ = std::make_unique<CanonicalHandlesMap>(
++      isolate->heap(), ZoneAllocationPolicy(&zone_));
++  compiler::CurrentHeapBrokerScope current_broker(broker_);
++
++  MaglevCompilationHandleScope compilation(isolate, this);
++
++  compiler::CompilationDependencies* deps =
++      zone()->New<compiler::CompilationDependencies>(broker(), zone());
++  USE(deps);  // The deps register themselves in the heap broker.
++
++  broker()->AttachCompilationInfo(this);
++
++  // Heap broker initialization may already use IsPendingAllocation.
++  isolate->heap()->PublishMainThreadPendingAllocations();
++  broker()->InitializeAndStartSerializing(
++      direct_handle(function->native_context(), isolate));
++  broker()->StopSerializing();
++
++  // Serialization may have allocated.
++  isolate->heap()->PublishMainThreadPendingAllocations();
++
++  toplevel_compilation_unit_ =
++      MaglevCompilationUnit::New(zone(), this, function);
++
++  InitTracingAndSourcePositions(isolate);
++}
++
++MaglevCompilationInfo::MaglevCompilationInfo(
++    Isolate* isolate, compiler::JSHeapBroker* broker,
++    IndirectHandle<JSFunction> function,
++    IndirectHandle<SharedFunctionInfo> shared,
++    IndirectHandle<BytecodeArray> bytecode, BytecodeOffset osr_offset,
++    bool specialize_to_function_context, std::string function_name)
++    : zone_(isolate->allocator(), kMaglevZoneName),
++      broker_(broker),
++      toplevel_function_(function),
++      function_name_(std::move(function_name)),
++      osr_offset_(osr_offset),
++      trace_id_(static_cast<uint16_t>(
++          reinterpret_cast<uint64_t>(this) ^ function.address() ^
++          shared->function_literal_id(kRelaxedLoad))),
++      owns_broker_(false),
++      is_turbolev_(true),
++      flags_(CompilationFlags::ForTurbolev()),
++      specialize_to_function_context_(
++          osr_offset == BytecodeOffset::None() &&
++          v8_flags.maglev_function_context_specialization &&
++          specialize_to_function_context) {
++  toplevel_compilation_unit_ =
++      MaglevCompilationUnit::New(zone(), this, function, shared, bytecode);
++
++  InitTracingAndSourcePositions(isolate);
++}
+ 
++void MaglevCompilationInfo::InitTracingAndSourcePositions(Isolate* isolate) {
+   if (FlagsMightEnableMaglevTracing()) {
+     is_tracing_enabled_ =
+         toplevel_compilation_unit_->shared_function_info()
+             .object()
+-            ->PassesFilter(is_turbolev ? v8_flags.trace_turbo_filter
+-                                       : v8_flags.maglev_print_filter);
++            ->PassesFilter(is_turbolev_ ? v8_flags.trace_turbo_filter
++                                        : v8_flags.maglev_print_filter);
+   }
+ 
+   collect_source_positions_ = isolate->NeedsDetailedOptimizedCodeLineInfo();
+diff --git a/src/maglev/maglev-compilation-info.h b/src/maglev/maglev-compilation-info.h
+index b58b6014e3f646207f0ff38320c715e69d784ebf..3d4fa53b87697b5248ffcf1055e3b391633f566c 100644
+--- a/src/maglev/maglev-compilation-info.h
++++ b/src/maglev/maglev-compilation-info.h
+@@ -135,8 +135,8 @@ class MaglevCompilationInfo final {
+       bool specialize_to_function_context, std::string function_name) {
+     // Doesn't use make_unique due to the private ctor.
+     return std::unique_ptr<MaglevCompilationInfo>(new MaglevCompilationInfo(
+-        isolate, function, osr_offset, broker, specialize_to_function_context,
+-        /*is_turbolev=*/true, std::move(function_name), shared, bytecode));
++        isolate, broker, function, shared, bytecode, osr_offset,
++        specialize_to_function_context, std::move(function_name)));
+   }
+   static std::unique_ptr<MaglevCompilationInfo> New(
+       Isolate* isolate, IndirectHandle<JSFunction> function,
+@@ -215,15 +215,21 @@ class MaglevCompilationInfo final {
+   }
+ 
+  private:
++  // Main-thread Maglev constructor (owns its JSHeapBroker).
++  V8_EXPORT_PRIVATE MaglevCompilationInfo(Isolate* isolate,
++                                          IndirectHandle<JSFunction> function,
++                                          BytecodeOffset osr_offset);
++
++  // Off-thread Turbolev constructor (borrows Turboshaft's JSHeapBroker and
++  // uses the SharedFunctionInfo and BytecodeArray pinned on the main thread).
+   V8_EXPORT_PRIVATE MaglevCompilationInfo(
+-      Isolate* isolate, IndirectHandle<JSFunction> function,
+-      BytecodeOffset osr_offset,
+-      std::optional<compiler::JSHeapBroker*> broker = std::nullopt,
+-      std::optional<bool> specialize_to_function_context = std::nullopt,
+-      bool is_turbolev = false,
+-      std::optional<std::string> function_name = std::nullopt,
+-      MaybeIndirectHandle<SharedFunctionInfo> shared = {},
+-      MaybeIndirectHandle<BytecodeArray> bytecode = {});
++      Isolate* isolate, compiler::JSHeapBroker* broker,
++      IndirectHandle<JSFunction> function,
++      IndirectHandle<SharedFunctionInfo> shared,
++      IndirectHandle<BytecodeArray> bytecode, BytecodeOffset osr_offset,
++      bool specialize_to_function_context, std::string function_name);
++
++  void InitTracingAndSourcePositions(Isolate* isolate);
+ 
+   // Storing the raw pointer to the CanonicalHandlesMap is generally not safe.
+   // Use DetachCanonicalHandles() to transfer ownership instead.
+@@ -251,7 +257,7 @@ class MaglevCompilationInfo final {
+ 
+   // When this MaglevCompilationInfo is created to be used in Turboshaft's
+   // frontend, {is_turbolev} is true.
+-  bool is_turbolev_ = false;
++  const bool is_turbolev_;
+ 
+   // True if some inlinees were skipped due to total size constraints.
+   bool could_not_inline_all_candidates_ = false;
