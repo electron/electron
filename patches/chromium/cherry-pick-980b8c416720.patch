@@ -129,7 +129,7 @@ index ed6375d80497552f8553061944203bac98cee56d..99785c1060f2df1ce1db3df933dfae23
  LayoutObject* LayoutObject::CreateObject(Element* element,
                                           const ComputedStyle& style) {
 diff --git a/third_party/blink/renderer/core/layout/layout_object.h b/third_party/blink/renderer/core/layout/layout_object.h
-index b0569770126f18d9442208930bbe7271122f0382..61d63dca814d110c2a9561def1a8c15efd7b7dd8 100644
+index 41927278f8d47a01d3e3feb495def0dde432f638..210357f0f5355d62b76693dc9205fbc58e14a7de 100644
 --- a/third_party/blink/renderer/core/layout/layout_object.h
 +++ b/third_party/blink/renderer/core/layout/layout_object.h
 @@ -499,6 +499,19 @@ class CORE_EXPORT LayoutObject : public GarbageCollected<LayoutObject>,
