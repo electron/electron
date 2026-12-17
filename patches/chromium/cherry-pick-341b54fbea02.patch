@@ -30,11 +30,11 @@ Commit-Queue: Koji Ishii <kojii@chromium.org>
 Cr-Commit-Position: refs/heads/main@{#1759638}
 
 diff --git a/third_party/blink/renderer/core/layout/inline/inline_node_test.cc b/third_party/blink/renderer/core/layout/inline/inline_node_test.cc
-index 3427a8cef9f7e7eff7020e22c8d11815e2172898..9d84fbdd738d460bbcceaa9532aab9718acdf2f6 100644
+index 4a553c7981284250a264c40fe56d2113f0614a06..361c72ef8fa81349839d75985e9ef1058fb7a4f7 100644
 --- a/third_party/blink/renderer/core/layout/inline/inline_node_test.cc
 +++ b/third_party/blink/renderer/core/layout/inline/inline_node_test.cc
-@@ -1814,4 +1814,62 @@ TEST_F(InlineNodeTest, NestedRubyMinMaxCrash) {
-   // Pass if no crash in ComputeContentSize().
+@@ -1855,4 +1855,62 @@ TEST_F(InlineNodeTest, HasBlockLevelText) {
+   EXPECT_FALSE(normal_data->HasBlockLevelText());
  }
  
 +// crbug.com/591900986
@@ -156,10 +156,10 @@ index 2bb76d7fa9eaf2acd681354ca83b3a312e60fd96..e7be8063270b86697de7ecc7059c2498
  
    // Propagate the need to notify ancestors down into any
 diff --git a/third_party/blink/renderer/platform/runtime_enabled_features.json5 b/third_party/blink/renderer/platform/runtime_enabled_features.json5
-index 0c3866faec0a9b4d7952d1202fd6a83bd45ce7e0..3426f642802f3f7b01a06f52606a5a5496d7a143 100644
+index 412f852a65235adf2ebefe0f256f17a6c8a96a56..3353636991fbc88130ae5161ef281f22b022f610 100644
 --- a/third_party/blink/renderer/platform/runtime_enabled_features.json5
 +++ b/third_party/blink/renderer/platform/runtime_enabled_features.json5
-@@ -4380,6 +4380,13 @@
+@@ -4393,6 +4393,13 @@
      {
        name: "LayoutIgnoreMarginsForSticky",
      },
