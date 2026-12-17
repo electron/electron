@@ -786,6 +786,7 @@ class WebContents final : public gin::Wrappable<WebContents>,
 
   void Dispose();
   void DetachNativeCallbacks();
+  static void RemoveFromOuterFrame(content::WebContents* web_contents);
 
   // Posted from PrimaryMainFrameRenderProcessGone(); see the comment there.
   void EmitRenderProcessGone(base::TerminationStatus status, int exit_code);
