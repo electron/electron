@@ -65,10 +65,10 @@ index 8367b9d8667f5169b616a14ae0bb1aaea6dd14e3..94db8616003719de107d76cc8e60c874
  
  void InputRouterImpl::SetMovementXYForTouchPoints(blink::WebTouchEvent* event) {
 diff --git a/components/input/input_router_impl.h b/components/input/input_router_impl.h
-index 073dfc027243f3290cc1dd83f63b61c9f4f1b473..640fb965e12fcac99fa22dcd038385ad13e33e13 100644
+index 9b496840f628ad926443b5269d79b28790b94c8f..3d4299e900ce95eecd7982686bb22a91ad5e164a 100644
 --- a/components/input/input_router_impl.h
 +++ b/components/input/input_router_impl.h
-@@ -108,7 +108,8 @@ class COMPONENT_EXPORT(INPUT) InputRouterImpl
+@@ -104,7 +104,8 @@ class COMPONENT_EXPORT(INPUT) InputRouterImpl
    void SetMouseCapture(bool capture) override;
    void SetAutoscrollSelectionActiveInMainFrame(
        bool autoscroll_selection) override;
@@ -185,7 +185,7 @@ index b2830eeb7305d1a891c15027a51faebf64a61e86..ecb89aab8d3f3af68afc93afb302ad50
        bool unadjusted_movement,
        input::InputRouterImpl::RequestMouseLockCallback response) override;
 diff --git a/content/browser/web_contents/web_contents_impl.cc b/content/browser/web_contents/web_contents_impl.cc
-index 3dbff05cf027f80b95b1fce3746f2587ed421832..54940b0568f2609981b8346dbb74b3971210391d 100644
+index 0226e114380ef04036e9ed6dbd38c358fe0b6e5c..cbe90577fa13a9504ac689636b0cfa2ee304ef7f 100644
 --- a/content/browser/web_contents/web_contents_impl.cc
 +++ b/content/browser/web_contents/web_contents_impl.cc
 @@ -5710,6 +5710,7 @@ blink::mojom::ApplicationContext WebContentsImpl::GetApplicationContext()
@@ -216,7 +216,7 @@ index 3dbff05cf027f80b95b1fce3746f2587ed421832..54940b0568f2609981b8346dbb74b397
      observers_.NotifyObservers(&WebContentsObserver::PointerLockRequested);
      delegate->RequestPointerLock(this, user_gesture, last_unlocked_by_target);
    } else {
-@@ -10775,9 +10786,22 @@ bool WebContentsImpl::HasPointerLockWidgetInParentChain() {
+@@ -10770,9 +10781,22 @@ bool WebContentsImpl::HasPointerLockWidgetInParentChain() {
    return false;
  }
  
@@ -306,10 +306,10 @@ index ea404c111af535a60ee9dd4fc9c50375fc12f98e..893ff8452340f7018ddd4d4941b01533
            pending_remote<blink.mojom.PointerLockContext>? context);
  };
 diff --git a/third_party/blink/renderer/core/frame/web_frame_widget_impl.cc b/third_party/blink/renderer/core/frame/web_frame_widget_impl.cc
-index 7a2bdbc3facd9796acd2e50242e88422f414f88e..5e7241840ee75f8d1da1215f5946ce5d2c896b59 100644
+index 45e971e6749f9a13efec09ea2dbd0b09117b0adc..07efff23ad819ba04a9dff8885140f9b4df2a17d 100644
 --- a/third_party/blink/renderer/core/frame/web_frame_widget_impl.cc
 +++ b/third_party/blink/renderer/core/frame/web_frame_widget_impl.cc
-@@ -3986,6 +3986,7 @@ void WebFrameWidgetImpl::CancelComposition() {
+@@ -3988,6 +3988,7 @@ void WebFrameWidgetImpl::CancelComposition() {
  }
  
  void WebFrameWidgetImpl::RequestMouseLock(
@@ -317,7 +317,7 @@ index 7a2bdbc3facd9796acd2e50242e88422f414f88e..5e7241840ee75f8d1da1215f5946ce5d
      bool has_transient_user_activation,
      bool request_unadjusted_movement,
      mojom::blink::WidgetInputHandlerHost::RequestMouseLockCallback callback) {
-@@ -3999,7 +4000,7 @@ void WebFrameWidgetImpl::RequestMouseLock(
+@@ -4001,7 +4002,7 @@ void WebFrameWidgetImpl::RequestMouseLock(
    // callback. It does share the same signature as the mojo definition
    // for simplicity.
    if (host) {
@@ -327,10 +327,10 @@ index 7a2bdbc3facd9796acd2e50242e88422f414f88e..5e7241840ee75f8d1da1215f5946ce5d
    }
  }
 diff --git a/third_party/blink/renderer/core/frame/web_frame_widget_impl.h b/third_party/blink/renderer/core/frame/web_frame_widget_impl.h
-index 1667edcba224996746af5cb1724724412ebd31b3..bcfc882ea690b620cac21894e9e60a0c8d453386 100644
+index eb66f585c4e0bbb00da8c3a011dcb7b1044f2171..132147d30d203b026e28a2e1b065fc587c760fbc 100644
 --- a/third_party/blink/renderer/core/frame/web_frame_widget_impl.h
 +++ b/third_party/blink/renderer/core/frame/web_frame_widget_impl.h
-@@ -342,6 +342,7 @@ class CORE_EXPORT WebFrameWidgetImpl
+@@ -344,6 +344,7 @@ class CORE_EXPORT WebFrameWidgetImpl
    Vector<ui::mojom::blink::ImeTextSpanInfoPtr> GetImeTextSpansInfo(
        const std::vector<ui::ImeTextSpan>& ime_text_spans) override;
    void RequestMouseLock(

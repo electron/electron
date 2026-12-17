@@ -58,7 +58,7 @@ system font by checking if it's kCTFontPriorityAttribute is set to
 system priority.
 
 diff --git a/base/BUILD.gn b/base/BUILD.gn
-index a68523d45b3d79c229d0b62452700f1aeb8a0acb..83a4d6037716875b54f88def5d73afc0db3fb844 100644
+index 40958cc4d51ad57e9ce838a89e441a72bd6443fa..83b3b1fc829a2704ad3da4861b84096a4302c37a 100644
 --- a/base/BUILD.gn
 +++ b/base/BUILD.gn
 @@ -1168,6 +1168,7 @@ _base = {
@@ -137,10 +137,10 @@ index 2df2324e0a62b10d209a7db97832cb63b85ae385..d0009426e849de20f9f8c4837fcd96a3
  }
  
 diff --git a/base/allocator/partition_allocator/src/partition_alloc/BUILD.gn b/base/allocator/partition_allocator/src/partition_alloc/BUILD.gn
-index 914cc90fc1020ee37fdebfa9a2a5b7440f21695e..5a3f99f217ab99064be3e9623c931fb6423bdf1f 100644
+index 65af7214cc0b595390700eb87fe5b88c1b07866a..2dda4fdb028399038ea9182d313628648e0da135 100644
 --- a/base/allocator/partition_allocator/src/partition_alloc/BUILD.gn
 +++ b/base/allocator/partition_allocator/src/partition_alloc/BUILD.gn
-@@ -1055,6 +1055,7 @@ if (is_clang_or_gcc) {
+@@ -1057,6 +1057,7 @@ if (is_clang_or_gcc) {
        ":allocator_base",
        ":allocator_core",
        ":buildflags",
@@ -451,10 +451,10 @@ index 5c6f4c37205de6d7cfb91c837ad4586473cf2fdb..551dc7a0e71711eee9d5176a33b345b8
  @end
 +#endif
 diff --git a/components/remote_cocoa/app_shim/application_bridge.mm b/components/remote_cocoa/app_shim/application_bridge.mm
-index 3e903440f36b99ce505ca256c50e31616413cc41..fa2972340e1e6468dd55173453157abaa45652cc 100644
+index f63be13ef2e167dfd519e74d6689199604a404e3..edac5d3744774b5be12c5a249bf4c0079b179157 100644
 --- a/components/remote_cocoa/app_shim/application_bridge.mm
 +++ b/components/remote_cocoa/app_shim/application_bridge.mm
-@@ -13,6 +13,7 @@
+@@ -14,6 +14,7 @@
  #include "components/remote_cocoa/app_shim/native_widget_ns_window_bridge.h"
  #include "components/remote_cocoa/app_shim/native_widget_ns_window_host_helper.h"
  #include "components/system_media_controls/mac/remote_cocoa/system_media_controls_bridge.h"
@@ -462,7 +462,7 @@ index 3e903440f36b99ce505ca256c50e31616413cc41..fa2972340e1e6468dd55173453157aba
  #include "mojo/public/cpp/bindings/associated_remote.h"
  #include "mojo/public/cpp/bindings/self_owned_receiver.h"
  #include "ui/accelerated_widget_mac/window_resize_helper_mac.h"
-@@ -54,6 +55,7 @@
+@@ -55,6 +56,7 @@
  
    // NativeWidgetNSWindowHostHelper:
    id GetNativeViewAccessible() override {
@@ -470,7 +470,7 @@ index 3e903440f36b99ce505ca256c50e31616413cc41..fa2972340e1e6468dd55173453157aba
      if (!remote_accessibility_element_) {
        base::ProcessId browser_pid = base::kNullProcessId;
        std::vector<uint8_t> element_token;
-@@ -64,6 +66,9 @@ id GetNativeViewAccessible() override {
+@@ -65,6 +67,9 @@ id GetNativeViewAccessible() override {
            ui::RemoteAccessibility::GetRemoteElementFromToken(element_token);
      }
      return remote_accessibility_element_;
@@ -480,7 +480,7 @@ index 3e903440f36b99ce505ca256c50e31616413cc41..fa2972340e1e6468dd55173453157aba
    }
    void DispatchKeyEvent(ui::KeyEvent* event) override {
      bool event_handled = false;
-@@ -101,7 +106,9 @@ void GetWordAt(const gfx::Point& location_in_content,
+@@ -102,7 +107,9 @@ void GetWordAt(const gfx::Point& location_in_content,
    mojo::AssociatedRemote<mojom::TextInputHost> text_input_host_remote_;
  
    std::unique_ptr<NativeWidgetNSWindowBridge> bridge_;
@@ -1013,7 +1013,7 @@ index 1c0c4b21e381eeb5aed459950af315f4f1e40ab9..39d37b410cf804bf365931d5cad6ffa6
    return kAttributes;
  }
 diff --git a/content/browser/BUILD.gn b/content/browser/BUILD.gn
-index 375c5cf56bedb6440e33037cd87e0c8b8fccae7a..302e51833324383d85f871a0c65d9c397d19c0fa 100644
+index e2c45c2dd76a62ad0c8d273d0e2115331723cdad..273ef81a9020228f2fe83d166e2703c1ba259dde 100644
 --- a/content/browser/BUILD.gn
 +++ b/content/browser/BUILD.gn
 @@ -396,6 +396,7 @@ source_set("browser") {
@@ -1134,7 +1134,7 @@ index 43f4081220c0b0acb87132bef5222eacfee17eee..c989af5ae58e9745565b1cc40fe3ba42
  
  ///////////////////////////////////////////////////////////////////////////////
 diff --git a/content/common/BUILD.gn b/content/common/BUILD.gn
-index f2af798caa6023b22e21f413892d524ed92650d7..f74b4aa354942709c6d975808e9eb4472011ade2 100644
+index 5fd5a444c652768217ebe4e5dbc9a9b053ad8b5e..01f94116655b6525ec2a914ac0644c0fd72b948e 100644
 --- a/content/common/BUILD.gn
 +++ b/content/common/BUILD.gn
 @@ -279,6 +279,7 @@ source_set("common") {
@@ -1265,7 +1265,7 @@ index 3e7f7d0491cfa28205205799d88f97bbb8885d58..c9b83f7286d115720d6a024e5f4cbef8
  
    if (is_chromeos) {
 diff --git a/content/web_test/BUILD.gn b/content/web_test/BUILD.gn
-index 4c7895db99898f923fad9dde8054f392fca39692..b16f4e8352084a2b958276b8bfd2fd766cecfe72 100644
+index 2ffd354eb5c8697f2f7a90c25f01bc8fc3c4a71b..28212f184af19d8c1e67b4802eefd3969a874967 100644
 --- a/content/web_test/BUILD.gn
 +++ b/content/web_test/BUILD.gn
 @@ -220,6 +220,7 @@ static_library("web_test_browser") {
@@ -1347,7 +1347,7 @@ index bb3b095e8a67bed7c73acce16f62dcae2235d111..cd99da5c00a13983cd8b0a5019d4603a
      if (is_ios) {
        sources += [ "image_transport_surface_ios.mm" ]
 diff --git a/gpu/ipc/service/image_transport_surface_overlay_mac.h b/gpu/ipc/service/image_transport_surface_overlay_mac.h
-index 6ea6c1130663f04ee766750dde257f3cc701a5b0..355930d10267b8c2c95c320c6d154080bb15079f 100644
+index e51d10bf532eb63a9ebc8f053419760e78379a61..d7ea41f9fe6edc5c5918c6d7892a602781df0689 100644
 --- a/gpu/ipc/service/image_transport_surface_overlay_mac.h
 +++ b/gpu/ipc/service/image_transport_surface_overlay_mac.h
 @@ -8,6 +8,7 @@
@@ -1959,7 +1959,7 @@ index 4b8ab883cfaa09b0a067287a6ae5dd7914f81fe7..5ef30af7392846f90a2c59f24e163e38
  }
  
 diff --git a/ui/accelerated_widget_mac/ca_layer_tree_coordinator.h b/ui/accelerated_widget_mac/ca_layer_tree_coordinator.h
-index 0cd9d96de17609451543c2ecec0d4e59c63c60f9..cf87c704194b246a801f55d9e231c4d4ddb8c774 100644
+index 2427eb01b0ebfb96e9029a292d17154349b1c33b..7c7b73174eb80e50ab68cb54c9c0ca219dff02bb 100644
 --- a/ui/accelerated_widget_mac/ca_layer_tree_coordinator.h
 +++ b/ui/accelerated_widget_mac/ca_layer_tree_coordinator.h
 @@ -8,13 +8,16 @@
@@ -1979,7 +1979,7 @@ index 0cd9d96de17609451543c2ecec0d4e59c63c60f9..cf87c704194b246a801f55d9e231c4d4
  @class CALayer;
  @protocol MTLDevice;
  
-@@ -128,7 +131,9 @@ class ACCELERATED_WIDGET_MAC_EXPORT CALayerTreeCoordinator {
+@@ -132,7 +135,9 @@ class ACCELERATED_WIDGET_MAC_EXPORT CALayerTreeCoordinator {
    // both the current tree and the pending trees.
    size_t presented_ca_layer_trees_max_length_ = 2;
  
@@ -1990,7 +1990,7 @@ index 0cd9d96de17609451543c2ecec0d4e59c63c60f9..cf87c704194b246a801f55d9e231c4d4
    // The root CALayer to display the current frame. This does not change
    // over the lifetime of the object.
 diff --git a/ui/accelerated_widget_mac/ca_layer_tree_coordinator.mm b/ui/accelerated_widget_mac/ca_layer_tree_coordinator.mm
-index aab161597d21e7b1b8f743618c5aad357dbe0d72..df5d74bbbe7689e41cada1acdb391dfdd58fb6e9 100644
+index 7fbcb6ad31f76f77c828fce7fd421bfa1d04e877..359620cc3c323e9f118de52b67ebbbcaac580436 100644
 --- a/ui/accelerated_widget_mac/ca_layer_tree_coordinator.mm
 +++ b/ui/accelerated_widget_mac/ca_layer_tree_coordinator.mm
 @@ -11,6 +11,7 @@
@@ -2001,7 +2001,7 @@ index aab161597d21e7b1b8f743618c5aad357dbe0d72..df5d74bbbe7689e41cada1acdb391dfd
  #include "ui/accelerated_widget_mac/ca_renderer_layer_tree.h"
  #include "ui/base/cocoa/animation_utils.h"
  #include "ui/base/cocoa/remote_layer_api.h"
-@@ -158,6 +159,7 @@
+@@ -163,6 +164,7 @@
  }
  
  void CALayerTreeCoordinator::EnsureCAContextAndRootLayer() {
@@ -2009,7 +2009,7 @@ index aab161597d21e7b1b8f743618c5aad357dbe0d72..df5d74bbbe7689e41cada1acdb391dfd
    if (!allow_remote_layers_) {
      return;
    }
-@@ -192,6 +194,7 @@
+@@ -197,6 +199,7 @@
      ca_context_.layer = root_ca_layer_;
  #endif  // !BUILDFLAG(IS_IOS) || BUILDFLAG(IS_IOS_TVOS)
    }
@@ -2017,7 +2017,7 @@ index aab161597d21e7b1b8f743618c5aad357dbe0d72..df5d74bbbe7689e41cada1acdb391dfd
  }
  
  void CALayerTreeCoordinator::CommitPresentedFrameToCA(
-@@ -222,11 +225,13 @@
+@@ -228,11 +231,13 @@
    if (has_resized_since_last_swap_) {
      // Create a new CAContext for the new size. This allows new frame update at
      // the new size to be atomic with things like resizing the NSWindow.
@@ -2031,7 +2031,7 @@ index aab161597d21e7b1b8f743618c5aad357dbe0d72..df5d74bbbe7689e41cada1acdb391dfd
      has_resized_since_last_swap_ = false;
    }
  #endif
-@@ -249,10 +254,13 @@
+@@ -255,10 +260,13 @@
      TRACE_EVENT_INSTANT("test_gpu", "SwapBuffers", "GLImpl",
                          static_cast<int>(gl::GetGLImplementation()), "width",
                          pixel_size_.width());
@@ -2089,7 +2089,7 @@ index 6c920a2922abf311360538d7aa74cb99152d88d8..80e3feb85a1e802e7744ff019c330f21
  
      if (is_ios) {
 diff --git a/ui/accessibility/platform/browser_accessibility_manager_mac.mm b/ui/accessibility/platform/browser_accessibility_manager_mac.mm
-index e0600bc31a8cd138bca38293a2ec35aeb4173c62..1b8aabe15280c6b1d492b5defa829000eac59a33 100644
+index d9c335f42bbfa87766fec3431bd9bff8d765eeca..315238fc3fc744c615d8caf2f60332ef3b9862b6 100644
 --- a/ui/accessibility/platform/browser_accessibility_manager_mac.mm
 +++ b/ui/accessibility/platform/browser_accessibility_manager_mac.mm
 @@ -17,6 +17,7 @@
@@ -2100,8 +2100,8 @@ index e0600bc31a8cd138bca38293a2ec35aeb4173c62..1b8aabe15280c6b1d492b5defa829000
  #include "ui/accelerated_widget_mac/accelerated_widget_mac.h"
  #include "ui/accessibility/accessibility_features.h"
  #include "ui/accessibility/ax_role_properties.h"
-@@ -25,7 +26,9 @@
- #include "ui/accessibility/platform/ax_private_webkit_constants_mac.h"
+@@ -27,7 +28,9 @@
+ #include "ui/accessibility/platform/ax_utils_mac.h"
  #import "ui/accessibility/platform/browser_accessibility_cocoa.h"
  #import "ui/accessibility/platform/browser_accessibility_mac.h"
 +#if !IS_MAS_BUILD()
@@ -2110,7 +2110,7 @@ index e0600bc31a8cd138bca38293a2ec35aeb4173c62..1b8aabe15280c6b1d492b5defa829000
  
  using base::apple::CFToNSPtrCast;
  using base::apple::ObjCCast;
-@@ -257,6 +260,7 @@ void PostAnnouncementNotification(NSString* announcement,
+@@ -262,6 +265,7 @@ void PostAnnouncementNotification(NSString* announcement,
          return;
        }
  
@@ -2118,7 +2118,7 @@ index e0600bc31a8cd138bca38293a2ec35aeb4173c62..1b8aabe15280c6b1d492b5defa829000
        BrowserAccessibilityManager* root_manager = GetManagerForRootFrame();
        if (root_manager) {
          BrowserAccessibilityManagerMac* root_manager_mac =
-@@ -279,6 +283,7 @@ void PostAnnouncementNotification(NSString* announcement,
+@@ -284,6 +288,7 @@ void PostAnnouncementNotification(NSString* announcement,
            return;
          }
        }
@@ -2126,7 +2126,7 @@ index e0600bc31a8cd138bca38293a2ec35aeb4173c62..1b8aabe15280c6b1d492b5defa829000
  
        // Use native VoiceOver support for live regions.
        BrowserAccessibilityCocoa* retained_node = native_node;
-@@ -785,6 +790,7 @@ void PostAnnouncementNotification(NSString* announcement,
+@@ -836,6 +841,7 @@ void PostAnnouncementNotification(NSString* announcement,
      return window == [NSApp accessibilityFocusedWindow];
    }
  
@@ -2134,7 +2134,7 @@ index e0600bc31a8cd138bca38293a2ec35aeb4173c62..1b8aabe15280c6b1d492b5defa829000
    // TODO(accessibility): We need a solution to the problem described below.
    // If the window is NSAccessibilityRemoteUIElement, there are some challenges:
    // 1. NSApp is the browser which spawned the PWA, and what it considers the
-@@ -813,6 +819,7 @@ void PostAnnouncementNotification(NSString* announcement,
+@@ -864,6 +870,7 @@ void PostAnnouncementNotification(NSString* announcement,
    if ([window isKindOfClass:[NSAccessibilityRemoteUIElement class]]) {
      return true;
    }
@@ -2309,7 +2309,7 @@ index a5c9ec3f744276263d6f4edeb23de41a786ee623..48711ac3162082b9638e5c53ff54d154
      deps += [ "//build:ios_buildflags" ]
    }
 diff --git a/ui/display/mac/ca_display_link_mac.mm b/ui/display/mac/ca_display_link_mac.mm
-index 9a673f635a0fc84c5d2b988baf0b033f8d8b8936..fefe192d64d657f61bee716834de3ed8e1dc0efd 100644
+index 025a63d83b800ceda932f9d33fdb44f339cd408c..c64c57759b069b9fc8cbc27a6ce5e95cbd35cfa3 100644
 --- a/ui/display/mac/ca_display_link_mac.mm
 +++ b/ui/display/mac/ca_display_link_mac.mm
 @@ -28,15 +28,18 @@
@@ -2331,7 +2331,7 @@ index 9a673f635a0fc84c5d2b988baf0b033f8d8b8936..fefe192d64d657f61bee716834de3ed8
  
  // Undocumented SkyLight framework functions.
  // SLSGetDisplayLink() is a private function (SPI) that creates a CADisplayLink
-@@ -390,6 +393,15 @@ void RecordWindowServerEventPumpResult(
+@@ -421,6 +424,15 @@ void RecordWindowServerEventPumpResult(
  
    weak_ptr_ = weak_factory_.GetWeakPtr();
  
@@ -2347,7 +2347,7 @@ index 9a673f635a0fc84c5d2b988baf0b033f8d8b8936..fefe192d64d657f61bee716834de3ed8
    base::Thread::Options thread_options;
    thread_options.message_pump_type = base::MessagePumpType::NS_RUNLOOP;
    thread_options.thread_type = base::ThreadType::kBackground;
-@@ -399,6 +411,7 @@ void RecordWindowServerEventPumpResult(
+@@ -430,6 +442,7 @@ void RecordWindowServerEventPumpResult(
        FROM_HERE,
        base::BindOnce(&WindowServerEventPumpThread::PumpWindowServerEvents,
                       base::Unretained(this)));
@@ -2355,7 +2355,7 @@ index 9a673f635a0fc84c5d2b988baf0b033f8d8b8936..fefe192d64d657f61bee716834de3ed8
  }
  
  // In a standard out-of-process GPU scenario,
-@@ -416,6 +429,7 @@ void RecordWindowServerEventPumpResult(
+@@ -447,6 +460,7 @@ void RecordWindowServerEventPumpResult(
  
    shutdown_ = true;
  
@@ -2363,7 +2363,7 @@ index 9a673f635a0fc84c5d2b988baf0b033f8d8b8936..fefe192d64d657f61bee716834de3ed8
    // Send an empty message to wake up the thread and quit the while loop.
    // See WindowServerEventPumpThread::PumpWindowServerEvents() for details.
    CGSConnectionID connection_id = CGSMainConnectionID();
-@@ -439,10 +453,12 @@ void RecordWindowServerEventPumpResult(
+@@ -470,10 +484,12 @@ void RecordWindowServerEventPumpResult(
          << "CGSGetEventPort() in ~WindowServerEventPumpThread failed. Error: "
          << err;
    }
@@ -2376,7 +2376,7 @@ index 9a673f635a0fc84c5d2b988baf0b033f8d8b8936..fefe192d64d657f61bee716834de3ed8
  void WindowServerEventPumpThread::PumpWindowServerEvents() {
    {
      TRACE_EVENT0("gpu",
-@@ -602,6 +618,7 @@ void RecordWindowServerEventPumpResult(
+@@ -633,6 +649,7 @@ void RecordWindowServerEventPumpResult(
      }
    }
  }
@@ -2415,7 +2415,7 @@ index 1f38d4a312b761a227b85e6098de13fa8252c8e6..99103d0539d405be8f2e2f092e620a68
    // Query the display's refresh rate. To get a float number such as 59.95Hz,
    // use 1.0/screen.minimumRefreshInterval instead of
 diff --git a/ui/gfx/BUILD.gn b/ui/gfx/BUILD.gn
-index 8577e8d91afb00196116be5a958b6ae951bd04d7..22044aebb11b40b608358e39e827b9db498cc116 100644
+index 66b06940658f410efbf0381e0d7bbc809bc54e3e..41e3b12d369bcf1000ed86f8b93e72ad53d12753 100644
 --- a/ui/gfx/BUILD.gn
 +++ b/ui/gfx/BUILD.gn
 @@ -302,6 +302,8 @@ component("gfx") {

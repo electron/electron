@@ -217,7 +217,7 @@ index 509d9d582f240c042eebdc615b013c94560bf6f7..6070b9f7af2be737e8cc00bc3245d23d
  
    sources -= blink_platform_avx_files
 diff --git a/third_party/blink/renderer/platform/geometry/contoured_rect.h b/third_party/blink/renderer/platform/geometry/contoured_rect.h
-index 23ad4ced56fde8a937e11fed330744fb2667e7e3..ff04ae103c5908d2127f0ece8c3162c6afda56b9 100644
+index 8e6932807d789d05eade86f8e81f18571786a311..374b189037f7ef06704ef2222c6db62cc1979df0 100644
 --- a/third_party/blink/renderer/platform/geometry/contoured_rect.h
 +++ b/third_party/blink/renderer/platform/geometry/contoured_rect.h
 @@ -52,19 +52,29 @@ class PLATFORM_EXPORT ContouredRect {
@@ -315,7 +315,7 @@ index aac33fed6b728961596ed73ef40caa1c711c5206..49cc2c8260ada3a5370e6cf47016b699
  
    auto draw_as_single_path = [&]() {
 diff --git a/third_party/blink/renderer/platform/runtime_enabled_features.json5 b/third_party/blink/renderer/platform/runtime_enabled_features.json5
-index ae6430a5dbc69d959876a010d3e19040fb54ca71..83cac866f5a1da4d7967e267bc77c259f05d6d58 100644
+index 49870bfabd07d6897c2fabd011ef63086d3dd838..878fa06838a64acd951ee9e52017c47e7f330481 100644
 --- a/third_party/blink/renderer/platform/runtime_enabled_features.json5
 +++ b/third_party/blink/renderer/platform/runtime_enabled_features.json5
 @@ -254,6 +254,10 @@

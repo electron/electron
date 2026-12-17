@@ -51,10 +51,10 @@ index 394a1ebb3d9e60cddab3fe0febd0864c332623da..68e70abbcf209f41294a45c08262226a
    // This may only be called on NetworkContexts created with the constructor
    // that calls MakeURLRequestContext().
 diff --git a/services/network/network_context.h b/services/network/network_context.h
-index 3fd6f81d86ec4659a08d652e53e15155769c440e..fc1bd7a5d9be84a27ea3bca432dc3a7dea7b8074 100644
+index c64cba0aa9c563b26acc0a71b9e109ea337cdd27..35deed1e8bbcbf4ef7a795427cf418e88c70723c 100644
 --- a/services/network/network_context.h
 +++ b/services/network/network_context.h
-@@ -401,6 +401,7 @@ class COMPONENT_EXPORT(NETWORK_SERVICE) NetworkContext
+@@ -402,6 +402,7 @@ class COMPONENT_EXPORT(NETWORK_SERVICE) NetworkContext
    GetIsolatedTransactionFactory(
        const base::UnguessableToken& throttling_profile_id,
        const GURL& url);

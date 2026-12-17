@@ -107,7 +107,7 @@ index 233f042c5e4c2a2aca2505a056a4e61232df93ef..564275a701cb9ae95b1eb5680c7850ea
                              mojom::blink::WantResultOption,
                              mojom::blink::PromiseResultOption,
 diff --git a/third_party/blink/renderer/core/frame/local_frame_mojo_handler.cc b/third_party/blink/renderer/core/frame/local_frame_mojo_handler.cc
-index f9023e723052b81d51c8a379b0f20b4d0f20c88b..983b6f124257a6ede5811fb618505300ce861835 100644
+index 74052de913a5b3fffcf19a988ba5ddfbaf1965cf..f686055d48c53f1f92b4cca1fe88b0a13d79b171 100644
 --- a/third_party/blink/renderer/core/frame/local_frame_mojo_handler.cc
 +++ b/third_party/blink/renderer/core/frame/local_frame_mojo_handler.cc
 @@ -1047,6 +1047,7 @@ void LocalFrameMojoHandler::JavaScriptExecuteRequestInIsolatedWorld(

@@ -7,10 +7,10 @@ Electron does not support Profiles, so we need to patch it out of any
 code that we use.
 
 diff --git a/chrome/browser/pdf/chrome_pdf_stream_delegate.cc b/chrome/browser/pdf/chrome_pdf_stream_delegate.cc
-index a709b55b61bc36c211a710c16d0c71625c7aaaf4..4a1ed5b4e97141e665b26841d3cfc52032b26d9c 100644
+index e7f4579d27a998a031c604396c6264b387a65010..4d9b336ace25817eca378770f44dc3265ad2e4b1 100644
 --- a/chrome/browser/pdf/chrome_pdf_stream_delegate.cc
 +++ b/chrome/browser/pdf/chrome_pdf_stream_delegate.cc
-@@ -46,6 +46,7 @@ namespace {
+@@ -45,6 +45,7 @@ namespace {
  // hierarchy is: enterprise policy > user choice > finch experiment.
  bool ShouldEnableSkiaRenderer(content::WebContents* contents) {
    CHECK(contents);
@@ -18,7 +18,7 @@ index a709b55b61bc36c211a710c16d0c71625c7aaaf4..4a1ed5b4e97141e665b26841d3cfc520
    const PrefService* prefs =
        Profile::FromBrowserContext(contents->GetBrowserContext())->GetPrefs();
  
-@@ -53,6 +54,7 @@ bool ShouldEnableSkiaRenderer(content::WebContents* contents) {
+@@ -52,6 +53,7 @@ bool ShouldEnableSkiaRenderer(content::WebContents* contents) {
    if (prefs->IsManagedPreference(prefs::kPdfUseSkiaRendererEnabled)) {
      return prefs->GetBoolean(prefs::kPdfUseSkiaRendererEnabled);
    }
@@ -26,7 +26,7 @@ index a709b55b61bc36c211a710c16d0c71625c7aaaf4..4a1ed5b4e97141e665b26841d3cfc520
  
    //  When the enterprise policy is not set, use finch/feature flag choice.
    return base::FeatureList::IsEnabled(
-@@ -64,6 +66,7 @@ bool ShouldEnableSkiaRenderer(content::WebContents* contents) {
+@@ -63,6 +65,7 @@ bool ShouldEnableSkiaRenderer(content::WebContents* contents) {
  // priority hierarchy is: enterprise policy > user choice > finch experiment.
  bool ShouldEnableXfaForms(content::WebContents* contents) {
    CHECK(contents);
@@ -34,7 +34,7 @@ index a709b55b61bc36c211a710c16d0c71625c7aaaf4..4a1ed5b4e97141e665b26841d3cfc520
    const PrefService* prefs =
        Profile::FromBrowserContext(contents->GetBrowserContext())->GetPrefs();
  
-@@ -71,6 +74,7 @@ bool ShouldEnableXfaForms(content::WebContents* contents) {
+@@ -70,6 +73,7 @@ bool ShouldEnableXfaForms(content::WebContents* contents) {
    if (prefs->IsManagedPreference(prefs::kPdfXfaFormsEnabled)) {
      return prefs->GetBoolean(prefs::kPdfXfaFormsEnabled);
    }
@@ -43,7 +43,7 @@ index a709b55b61bc36c211a710c16d0c71625c7aaaf4..4a1ed5b4e97141e665b26841d3cfc520
    //  When the enterprise policy is not set, use finch/feature flag choice.
    return base::FeatureList::IsEnabled(chrome_pdf::features::kPdfXfaSupport);
 diff --git a/chrome/browser/pdf/pdf_extension_util.cc b/chrome/browser/pdf/pdf_extension_util.cc
-index 0d61a6b4ad866ba259a174f67927df08d7df69d7..59ed0e5961c7926e10e2435bb56b059626552491 100644
+index b033800420299aee1a9fb0a78464d51597cd24c0..061496299d8d8338ac50092234c934e5993aa1a3 100644
 --- a/chrome/browser/pdf/pdf_extension_util.cc
 +++ b/chrome/browser/pdf/pdf_extension_util.cc
 @@ -16,8 +16,6 @@
@@ -55,7 +55,7 @@ index 0d61a6b4ad866ba259a174f67927df08d7df69d7..59ed0e5961c7926e10e2435bb56b0596
  #include "chrome/browser/profiles/profile.h"
  #include "chrome/common/chrome_features.h"
  #include "chrome/common/extensions/api/pdf_viewer_private.h"
-@@ -265,10 +263,13 @@ bool IsPrintingEnabled(content::BrowserContext* context) {
+@@ -263,10 +261,13 @@ bool IsPrintingEnabled(content::BrowserContext* context) {
  
  #if BUILDFLAG(ENABLE_PDF_INK2)
  bool IsPdfAnnotationsEnabledByPolicy(content::BrowserContext* context) {
@@ -69,7 +69,7 @@ index 0d61a6b4ad866ba259a174f67927df08d7df69d7..59ed0e5961c7926e10e2435bb56b0596
  }
  
  bool IsPdfInk2AnnotationsEnabled(content::BrowserContext* context) {
-@@ -374,7 +375,6 @@ base::DictValue GetStrings(PdfViewerContext context) {
+@@ -344,7 +345,6 @@ base::DictValue GetStrings(PdfViewerContext context) {
  
  base::DictValue GetAdditionalData(content::WebContents* web_contents) {
    content::BrowserContext* context = web_contents->GetBrowserContext();
@@ -77,7 +77,7 @@ index 0d61a6b4ad866ba259a174f67927df08d7df69d7..59ed0e5961c7926e10e2435bb56b0596
    // NOTE: This function should not include any data used for $i18n{}
    // replacements. The i18n string resources should be added using GetStrings()
    // above instead.
-@@ -384,10 +384,13 @@ base::DictValue GetAdditionalData(content::WebContents* web_contents) {
+@@ -354,10 +354,13 @@ base::DictValue GetAdditionalData(content::WebContents* web_contents) {
                 chrome_pdf::features::kPdfGetSaveDataInBlocks));
    dict.Set("pdfGlicSummarizeEnabled",
             ShouldShowGlicSummarizeButton(web_contents));
@@ -92,8 +92,8 @@ index 0d61a6b4ad866ba259a174f67927df08d7df69d7..59ed0e5961c7926e10e2435bb56b0596
    dict.Set(
        "pdfSearchifySaveEnabled",
        base::FeatureList::IsEnabled(chrome_pdf::features::kPdfSearchifySave));
-@@ -532,11 +535,13 @@ bool ShouldShowGlicSummarizeButton(content::WebContents* web_contents) {
-     }
+@@ -492,11 +495,13 @@ bool ShouldShowGlicSummarizeButton(content::WebContents* web_contents) {
+     return false;
    }
  
 +#if 0

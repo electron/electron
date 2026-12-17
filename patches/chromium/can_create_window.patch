@@ -12,10 +12,10 @@ that the new window is created in its own BrowsingInstance (and process).
 TODO(loc): this patch is currently broken.
 
 diff --git a/content/browser/renderer_host/render_frame_host_impl.cc b/content/browser/renderer_host/render_frame_host_impl.cc
-index 2df941289e863367623b4d1e7593de04e38eb8fc..ce15a05d50f072e402542a81ec3b9508c37edbb8 100644
+index f9a07d84cc2ab2faf6c8e5466f925bb2553ddd02..1a2e6fa4dae339901277246ae57bdad65def4cc3 100644
 --- a/content/browser/renderer_host/render_frame_host_impl.cc
 +++ b/content/browser/renderer_host/render_frame_host_impl.cc
-@@ -11364,8 +11364,9 @@ void RenderFrameHostImpl::CreateNewWindow(
+@@ -11352,8 +11352,9 @@ void RenderFrameHostImpl::CreateNewWindow(
        GetOutermostMainFrame()->GetLastCommittedURL(), last_committed_origin_,
        params->window_container_type, params->target_url,
        params->referrer.To<Referrer>(), params->frame_name, params->disposition,
@@ -27,7 +27,7 @@ index 2df941289e863367623b4d1e7593de04e38eb8fc..ce15a05d50f072e402542a81ec3b9508
  
    // If this frame isn't allowed to create a window, return early (before we
    // consume transient user activation).
-@@ -11374,6 +11375,11 @@ void RenderFrameHostImpl::CreateNewWindow(
+@@ -11362,6 +11363,11 @@ void RenderFrameHostImpl::CreateNewWindow(
      return;
    }
  
@@ -40,7 +40,7 @@ index 2df941289e863367623b4d1e7593de04e38eb8fc..ce15a05d50f072e402542a81ec3b9508
    // important to do this before we return from the |opener_suppressed| case
    // below.
 diff --git a/content/browser/web_contents/web_contents_impl.cc b/content/browser/web_contents/web_contents_impl.cc
-index fea5332ecae7d04c29c4840ab4df86c6e536980e..db2ffe374b488e6d4fe7f072b6d6591a812238d9 100644
+index 89e079bcdc9a0b67bec23424a4916dfd257ad1d3..fc988388e9ab6fb9262dcda8a545f9fb3588a037 100644
 --- a/content/browser/web_contents/web_contents_impl.cc
 +++ b/content/browser/web_contents/web_contents_impl.cc
 @@ -6017,6 +6017,10 @@ FrameTree* WebContentsImpl::CreateNewWindow(

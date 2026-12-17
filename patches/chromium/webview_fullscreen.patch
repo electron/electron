@@ -15,10 +15,10 @@ Note that we also need to manually update embedder's
 `api::WebContents::IsFullscreenForTabOrPending` value.
 
 diff --git a/content/browser/renderer_host/render_frame_host_impl.cc b/content/browser/renderer_host/render_frame_host_impl.cc
-index ce15a05d50f072e402542a81ec3b9508c37edbb8..b29340b21b4a59428663699c71fd80738e1a6818 100644
+index 1a2e6fa4dae339901277246ae57bdad65def4cc3..445afd10306c449f44a0b71848acdaed89acee29 100644
 --- a/content/browser/renderer_host/render_frame_host_impl.cc
 +++ b/content/browser/renderer_host/render_frame_host_impl.cc
-@@ -10225,6 +10225,17 @@ void RenderFrameHostImpl::EnterFullscreen(
+@@ -10224,6 +10224,17 @@ void RenderFrameHostImpl::EnterFullscreen(
      }
    }
  
@@ -37,7 +37,7 @@ index ce15a05d50f072e402542a81ec3b9508c37edbb8..b29340b21b4a59428663699c71fd8073
    // that can destroy this object. For example, focusing the window
    // synchronously notifies window activation observers, which can end up
 diff --git a/content/browser/web_contents/web_contents_impl.cc b/content/browser/web_contents/web_contents_impl.cc
-index a1a5c8cd74a59eb7668f0f77577a11465f67bbd6..91915cd30b0ee83ddf651caf0d8cccdf2908302e 100644
+index 4b0c16e92f54cf34148816c86ea286eee9afc099..20be579c236a21f9578bb14cd6026f649e4113d8 100644
 --- a/content/browser/web_contents/web_contents_impl.cc
 +++ b/content/browser/web_contents/web_contents_impl.cc
 @@ -5018,21 +5018,28 @@ KeyboardEventProcessingResult WebContentsImpl::PreHandleKeyboardEvent(
