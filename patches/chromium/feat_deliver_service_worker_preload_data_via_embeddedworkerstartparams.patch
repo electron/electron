@@ -16,10 +16,10 @@ WebServiceWorkerContextProxy::ElectronPreloadData() getter backed by
 WorkerGlobalScope.
 
 diff --git a/content/browser/service_worker/service_worker_version.cc b/content/browser/service_worker/service_worker_version.cc
-index 998b159a90370ef7975831595e38b3f73083fb69..77a5ad3770f7c72aa5c27c70b362a66ce02f639c 100644
+index 810a76c17b58a3aa7e776cc3331a0349006fc279..25ad06fe6906509c59cd8d9dab7ef8128c00b715 100644
 --- a/content/browser/service_worker/service_worker_version.cc
 +++ b/content/browser/service_worker/service_worker_version.cc
-@@ -2968,6 +2968,12 @@ void ServiceWorkerVersion::StartWorkerInternal() {
+@@ -3094,6 +3094,12 @@ void ServiceWorkerVersion::StartWorkerInternal() {
    params->ukm_source_id = ukm_source_id_;
    params->storage_key = key_;
  
@@ -33,10 +33,10 @@ index 998b159a90370ef7975831595e38b3f73083fb69..77a5ad3770f7c72aa5c27c70b362a66c
    if (policy_container_host_) {
      params->policy_container =
 diff --git a/content/public/browser/content_browser_client.cc b/content/public/browser/content_browser_client.cc
-index d6be44e7e4953bf52f43c6579f4d54dca9ca7f0f..64297cb52f5580f5de64ed71ac511157da60d4da 100644
+index 1f818f15b84a77df8a4b360f3f8fc1539e8a4878..6d7d8db9f135eba48c8fa1b5076c28f51d32174f 100644
 --- a/content/public/browser/content_browser_client.cc
 +++ b/content/public/browser/content_browser_client.cc
-@@ -851,6 +851,13 @@ ContentBrowserClient::GetExtraCreateNewWindowReplyData(
+@@ -855,6 +855,13 @@ ContentBrowserClient::GetExtraCreateNewWindowReplyData(
    return std::nullopt;
  }
  
@@ -51,10 +51,10 @@ index d6be44e7e4953bf52f43c6579f4d54dca9ca7f0f..64297cb52f5580f5de64ed71ac511157
  ContentBrowserClient::CreateSpeechRecognitionManagerDelegate() {
    return nullptr;
 diff --git a/content/public/browser/content_browser_client.h b/content/public/browser/content_browser_client.h
-index 6db2326ab9cfb1ba5f6787db20952a11ad41d2ef..3b06dfd3f4a250d8e3599596c45bce0757363ede 100644
+index 10e9766aafb712a3717730cee4847f2ee4e883db..efde1fbbac7fd6ca636cdd26dcfff7c22e925b61 100644
 --- a/content/public/browser/content_browser_client.h
 +++ b/content/public/browser/content_browser_client.h
-@@ -1330,6 +1330,17 @@ class CONTENT_EXPORT ContentBrowserClient {
+@@ -1343,6 +1343,17 @@ class CONTENT_EXPORT ContentBrowserClient {
        RenderFrameHost* new_window_main_frame,
        const GURL& target_url);
  
@@ -73,7 +73,7 @@ index 6db2326ab9cfb1ba5f6787db20952a11ad41d2ef..3b06dfd3f4a250d8e3599596c45bce07
    // The delegate will be owned by the manager. It's valid to return nullptr.
    virtual SpeechRecognitionManagerDelegate*
 diff --git a/content/renderer/service_worker/embedded_worker_instance_client_impl.cc b/content/renderer/service_worker/embedded_worker_instance_client_impl.cc
-index 5a85ad9a264b8498a220bfc0e87ff618478b917a..2b6971342cf2aeed469e9326eca0464a44b0adbe 100644
+index 3cde7bf724835885f92feb46c9e8c94525e3e268..8fed179495808e930fad032471be1f8237ba4a4a 100644
 --- a/content/renderer/service_worker/embedded_worker_instance_client_impl.cc
 +++ b/content/renderer/service_worker/embedded_worker_instance_client_impl.cc
 @@ -97,6 +97,7 @@ void EmbeddedWorkerInstanceClientImpl::StartWorker(
@@ -85,7 +85,7 @@ index 5a85ad9a264b8498a220bfc0e87ff618478b917a..2b6971342cf2aeed469e9326eca0464a
    // `cache_storage` may be null if COEP is not enabled, we cannot bind
    // eagerly in that case.
 diff --git a/third_party/blink/public/mojom/service_worker/embedded_worker.mojom b/third_party/blink/public/mojom/service_worker/embedded_worker.mojom
-index a863f8280663bf5ca2e2972da07037a1c22b059e..7737a102d10a242070f5646ff1f7b171eff7f43c 100644
+index 22840cd8b6fe04b1625c33e5f5be994137dfd6c2..4a92284c08e202df53d864c3afc67b22bf6e37fb 100644
 --- a/third_party/blink/public/mojom/service_worker/embedded_worker.mojom
 +++ b/third_party/blink/public/mojom/service_worker/embedded_worker.mojom
 @@ -4,6 +4,7 @@
@@ -95,8 +95,8 @@ index a863f8280663bf5ca2e2972da07037a1c22b059e..7737a102d10a242070f5646ff1f7b171
 +import "mojo/public/mojom/base/big_buffer.mojom";
  import "mojo/public/mojom/base/string16.mojom";
  import "mojo/public/mojom/base/time.mojom";
- import "mojo/public/mojom/base/unguessable_token.mojom";
-@@ -163,6 +164,14 @@ struct EmbeddedWorkerStartParams {
+ import "services/network/public/mojom/url_loader_factory.mojom";
+@@ -164,6 +165,14 @@ struct EmbeddedWorkerStartParams {
    // Used to check whether the ServiceWorker has access to cross-origin
    // isolated APIs or not.
    bool cross_origin_isolated;
@@ -143,7 +143,7 @@ index 4c43b0efbe41b274d9ab56f3f71e5abd091dc103..acfe6f15da7870b35c24a41cb555026f
    // Channel-associated interface named |name|.
    virtual void GetRemoteAssociatedInterface(
 diff --git a/third_party/blink/public/web/web_embedded_worker_start_data.h b/third_party/blink/public/web/web_embedded_worker_start_data.h
-index a3bfdd9c15d3cfc5053c2a36767ea7964f2740fd..d9d608ea5b01cff08654b11e455fd7af3fb71521 100644
+index 2210162199e6bb8d3450831f29509b3ac6a15aa4..960ea20c1c9bda384b6caf2f8cb494353c1c2cc5 100644
 --- a/third_party/blink/public/web/web_embedded_worker_start_data.h
 +++ b/third_party/blink/public/web/web_embedded_worker_start_data.h
 @@ -31,7 +31,10 @@
@@ -155,9 +155,9 @@ index a3bfdd9c15d3cfc5053c2a36767ea7964f2740fd..d9d608ea5b01cff08654b11e455fd7af
  #include "base/unguessable_token.h"
 +#include "mojo/public/cpp/base/big_buffer.h"
  #include "services/metrics/public/cpp/ukm_source_id.h"
- #include "third_party/blink/public/common/fingerprinting_protection/noise_token.h"
  #include "third_party/blink/public/common/loader/worker_main_script_load_parameters.h"
-@@ -75,6 +78,10 @@ struct WebEmbeddedWorkerStartData {
+ #include "third_party/blink/public/common/tokens/tokens.h"
+@@ -74,6 +77,10 @@ struct WebEmbeddedWorkerStartData {
  
    std::unique_ptr<WebPolicyContainer> policy_container;
  
@@ -169,7 +169,7 @@ index a3bfdd9c15d3cfc5053c2a36767ea7964f2740fd..d9d608ea5b01cff08654b11e455fd7af
        WebFetchClientSettingsObject outside_fetch_client_settings_object)
        : wait_for_debugger_mode(kDontWaitForDebugger),
 diff --git a/third_party/blink/renderer/core/workers/global_scope_creation_params.h b/third_party/blink/renderer/core/workers/global_scope_creation_params.h
-index ac91355c45f021af7d6ac57f6a48d0a5ffc14e1a..c7eab90f8bdde4d5271fe65b91c3408ea9ca6a68 100644
+index 96328e4a079daea7add3937f28db6e216ca0f465..08ad0c80ccb3c1ebe4a0b52d70459c74716c2562 100644
 --- a/third_party/blink/renderer/core/workers/global_scope_creation_params.h
 +++ b/third_party/blink/renderer/core/workers/global_scope_creation_params.h
 @@ -13,6 +13,7 @@
@@ -180,7 +180,7 @@ index ac91355c45f021af7d6ac57f6a48d0a5ffc14e1a..c7eab90f8bdde4d5271fe65b91c3408e
  #include "mojo/public/cpp/bindings/pending_remote.h"
  #include "net/storage_access_api/status.h"
  #include "services/metrics/public/cpp/ukm_source_id.h"
-@@ -283,6 +284,11 @@ struct CORE_EXPORT GlobalScopeCreationParams final {
+@@ -289,6 +290,11 @@ struct CORE_EXPORT GlobalScopeCreationParams final {
    // Shared and service worker scripts have no ResourceTiming entry.
    KURL dedicated_worker_script_initiator_url;
  
@@ -207,7 +207,7 @@ index 604734634f07fa7e9bf6a69bda03edcd05b5e7b8..d7b6ddc1357220b5841097a5b2ef5550
    TRACE_EVENT_BEGIN(
        "blink.worker", "WorkerGlobalScope setup",
 diff --git a/third_party/blink/renderer/core/workers/worker_global_scope.h b/third_party/blink/renderer/core/workers/worker_global_scope.h
-index 7744b27562a63c64619b4e2a8d44447f5e615b61..7172ffc5a5fcc651be04418bab9516dd8a11c3cb 100644
+index d4d0bf0701b45aeaff5c6426700e47f154e293d9..6a28b1e18708013792ebbffb081f21a410fd71a0 100644
 --- a/third_party/blink/renderer/core/workers/worker_global_scope.h
 +++ b/third_party/blink/renderer/core/workers/worker_global_scope.h
 @@ -32,6 +32,7 @@

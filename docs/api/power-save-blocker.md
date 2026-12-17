@@ -21,6 +21,13 @@ The `powerSaveBlocker` module has the following methods:
 
 ### `powerSaveBlocker.start(type)`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/2025
+```
+-->
+
 * `type` string - Power save blocker type.
   * `prevent-app-suspension` - Prevent the application from being suspended.
     Keeps system active but allows screen to be turned off. Example use cases:
@@ -46,6 +53,13 @@ is used.
 
 ### `powerSaveBlocker.stop(id)`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/2025
+```
+-->
+
 * `id` Integer - The power save blocker id returned by `powerSaveBlocker.start`.
 
 Stops the specified power save blocker.
@@ -53,6 +67,13 @@ Stops the specified power save blocker.
 Returns `boolean` - Whether the specified `powerSaveBlocker` has been stopped.
 
 ### `powerSaveBlocker.isStarted(id)`
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/2025
+```
+-->
 
 * `id` Integer - The power save blocker id returned by `powerSaveBlocker.start`.
 

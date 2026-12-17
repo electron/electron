@@ -1,5 +1,12 @@
 ## Class: WebRequest
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/3640
+```
+-->
+
 > Intercept and modify the contents of a request at various stages of its lifetime.
 
 Process: [Main](../glossary.md#main-process)<br />

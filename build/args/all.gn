@@ -106,6 +106,12 @@ enable_linux_installer = false
 # Disable "Save to Drive" feature in PDF viewer
 enable_pdf_save_to_drive = false
 
+# Only Chrome-layer code (the Optimization Guide, chrome://on-device-internals)
+# launches the on-device model service, so don't build the parts this arg
+# gates, e.g. its llguidance constraint engine. Electron's Prompt API
+# (session.localAIHandler) doesn't use the service.
+use_on_device_model_service = false
+
 # Electron has no chrome://credits page and builds LICENSES.chromium.html
 # itself (//electron:chromium_licenses), so skip the duplicate license scan
 # in //components/resources:about_credits.

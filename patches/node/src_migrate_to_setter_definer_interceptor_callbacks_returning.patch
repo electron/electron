@@ -134,28 +134,18 @@ index 8a16f9ec136df86e75d71ccfe1d40ddab3bf8f92..f944ea7d7f77744f7c44996c10a56d8f
    Local<Name> name = Uint32ToString(env->context(), index);
    return EnvDefiner(name, desc, info);
 diff --git a/src/node_external_reference.h b/src/node_external_reference.h
-index 235f74ce0e624233afbc18f1dabf7a5272d7bf60..ecc5c3f429d2d6458fb82cf7916e9bffcc33edd2 100644
+index 235f74ce0e624233afbc18f1dabf7a5272d7bf60..91c0985dbe086acacb841ae33beb15415359fb96 100644
 --- a/src/node_external_reference.h
 +++ b/src/node_external_reference.h
-@@ -20,18 +20,18 @@ class ExternalReferenceRegistry {
- #define ALLOWED_EXTERNAL_REFERENCE_TYPES(V)                                    \
-   V(v8::FunctionCallback)                                                      \
-   V(v8::AccessorNameGetterCallback)                                            \
--  V(v8::AccessorNameSetterCallback)                                            \
-+  V(v8::AccessorNameSetterCallbackV2)                                          \
-   V(v8::NamedPropertyGetterCallback)                                           \
--  V(v8::NamedPropertyDefinerCallback)                                          \
-+  V(v8::NamedPropertyDefinerCallbackV2)                                        \
-   V(v8::NamedPropertyDeleterCallback)                                          \
+@@ -27,11 +27,11 @@ class ExternalReferenceRegistry {
    V(v8::NamedPropertyEnumeratorCallback)                                       \
    V(v8::NamedPropertyQueryCallback)                                            \
--  V(v8::NamedPropertySetterCallback)                                           \
+   V(v8::NamedPropertySetterCallback)                                           \
 -  V(v8::IndexedPropertyGetterCallbackV2)                                       \
 -  V(v8::IndexedPropertySetterCallbackV2)                                       \
 -  V(v8::IndexedPropertyDefinerCallbackV2)                                      \
 -  V(v8::IndexedPropertyDeleterCallbackV2)                                      \
 -  V(v8::IndexedPropertyQueryCallbackV2)                                        \
-+  V(v8::NamedPropertySetterCallbackV2)                                         \
 +  V(v8::IndexedPropertyGetterCallback)                                         \
 +  V(v8::IndexedPropertySetterCallback)                                         \
 +  V(v8::IndexedPropertyDefinerCallback)                                        \

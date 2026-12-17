@@ -20,6 +20,13 @@ win.contentView.addChildView(view)
 
 ## Class: View
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/35658
+```
+-->
+
 > A basic native view.
 
 Process: [Main](../glossary.md#main-process)
@@ -40,6 +47,13 @@ Objects created with `new View` emit the following events:
 
 #### Event: 'bounds-changed'
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/35658
+```
+-->
+
 Emitted when the view's bounds have changed in response to being laid out. The
 new bounds can be retrieved with [`view.getBounds()`](#viewgetbounds).
 
@@ -48,6 +62,13 @@ new bounds can be retrieved with [`view.getBounds()`](#viewgetbounds).
 Objects created with `new View` have the following instance methods:
 
 #### `view.addChildView(view[, index])`
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/35658
+```
+-->
 
 * `view` View - Child view to add.
 * `index` Integer (optional) - Index at which to insert the child view.
@@ -58,11 +79,25 @@ it becomes the topmost view.
 
 #### `view.removeChildView(view)`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/35658
+```
+-->
+
 * `view` View - Child view to remove.
 
 If the view passed as a parameter is not a child of this view, this method is a no-op.
 
 #### `view.setBounds(bounds[, options])`
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/35658
+```
+-->
 
 * `bounds` [Rectangle](structures/rectangle.md) - New bounds of the View.
 * `options` Object (optional) - Options for setting the bounds.
@@ -76,9 +111,23 @@ If the view passed as a parameter is not a child of this view, this method is a 
 
 #### `view.getBounds()`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/35658
+```
+-->
+
 Returns [`Rectangle`](structures/rectangle.md) - The bounds of this View, relative to its parent.
 
 #### `view.setBackgroundColor(color)`
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/35658
+```
+-->
 
 * `color` string - Color in Hex, RGB, ARGB, HSL, HSLA or named CSS color format. The alpha channel is
   optional for the hex type.
@@ -112,12 +161,26 @@ Examples of valid `color` values:
 
 #### `view.setBorderRadius(radius)`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/42320
+```
+-->
+
 * `radius` Integer - Border radius size in pixels.
 
 > [!NOTE]
 > The area cutout of the view's border still captures clicks.
 
 #### `view.setBackgroundBlur(blurRadius)`
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/51076
+```
+-->
 
 * `blurRadius` Integer - The radius of the background blur effect (in pixels).
 
@@ -126,15 +189,36 @@ Examples of valid `color` values:
 
 #### `view.setVisible(visible)`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/35658
+```
+-->
+
 * `visible` boolean - If false, the view will be hidden from display.
 
 #### `view.getVisible()`
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/44999
+```
+-->
 
 Returns `boolean` - Whether the view should be drawn. Note that this is
 different from whether the view is visible on screen—it may still be obscured
 or out of view.
 
 #### `view.setLayout(layoutConfig)`
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/35658
+```
+-->
 
 Configures the layout for this view and any child views.
 
@@ -145,6 +229,13 @@ Configures the layout for this view and any child views.
 Objects created with `new View` have the following properties:
 
 #### `view.children` _Readonly_
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/35658
+```
+-->
 
 A `View[]` property representing the child views of this view.
 

@@ -51,7 +51,6 @@
 #include "shell/common/gin_helper/error_thrower.h"
 #include "shell/common/gin_helper/promise.h"
 #include "shell/common/gin_helper/self_keep_alive.h"
-#include "shell/common/gin_helper/weak_persistent.h"
 #include "shell/common/gin_helper/wrappable_pointer_tags.h"
 #include "shell/common/node_includes.h"
 #include "shell/common/process_util.h"
@@ -303,7 +302,7 @@ class JSChunkedDataPipeGetter final
     data_producer_->Write(
         std::make_unique<BufferDataSource>(buffer),
         base::BindOnce(&JSChunkedDataPipeGetter::OnWriteChunkComplete,
-                       gin_helper::WrapWeakPersistent(this)));
+                       gin::WrapWeakPersistent(this)));
     return handle;
   }
 
@@ -321,11 +320,11 @@ class JSChunkedDataPipeGetter final
     }
   }
 
-  // TODO(nornagon): accept a net error here to allow the data provider to
-  // cancel the request with an error.
+  // TODO(nornagon): allow the data provider to cancel the request with an
+  // error by passing std::nullopt here.
   void Done() {
     if (size_callback_) {
-      std::move(size_callback_).Run(net::OK, bytes_written_);
+      std::move(size_callback_).Run(bytes_written_);
       Finished();
     }
   }

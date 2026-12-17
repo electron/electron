@@ -55,7 +55,7 @@ void DevToolsContextMenu::RunMenuAt(views::Widget* parent_widget) {
   if (!parent_widget || menu_model_.GetItemCount() == 0) {
     // No widget to anchor to (e.g. offscreen rendering) or nothing to show;
     // let the frontend clean up its pending menu state.
-    web_contents()->NotifyContextMenuClosed(params_.link_followed);
+    web_contents()->NotifyContextMenuClosed(params_);
     return;
   }
 
@@ -173,7 +173,7 @@ void DevToolsContextMenu::OnMenuClosed() {
   if (!web_contents())
     return;
   web_contents()->SetShowingContextMenu(false);
-  web_contents()->NotifyContextMenuClosed(params_.link_followed);
+  web_contents()->NotifyContextMenuClosed(params_);
 }
 
 void DevToolsContextMenu::WebContentsDestroyed() {
@@ -227,8 +227,7 @@ void DevToolsContextMenu::ExecuteCommand(int command_id, int event_flags) {
     default:
       // A custom DevTools item: the frontend receives the action as
       // DevToolsAPI.contextMenuItemSelected(action).
-      web_contents()->ExecuteCustomContextMenuCommand(command_id,
-                                                      params_.link_followed);
+      web_contents()->ExecuteCustomContextMenuCommand(command_id, params_);
       return;
   }
 }

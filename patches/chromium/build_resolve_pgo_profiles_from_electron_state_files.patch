@@ -21,10 +21,10 @@ consumed by Electron's download hook
 against it - GN only needs the name.
 
 diff --git a/build/config/compiler/pgo/BUILD.gn b/build/config/compiler/pgo/BUILD.gn
-index d874f9b960a89fb431293048da0a5957c13e12c8..c60ce3b4343646f5e662840783d57d9758e22670 100644
+index 17880bf0f40bd26f8ed7563bb9f05c0d1e7a0d64..614aef51882575d384d3885b71a6ba7e54c4823a 100644
 --- a/build/config/compiler/pgo/BUILD.gn
 +++ b/build/config/compiler/pgo/BUILD.gn
-@@ -123,6 +123,52 @@ config("pgo_optimization_flags") {
+@@ -146,6 +146,52 @@ config("pgo_optimization_flags") {
        inputs = [ "//chrome/build/android-desktop-x64.pgo.txt" ]
      }
  

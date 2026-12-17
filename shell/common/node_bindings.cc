@@ -874,10 +874,14 @@ std::shared_ptr<node::Environment> NodeBindings::CreateEnvironment(
     set_up_context(context, isolate_data);
   }
 
-  uint64_t env_flags = node::EnvironmentFlags::kDefaultFlags |
-                       node::EnvironmentFlags::kHideConsoleWindows |
-                       node::EnvironmentFlags::kNoGlobalSearchPaths |
-                       node::EnvironmentFlags::kNoRegisterESMLoader;
+  // Electron exposes its own built-in modules through process._linkedBinding(),
+  // so exempt linked bindings from the permission model's --allow-addons gate.
+  uint64_t env_flags =
+      node::EnvironmentFlags::kDefaultFlags |
+      node::EnvironmentFlags::kHideConsoleWindows |
+      node::EnvironmentFlags::kNoGlobalSearchPaths |
+      node::EnvironmentFlags::kNoRegisterESMLoader |
+      node::EnvironmentFlags::kNoAddonPermissionForLinkedBindings;
 
   if (browser_env_ == BrowserEnvironment::kRenderer ||
       browser_env_ == BrowserEnvironment::kWorker) {

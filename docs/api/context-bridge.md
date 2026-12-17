@@ -49,16 +49,37 @@ The `contextBridge` module has the following methods:
 
 ### `contextBridge.exposeInMainWorld(apiKey, api)`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/20307
+```
+-->
+
 * `apiKey` string - The key to inject the API onto `window` with.  The API will be accessible on `window[apiKey]`.
 * `api` any - Your API, more information on what this API can be and how it works is available below.
 
 ### `contextBridge.exposeInIsolatedWorld(worldId, apiKey, api)`
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/34974
+```
+-->
 
 * `worldId` Integer - The ID of the world to inject the API into. `0` is the default world, `999` is the world used by Electron's `contextIsolation` feature. Using 999 would expose the object for preload context. We recommend using 1000+ while creating isolated world.
 * `apiKey` string - The key to inject the API onto `window` with.  The API will be accessible on `window[apiKey]`.
 * `api` any - Your API, more information on what this API can be and how it works is available below.
 
 ### `contextBridge.executeInMainWorld(executionScript)` _Experimental_
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/45229
+```
+-->
 
 <!-- TODO(samuelmaddock): add generics to map the `args` types to the `func` params  -->
 

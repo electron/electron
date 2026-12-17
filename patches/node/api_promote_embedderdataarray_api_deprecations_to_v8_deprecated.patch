@@ -33,7 +33,7 @@ index 7dd7cd6d023c225ba902e3f0f56b0f707aa59dbd..71b2bc22aa0dd4850a880b8a8df22f8b
  
    if (InitializeBaseContextForSnapshot(context).IsNothing()) {
 diff --git a/src/env.cc b/src/env.cc
-index 8d645e3dcd0d08d9aa7839ee23036fcf0024c855..e30ccdfccba85f6a0424d38f14d868692b10c3f3 100644
+index 83134bd057957e5c19ec73c75ac8218774b2e946..cb77f8dd708b1ddcd9f570ccbdcec18e891de018 100644
 --- a/src/env.cc
 +++ b/src/env.cc
 @@ -726,14 +726,14 @@ void TrackingTraceStateObserver::UpdateTraceCategoryState() {

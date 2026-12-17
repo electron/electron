@@ -5,6 +5,8 @@
 #include "shell/browser/printing/printing_utils.h"
 
 #include "base/apple/scoped_typeref.h"
+#include "base/i18n/tag_converters.h"
+#include "base/logging.h"
 #include "base/strings/sys_string_conversions.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/task/task_traits.h"
@@ -18,14 +20,6 @@
 #include "printing/backend/print_backend.h"  // nogncheck
 #include "printing/units.h"
 #include "shell/common/thread_restrictions.h"
-
-#if BUILDFLAG(ENABLE_PDF_VIEWER)
-#include "pdf/pdf_features.h"
-#endif
-
-#if BUILDFLAG(ENABLE_ELECTRON_EXTENSIONS)
-#include "extensions/browser/guest_view/mime_handler_view/mime_handler_view_guest.h"
-#endif
 
 #if BUILDFLAG(IS_MAC)
 #include <ApplicationServices/ApplicationServices.h>
@@ -76,47 +70,20 @@ bool IsDeviceNameValid(const std::u16string& device_name) {
 #else
   scoped_refptr<printing::PrintBackend> print_backend =
       printing::PrintBackend::CreateInstance(
-          g_browser_process->GetApplicationLocale());
+          base::i18n::GetLanguageTagFromString(
+              g_browser_process->GetApplicationLocale()));
   return print_backend->IsValidPrinter(base::UTF16ToUTF8(device_name));
 #endif
 }
-
-namespace {
-
-#if BUILDFLAG(ENABLE_PDF_VIEWER)
-// Duplicated from chrome/browser/printing/print_view_manager_common.cc
-content::RenderFrameHost* GetFullPagePlugin(content::WebContents* contents) {
-  content::RenderFrameHost* full_page_plugin = nullptr;
-#if BUILDFLAG(ENABLE_ELECTRON_EXTENSIONS)
-  contents->ForEachRenderFrameHostWithAction(
-      [&full_page_plugin](content::RenderFrameHost* rfh) {
-        auto* guest_view =
-            extensions::MimeHandlerViewGuest::FromRenderFrameHost(rfh);
-        if (guest_view && guest_view->is_full_page_plugin()) {
-          DCHECK_EQ(guest_view->GetGuestMainFrame(), rfh);
-          full_page_plugin = rfh;
-          return content::RenderFrameHost::FrameIterationAction::kStop;
-        }
-        return content::RenderFrameHost::FrameIterationAction::kContinue;
-      });
-#endif  // BUILDFLAG(ENABLE_ELECTRON_EXTENSIONS)
-  return full_page_plugin;
-}
-#endif  // BUILDFLAG(ENABLE_PDF_VIEWER)
-
-}  // namespace
 
 // Pick the right RenderFrameHost based on the WebContents.
 // Modified from chrome/browser/printing/print_view_manager_common.cc
 content::RenderFrameHost* GetRenderFrameHostToUse(
     content::WebContents* contents) {
 #if BUILDFLAG(ENABLE_PDF_VIEWER)
-  // Pick the plugin frame host if `contents` is a PDF viewer guest. If using
-  // OOPIF PDF viewer, pick the PDF extension frame host.
+  // If `contents` is a full page PDF viewer, pick the PDF extension frame host.
   content::RenderFrameHost* full_page_pdf_embedder_host =
-      chrome_pdf::features::IsOopifPdfEnabled()
-          ? pdf_frame_util::FindFullPagePdfExtensionHost(contents)
-          : GetFullPagePlugin(contents);
+      pdf_frame_util::FindFullPagePdfExtensionHost(contents);
   content::RenderFrameHost* pdf_rfh = pdf_frame_util::FindPdfChildFrame(
       full_page_pdf_embedder_host ? full_page_pdf_embedder_host
                                   : contents->GetPrimaryMainFrame());
@@ -146,7 +113,8 @@ std::pair<std::string, std::u16string> GetDeviceNameToUse(
 
   scoped_refptr<printing::PrintBackend> print_backend =
       printing::PrintBackend::CreateInstance(
-          g_browser_process->GetApplicationLocale());
+          base::i18n::GetLanguageTagFromString(
+              g_browser_process->GetApplicationLocale()));
   std::string printer_name;
   printing::mojom::ResultCode code =
       print_backend->GetDefaultPrinterName(printer_name);
@@ -206,7 +174,8 @@ std::optional<gfx::Size> GetPrinterDefaultPaperSize(
 
   scoped_refptr<printing::PrintBackend> print_backend =
       printing::PrintBackend::CreateInstance(
-          g_browser_process->GetApplicationLocale());
+          base::i18n::GetLanguageTagFromString(
+              g_browser_process->GetApplicationLocale()));
 
   if (!print_backend)
     return std::nullopt;

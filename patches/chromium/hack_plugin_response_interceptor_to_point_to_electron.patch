@@ -8,21 +8,22 @@ require a largeish patch to get working, so just redirect it to our
 implementation instead.
 
 diff --git a/chrome/browser/plugins/plugin_response_interceptor_url_loader_throttle.cc b/chrome/browser/plugins/plugin_response_interceptor_url_loader_throttle.cc
-index 8c302d06440af68ddcf5d915ad746da218391e33..724a29dbc4b17eed51d0db54bad705deb3ed9f9f 100644
+index 7df727491490609c3240e1df4b2dc5a4da8e2179..9dfcf6346b719404cfd0806cd65e4b81c6f25707 100644
 --- a/chrome/browser/plugins/plugin_response_interceptor_url_loader_throttle.cc
 +++ b/chrome/browser/plugins/plugin_response_interceptor_url_loader_throttle.cc
-@@ -13,8 +13,8 @@
+@@ -13,9 +13,9 @@
  #include "base/numerics/safe_conversions.h"
  #include "base/unguessable_token.h"
  #include "base/uuid.h"
 -#include "chrome/browser/extensions/api/mime_handlers/dispatch_mime_handler_event.h"
 -#include "chrome/browser/plugins/plugin_utils.h"
+ #include "components/pdf/common/constants.h"
 +#include "electron/shell/browser/extensions/api/streams_private/streams_private_api.h"
 +#include "electron/shell/browser/plugins/plugin_utils.h"
  #include "content/public/browser/browser_task_traits.h"
  #include "content/public/browser/browser_thread.h"
  #include "content/public/browser/download_utils.h"
-@@ -356,7 +356,7 @@ void PluginResponseInterceptorURLLoaderThrottle::WillProcessResponse(
+@@ -349,7 +349,7 @@ void PluginResponseInterceptorURLLoaderThrottle::WillProcessResponse(
    content::GetUIThreadTaskRunner({})->PostTask(
        FROM_HERE,
        base::BindOnce(

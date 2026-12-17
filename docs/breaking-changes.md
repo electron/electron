@@ -16,6 +16,56 @@ This document uses the following convention to categorize breaking changes:
 
 ## Breaking API Changes (47.0)
 
+### Removed: `BrowserView`
+
+The `BrowserView` class, deprecated in Electron 30, has been removed. Use the
+[`WebContentsView`](./api/web-contents-view.md) class instead.
+
+The `BrowserView` related methods on [`BrowserWindow`](./api/browser-window.md)
+have also been removed:
+
+```js
+BrowserWindow.fromBrowserView(browserView)
+win.setBrowserView(browserView)
+win.getBrowserView()
+win.addBrowserView(browserView)
+win.removeBrowserView(browserView)
+win.setTopBrowserView(browserView)
+win.getBrowserViews()
+```
+
+`webContents.getType()` no longer returns `browserView`.
+
+```js
+// Removed
+const browserView = new BrowserView()
+win.addBrowserView(browserView)
+browserView.setBounds({ x: 0, y: 0, width: 400, height: 300 })
+
+// Replace with
+const view = new WebContentsView()
+win.contentView.addChildView(view)
+view.setBounds({ x: 0, y: 0, width: 400, height: 300 })
+win.on('closed', () => {
+  view.webContents?.close()
+})
+```
+
+Note these behavioral differences when migrating:
+
+* **Resource management:** Unlike `BrowserView`, closing the owning window does
+  not automatically close child `WebContentsView`s, and does not run their
+  `beforeunload` handlers. Close `view.webContents` yourself when the window
+  closes (pass `{ waitForBeforeUnload: true }` to `close()` if you need
+  `beforeunload` handlers to run). See
+  [`BaseWindow` resource management](./api/base-window.md#resource-management).
+* **Default background color:** `BrowserView` defaulted to a transparent
+  background, whereas `WebContentsView` defaults to opaque white. Call
+  `view.setBackgroundColor('#00000000')` if you need transparency.
+* **Auto-resizing:** `WebContentsView` has no equivalent to
+  `BrowserView.setAutoResize()`. Listen for the window's `resize` event and call
+  `view.setBounds()` instead.
+
 ### Removed: `level`, `message`, `line`, and `sourceId` arguments in `console-message` event on `WebContents`
 
 The positional arguments of the `console-message` event on `WebContents`,
@@ -101,6 +151,28 @@ win.webContents.on('frame-created', (event, { frame }) => {
   frame?.on('preconnect', (event, url, allowCredentials) => {})
 })
 ```
+
+### Behavior Changed: window sizes are capped below the GPU limit
+
+A window's outer size, frame included, is now clamped to the maximum
+supported window size: 16384 physical pixels divided by the highest scale
+factor the window can render at, minus 128 for shadows (16256 at 1x, 8064 at
+2x). Offscreen windows use their `deviceScaleFactor`. Larger windows crash
+Chromium's GPU compositor. This applies to every programmatic resize, including
+`win.setSize`, `win.setContentSize`, `win.setBounds`, `win.setContentBounds`,
+`window.resizeTo()` and the DevTools protocol's `Browser.setWindowBounds`, as
+well as `win.setMinimumSize`, `win.setMaximumSize` and the `width`, `height`,
+`minWidth`, `minHeight`, `maxWidth` and `maxHeight` constructor options.
+Resizing a window by dragging its edges is capped at the same size on every
+platform, including macOS with `enableLargerThanScreen: true`. On Linux and
+Windows `win.getMaximumSize()` still returns `0` for an axis with no maximum
+set.
+
+Oversized values are no longer passed through to the OS. They are clamped
+without throwing, and a `WindowSizeClamped` process warning is emitted. Apps that size windows past
+the cap on purpose, for example a hidden window sized for a full-page
+`capturePage()`, now get a smaller window and should capture in tiles instead.
+See [`win.setSize`](api/browser-window.md#winsetsizewidth-height-animate).
 
 ## Breaking API Changes (46.0)
 
@@ -1542,7 +1614,7 @@ If so, that logic will no longer be needed in Electron 30 as autoresizing behavi
 
 ### Deprecated: `BrowserView`
 
-The [`BrowserView`](./api/browser-view.md) class has been deprecated and
+The `BrowserView` class has been deprecated and
 replaced by the new [`WebContentsView`](./api/web-contents-view.md) class.
 
 `BrowserView` related methods in [`BrowserWindow`](./api/browser-window.md) have

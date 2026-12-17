@@ -11,6 +11,7 @@ import * as path from 'node:path';
 import { setImmediate, setTimeout } from 'node:timers/promises';
 
 import { singleModifierCombinations } from './lib/accelerator-helpers.ts';
+import { collectGarbage } from './lib/heapsnapshot-helpers.js';
 import { defer, ifit, isWayland, spawnAndWait, waitUntil } from './lib/spec-helpers.ts';
 import { closeWindow } from './lib/window-helpers.ts';
 
@@ -957,20 +958,15 @@ describe('Menu module', () => {
       }));
 
     it('prevents menu from getting garbage-collected when popuping', async () => {
-      const menu = Menu.buildFromTemplate([{ role: 'paste' }]);
-      menu.popup({ window: w });
+      // Hold the menu only weakly. A local in this async function would stay
+      // alive in its suspended frame across the await below.
+      const wr = (() => {
+        const menu = Menu.buildFromTemplate([{ role: 'paste' }]);
+        menu.popup({ window: w });
+        return new WeakRef(menu);
+      })();
 
-      // Keep a weak reference to the menu.
-      const wr = new WeakRef(menu);
-
-      await setTimeout();
-
-      // Do garbage collection, since |menu| is not referenced in this closure
-      // it would be gone after next call.
-      const v8Util = process._linkedBinding('electron_common_v8_util');
-      v8Util.requestGarbageCollectionForTesting();
-
-      await setTimeout();
+      await collectGarbage();
 
       // Try to receive menu from weak reference.
       if (wr.deref()) {
@@ -1008,49 +1004,50 @@ describe('Menu module', () => {
     // https://github.com/electron/electron/issues/35724
     // Maximizing window is enough to trigger the bug
     // FIXME(dsanders11): Test always passes on CI, even pre-fix
-    ifit(process.platform === 'linux' && !process.env.CI)(
-      'does not trigger issue #35724',
-      () =>
-        new Promise<void>((resolve, reject) => {
-          const done = (error?: unknown) => (error ? reject(error) : resolve());
-          const showAndCloseMenu = async () => {
-            await setTimeout(1000);
-            menu.popup({ window: w, x: 50, y: 50 });
-            await setTimeout(500);
-            const closed = once(menu, 'menu-will-close');
-            menu.closePopup();
-            await closed;
-          };
+    ifit(process.platform === 'linux' && !process.env.CI)('does not trigger issue #35724', async () => {
+      const showAndCloseMenu = async () => {
+        await setTimeout(1000);
+        menu.popup({ window: w, x: 50, y: 50 });
+        await setTimeout(500);
+        const closed = once(menu, 'menu-will-close');
+        menu.closePopup();
+        await closed;
+      };
 
-          const failOnEvent = () => {
-            done(new Error('Menu closed prematurely'));
-          };
+      assert(!w.isVisible());
+      const shown = once(w, 'show');
+      w.show();
+      await shown;
 
-          assert(!w.isVisible());
-          w.on('show', async () => {
-            assert(!w.isMaximized());
-            // Show the menu once, then maximize window
-            await showAndCloseMenu();
-            // NOTE - 'maximize' event never fires on CI for Linux
-            const maximized = once(w, 'maximize');
-            w.maximize();
-            await maximized;
+      assert(!w.isMaximized());
+      // Show the menu once, then maximize window
+      await showAndCloseMenu();
+      // NOTE - 'maximize' event never fires on CI for Linux
+      const maximized = once(w, 'maximize');
+      w.maximize();
+      await maximized;
 
-            // Bug only seems to trigger programmatically after showing the menu once more
-            await showAndCloseMenu();
+      // Bug only seems to trigger programmatically after showing the menu once more
+      await showAndCloseMenu();
 
-            // Now ensure the menu stays open until we close it
-            await setTimeout(500);
-            menu.once('menu-will-close', failOnEvent);
-            menu.popup({ window: w, x: 50, y: 50 });
-            await setTimeout(1500);
-            menu.off('menu-will-close', failOnEvent);
-            menu.once('menu-will-close', () => done());
-            menu.closePopup();
-          });
-          w.show();
-        })
-    );
+      // Now ensure the menu stays open until we close it
+      await setTimeout(500);
+      let closedPrematurely = false;
+      const failOnEvent = () => {
+        closedPrematurely = true;
+      };
+      menu.once('menu-will-close', failOnEvent);
+      try {
+        menu.popup({ window: w, x: 50, y: 50 });
+        await setTimeout(1500);
+      } finally {
+        menu.off('menu-will-close', failOnEvent);
+      }
+      expect(closedPrematurely, 'Menu closed prematurely').toBe(false);
+      const closed = once(menu, 'menu-will-close');
+      menu.closePopup();
+      await closed;
+    });
 
     const chunkSize = 10;
     let chunkCount = 0;

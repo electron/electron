@@ -10,10 +10,10 @@ An attempt to upstream this was made, but rejected:
 https://chromium-review.googlesource.com/c/chromium/src/+/1954347
 
 diff --git a/content/public/renderer/content_renderer_client.h b/content/public/renderer/content_renderer_client.h
-index 896e2f61f6de2f88f8f5ff68a60b0f65bb9a978b..b7b1aa58af7a0b0b45d01161b480b00e5d7b5b26 100644
+index 1bbc644d3590802fcf7aa907e3f4e116d7d4b1ad..e58d6e24d0753abc7f5497006e3b46b01e5f153f 100644
 --- a/content/public/renderer/content_renderer_client.h
 +++ b/content/public/renderer/content_renderer_client.h
-@@ -433,6 +433,11 @@ class CONTENT_EXPORT ContentRendererClient {
+@@ -444,6 +444,11 @@ class CONTENT_EXPORT ContentRendererClient {
    virtual void DidInitializeWorkerContextOnWorkerThread(
        v8::Local<v8::Context> context) {}
  
@@ -26,10 +26,10 @@ index 896e2f61f6de2f88f8f5ff68a60b0f65bb9a978b..b7b1aa58af7a0b0b45d01161b480b00e
    // An empty URL is returned if the URL is not overriden.
    virtual GURL OverrideFlashEmbedWithHTML(const GURL& url);
 diff --git a/content/renderer/renderer_blink_platform_impl.cc b/content/renderer/renderer_blink_platform_impl.cc
-index 517afd5fe9a5fea877fea597ee9ec558ac154fe3..d72629f527ea8ebe6148a42b9cf9fd5bbd52d68d 100644
+index 0fde55ab72cb6cc9ef7075827bd00ab64f1739fb..22a24b0efdc3d7d88ce3e722affafa2464dd3931 100644
 --- a/content/renderer/renderer_blink_platform_impl.cc
 +++ b/content/renderer/renderer_blink_platform_impl.cc
-@@ -981,6 +981,12 @@ void RendererBlinkPlatformImpl::WillStopWorkerThread() {
+@@ -998,6 +998,12 @@ void RendererBlinkPlatformImpl::WillStopWorkerThread() {
    WorkerThreadRegistry::Instance()->WillStopCurrentWorkerThread();
  }
  
@@ -43,10 +43,10 @@ index 517afd5fe9a5fea877fea597ee9ec558ac154fe3..d72629f527ea8ebe6148a42b9cf9fd5b
      const v8::Local<v8::Context>& worker) {
    GetContentClient()->renderer()->DidInitializeWorkerContextOnWorkerThread(
 diff --git a/content/renderer/renderer_blink_platform_impl.h b/content/renderer/renderer_blink_platform_impl.h
-index 7c0ccdf49ba573e2ec93380a5e67a88e90879623..71e0927febc45930f9fbc34d29d4e213523c1e3f 100644
+index 818902c82a466d60fe6dc08af9cbda8ef3f4c82e..5c190d8983c43295e90fdbe5d099a2a09bb1b4bd 100644
 --- a/content/renderer/renderer_blink_platform_impl.h
 +++ b/content/renderer/renderer_blink_platform_impl.h
-@@ -220,6 +220,7 @@ class CONTENT_EXPORT RendererBlinkPlatformImpl : public BlinkPlatformImpl {
+@@ -228,6 +228,7 @@ class CONTENT_EXPORT RendererBlinkPlatformImpl : public BlinkPlatformImpl {
    void DidStartWorkerThread() override;
    void WillStopWorkerThread() override;
    void WorkerContextCreated(const v8::Local<v8::Context>& worker) override;
@@ -55,10 +55,10 @@ index 7c0ccdf49ba573e2ec93380a5e67a88e90879623..71e0927febc45930f9fbc34d29d4e213
        const blink::WebSecurityOrigin& origin) override;
    bool OriginCanAccessServiceWorkers(const GURL& url) override;
 diff --git a/third_party/blink/public/platform/platform.h b/third_party/blink/public/platform/platform.h
-index b22069b55f46d3c1eff1c26c1f6f4edb70fe4902..133c3802fbf65c33b18d224eb6215174944fc53c 100644
+index 98d53d75b3486040db05a6840a0134e909848f1a..25c5fee14e90d0c6936b260c0debc7372c36a527 100644
 --- a/third_party/blink/public/platform/platform.h
 +++ b/third_party/blink/public/platform/platform.h
-@@ -709,6 +709,7 @@ class BLINK_PLATFORM_EXPORT Platform {
+@@ -728,6 +728,7 @@ class BLINK_PLATFORM_EXPORT Platform {
    virtual void DidStartWorkerThread() {}
    virtual void WillStopWorkerThread() {}
    virtual void WorkerContextCreated(const v8::Local<v8::Context>& worker) {}

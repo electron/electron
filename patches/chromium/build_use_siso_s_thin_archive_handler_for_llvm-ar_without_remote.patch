@@ -45,10 +45,10 @@ index 49dd4144e0de50ae4f437de2d1eede1b1e3fabdb..3908e027113a2b20563c44e782ed8784
      content_lines = []
      content_len = 0
 diff --git a/build/config/siso/clang_all.star b/build/config/siso/clang_all.star
-index 83acbf183b7111befaf6b5a8764a3d0e6d14a30e..88dad6c5f277dc6314a04005864424f0b686bbe5 100644
+index 45dfe6a0fe12d237f42a80791e52e441e5d86cdd..b0acb5a85b47350ced4a792fbfbe3332d916d57c 100644
 --- a/build/config/siso/clang_all.star
 +++ b/build/config/siso/clang_all.star
-@@ -229,10 +229,16 @@ def __lld_link(ctx, cmd):
+@@ -246,10 +246,16 @@ def __lld_link(ctx, cmd):
      ctx.actions.fix(rspfile_content = "\n".join(new_lines))
  
  def __thin_archive(ctx, cmd):
@@ -68,7 +68,7 @@ index 83acbf183b7111befaf6b5a8764a3d0e6d14a30e..88dad6c5f277dc6314a04005864424f0
          if not "/llvmlibthin" in cmd.args:
              print("not thin archive")
              return
-@@ -248,7 +254,8 @@ def __thin_archive(ctx, cmd):
+@@ -265,7 +271,8 @@ def __thin_archive(ctx, cmd):
      inputs = []
      for line in rspfile_content.split("\n"):
          for fname in line.split(" "):

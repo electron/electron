@@ -9,10 +9,10 @@ Xcode, which causes pointless cache misses in development.
 There's an open Chromium issue to fix this: https://issues.chromium.org/issues/514632432
 
 diff --git a/build/config/mac/BUILD.gn b/build/config/mac/BUILD.gn
-index 7114fd817a76ecaf095712f96c2cfdd662ce1e93..4c161338026b7a426493c4e25c2af41df7338669 100644
+index 18699d05305f7924cdf0b1e52021b49f6ceba4bb..b3f856150da6a4939be47040bb417a0d597dd961 100644
 --- a/build/config/mac/BUILD.gn
 +++ b/build/config/mac/BUILD.gn
-@@ -26,11 +26,6 @@ config("compiler") {
+@@ -44,11 +44,6 @@ config("compiler") {
      }
    }
  

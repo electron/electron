@@ -7,8 +7,9 @@
 #include <iterator>
 
 #include "base/command_line.h"
-#include "base/process/process_metrics.h"
+#include "base/process/process_handle.h"
 #include "components/cdm/renderer/key_system_support_update.h"
+#include "content/public/renderer/key_system_support_client.h"
 #include "content/public/renderer/render_frame.h"
 #include "shell/common/api/electron_bindings.h"
 #include "shell/common/gin_helper/dictionary.h"
@@ -39,7 +40,6 @@ constinit thread_local ServiceWorkerData* service_worker_data = nullptr;
 ElectronSandboxedRendererClient::ElectronSandboxedRendererClient() {
   // Explicitly register electron's builtin bindings.
   NodeBindings::RegisterBuiltinBindings();
-  metrics_ = base::ProcessMetrics::CreateCurrentProcessMetrics();
 }
 
 ElectronSandboxedRendererClient::~ElectronSandboxedRendererClient() = default;
@@ -50,7 +50,7 @@ void ElectronSandboxedRendererClient::SetUpPreloadEnvironment(
     content::RenderFrame* render_frame,
     const mojom::RendererStartupDataPtr& startup_data) {
   auto process = gin_helper::Dictionary::CreateEmpty(isolate);
-  ElectronBindings::BindProcess(isolate, &process, metrics_.get());
+  ElectronBindings::BindProcess(isolate, &process);
   BindProcess(isolate, &process, render_frame);
   process.SetMethod<&preload_utils::Uptime>("uptime");
   process.Set("argv", base::CommandLine::ForCurrentProcess()->argv());
@@ -223,7 +223,7 @@ void ElectronSandboxedRendererClient::
       service_worker_token);
 }
 
-std::unique_ptr<media::KeySystemSupportRegistration>
+std::unique_ptr<content::KeySystemSupportClient>
 ElectronSandboxedRendererClient::GetSupportedKeySystems(
     content::RenderFrame* render_frame,
     media::GetSupportedKeySystemsCB cb) {

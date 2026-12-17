@@ -4,10 +4,18 @@
 
 #include "shell/browser/ui/tray_icon_linux.h"
 
+#include <utility>
+
 #include "base/check_op.h"
+#include "base/functional/bind.h"
+#include "base/memory/scoped_refptr.h"
 #include "base/strings/utf_string_conversions.h"
+#include "base/task/sequenced_task_runner.h"
 #include "chrome/browser/ui/views/status_icons/status_icon_linux_dbus.h"
+#include "components/dbus/thread_linux/dbus_thread_linux.h"
+#include "dbus/bus.h"
 #include "shell/browser/browser.h"
+#include "shell/browser/electron_browser_main_parts.h"
 #include "shell/browser/ui/electron_menu_model.h"
 #include "shell/browser/ui/status_icon_gtk.h"
 #include "ui/gfx/image/image_skia.h"
@@ -16,6 +24,21 @@
 namespace electron {
 
 namespace {
+
+// StatusNotifierWatcher implementations only drop an item once the bus name it
+// was registered under leaves the bus. Give each icon its own private session
+// bus connection so destroying the icon shuts down that connection instead of
+// leaving the item lingering on the shared session bus.
+[[nodiscard]] scoped_refptr<dbus::Bus> CreateSessionBus() {
+  dbus::Bus::Options options;
+  options.bus_type = dbus::Bus::SESSION;
+  options.connection_type = dbus::Bus::PRIVATE;
+  options.dbus_task_runner =
+      dbus_thread_linux::GetSharedSessionBus()->GetDBusTaskRunner();
+  options.disconnected_callback =
+      base::BindOnce(&ElectronBrowserMainParts::ExitOnSessionLoss);
+  return base::MakeRefCounted<dbus::Bus>(std::move(options));
+}
 
 gfx::ImageSkia GetBestImageRep(const gfx::ImageSkia& image) {
   image.EnsureRepsForSupportedScales();
@@ -35,7 +58,9 @@ gfx::ImageSkia GetBestImageRep(const gfx::ImageSkia& image) {
 }  // namespace
 
 TrayIconLinux::TrayIconLinux()
-    : status_icon_dbus_(new StatusIconLinuxDbus(Browser::Get()->GetName())) {
+    : status_icon_dbus_(base::MakeRefCounted<StatusIconLinuxDbus>(
+          CreateSessionBus(),
+          Browser::Get()->GetName())) {
   status_icon_dbus_->SetDelegate(this);
 }
 

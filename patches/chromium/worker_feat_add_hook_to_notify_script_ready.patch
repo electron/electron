@@ -19,10 +19,10 @@ that clearly establishes the worker script is ready for evaluation with the scop
 initialized.
 
 diff --git a/content/public/renderer/content_renderer_client.h b/content/public/renderer/content_renderer_client.h
-index b7b1aa58af7a0b0b45d01161b480b00e5d7b5b26..7a0e8cbebdcd9614bf5f87035b4c4542348b2a87 100644
+index e58d6e24d0753abc7f5497006e3b46b01e5f153f..fa09fe97b16f45aadeb8c815b84535e91d1f4b6d 100644
 --- a/content/public/renderer/content_renderer_client.h
 +++ b/content/public/renderer/content_renderer_client.h
-@@ -433,6 +433,11 @@ class CONTENT_EXPORT ContentRendererClient {
+@@ -444,6 +444,11 @@ class CONTENT_EXPORT ContentRendererClient {
    virtual void DidInitializeWorkerContextOnWorkerThread(
        v8::Local<v8::Context> context) {}
  
@@ -35,10 +35,10 @@ index b7b1aa58af7a0b0b45d01161b480b00e5d7b5b26..7a0e8cbebdcd9614bf5f87035b4c4542
    // from the worker thread.
    virtual void WillDestroyWorkerContextOnWorkerThread(
 diff --git a/content/renderer/renderer_blink_platform_impl.cc b/content/renderer/renderer_blink_platform_impl.cc
-index d72629f527ea8ebe6148a42b9cf9fd5bbd52d68d..7df7f85e671286a0eb4355603906952faae9aa62 100644
+index 22a24b0efdc3d7d88ce3e722affafa2464dd3931..e25ee6dbeef86f994ff8c7b94598de4fb5b362a4 100644
 --- a/content/renderer/renderer_blink_platform_impl.cc
 +++ b/content/renderer/renderer_blink_platform_impl.cc
-@@ -993,6 +993,12 @@ void RendererBlinkPlatformImpl::WorkerContextCreated(
+@@ -1010,6 +1010,12 @@ void RendererBlinkPlatformImpl::WorkerContextCreated(
        worker);
  }
  
@@ -52,10 +52,10 @@ index d72629f527ea8ebe6148a42b9cf9fd5bbd52d68d..7df7f85e671286a0eb4355603906952f
  RendererBlinkPlatformImpl::GetProtocolHandlerSecurityLevel(
      const blink::WebSecurityOrigin& origin) {
 diff --git a/content/renderer/renderer_blink_platform_impl.h b/content/renderer/renderer_blink_platform_impl.h
-index 71e0927febc45930f9fbc34d29d4e213523c1e3f..12073970c7fce3c85696b17f98a02d22a0cbad21 100644
+index 5c190d8983c43295e90fdbe5d099a2a09bb1b4bd..cbf829776b50f27902b5c77e7efda18935d854a4 100644
 --- a/content/renderer/renderer_blink_platform_impl.h
 +++ b/content/renderer/renderer_blink_platform_impl.h
-@@ -220,6 +220,8 @@ class CONTENT_EXPORT RendererBlinkPlatformImpl : public BlinkPlatformImpl {
+@@ -228,6 +228,8 @@ class CONTENT_EXPORT RendererBlinkPlatformImpl : public BlinkPlatformImpl {
    void DidStartWorkerThread() override;
    void WillStopWorkerThread() override;
    void WorkerContextCreated(const v8::Local<v8::Context>& worker) override;
@@ -65,10 +65,10 @@ index 71e0927febc45930f9fbc34d29d4e213523c1e3f..12073970c7fce3c85696b17f98a02d22
    blink::ProtocolHandlerSecurityLevel GetProtocolHandlerSecurityLevel(
        const blink::WebSecurityOrigin& origin) override;
 diff --git a/third_party/blink/public/platform/platform.h b/third_party/blink/public/platform/platform.h
-index 133c3802fbf65c33b18d224eb6215174944fc53c..734c80d951e10499e1c146394685a3a72687f858 100644
+index 25c5fee14e90d0c6936b260c0debc7372c36a527..89eb41a7b163346e50dbad86786237d1ba3591a5 100644
 --- a/third_party/blink/public/platform/platform.h
 +++ b/third_party/blink/public/platform/platform.h
-@@ -709,6 +709,8 @@ class BLINK_PLATFORM_EXPORT Platform {
+@@ -728,6 +728,8 @@ class BLINK_PLATFORM_EXPORT Platform {
    virtual void DidStartWorkerThread() {}
    virtual void WillStopWorkerThread() {}
    virtual void WorkerContextCreated(const v8::Local<v8::Context>& worker) {}

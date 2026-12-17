@@ -6,9 +6,8 @@
 // are no retries: a click that only sometimes gets through is a failure.
 import { app } from 'electron/main';
 
-import { afterEach, beforeAll, beforeEach, expect, it } from 'vitest';
+import { beforeAll, beforeEach, expect, it } from 'vitest';
 
-import { once } from 'node:events';
 import { createRequire } from 'node:module';
 
 import { ifdescribe, startRemoteControlApp, waitUntil } from './lib/spec-helpers.ts';
@@ -47,12 +46,6 @@ ifdescribe(process.platform === 'darwin' && !process.env.ELECTRON_SKIP_NATIVE_MO
         app.on('did-become-active', () => log.push('active'));
         app.on('did-resign-active', () => log.push('inactive'));
       });
-    });
-
-    afterEach(async () => {
-      const exited = once(rc.process, 'exit');
-      rc.process.kill('SIGKILL');
-      await exited;
     });
 
     const openWindow = (name: string, options: Electron.BrowserWindowConstructorOptions = {}): Promise<number> =>
