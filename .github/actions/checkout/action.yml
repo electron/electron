@@ -189,7 +189,6 @@ runs:
       rm -rf src/third_party/blink/perf_tests
       rm -rf src/chrome/test/data/xr/webvr_info
       rm -rf src/third_party/angle/third_party/VK-GL-CTS/src
-      rm -rf src/third_party/swift-toolchain
       rm -rf src/third_party/swiftshader/tests/regres/testlists
       cp src/electron/.github/actions/checkout/action.yml ./
       rm -rf src/electron
