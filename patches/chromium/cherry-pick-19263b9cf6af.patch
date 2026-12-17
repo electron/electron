@@ -77,10 +77,10 @@ index 16d4e3ebd19fbbd1e29338f8bae0c5da78c617bf..e72962f911cbf516787378e019f25a79
  
  template <>
 diff --git a/third_party/blink/renderer/core/dom/container_node.cc b/third_party/blink/renderer/core/dom/container_node.cc
-index a204e162443e530b56b5e666a1b59f6589096dc7..48ac6220d61691d146bec8581329892a96e18bba 100644
+index 3735f807ba60f50156a0658b1926239fd12cb38d..55d856f01340998d8dd068546a36b7d36ed03ab3 100644
 --- a/third_party/blink/renderer/core/dom/container_node.cc
 +++ b/third_party/blink/renderer/core/dom/container_node.cc
-@@ -1535,10 +1535,11 @@ void ContainerNode::AttachLayoutTree(AttachContext& context) {
+@@ -1502,10 +1502,11 @@ void ContainerNode::AttachLayoutTree(AttachContext& context) {
    ClearChildNeedsReattachLayoutTree();
  }
  
@@ -123,10 +123,10 @@ index 09742f654a3e2189e6ec70460199b96312acf013..34a671da43ffca656c0aa869ac632425
    String name_;
    String public_id_;
 diff --git a/third_party/blink/renderer/core/dom/element.cc b/third_party/blink/renderer/core/dom/element.cc
-index 3cc61d77122c1bd22b83a214a528a7e51c868b9d..3b8e0da77629742721fe0e57acf05d27d0a172f1 100644
+index 7129d5c8c3acf8ef971a4d794751bafbd0512aa1..b68e149524ca8e3ad991e9a9866ebde7f02d691f 100644
 --- a/third_party/blink/renderer/core/dom/element.cc
 +++ b/third_party/blink/renderer/core/dom/element.cc
-@@ -4958,10 +4958,10 @@ void Element::AttachColumnPseudoElements(AttachContext& context) {
+@@ -4985,10 +4985,10 @@ void Element::AttachColumnPseudoElements(AttachContext& context) {
    }
  }
  
@@ -139,7 +139,7 @@ index 3cc61d77122c1bd22b83a214a528a7e51c868b9d..3b8e0da77629742721fe0e57acf05d27
      }
    }
  }
-@@ -5019,38 +5019,38 @@ void Element::AttachSucceedingPseudoElements(AttachContext& context) {
+@@ -5046,38 +5046,38 @@ void Element::AttachSucceedingPseudoElements(AttachContext& context) {
    }
  }
  
@@ -197,7 +197,7 @@ index 3cc61d77122c1bd22b83a214a528a7e51c868b9d..3b8e0da77629742721fe0e57acf05d27
  }
  
  void Element::AttachLayoutTree(AttachContext& context) {
-@@ -5085,7 +5085,7 @@ void Element::AttachLayoutTree(AttachContext& context) {
+@@ -5112,7 +5112,7 @@ void Element::AttachLayoutTree(AttachContext& context) {
          // elements to be position:absolute, as an attempt to create an
          // out-of-flow positioned box, that won't work if it's a BR element, for
          // instance.
@@ -206,7 +206,7 @@ index 3cc61d77122c1bd22b83a214a528a7e51c868b9d..3b8e0da77629742721fe0e57acf05d27
        }
        return;
      }
-@@ -5247,13 +5247,14 @@ void Element::AttachLayoutTree(AttachContext& context) {
+@@ -5274,13 +5274,14 @@ void Element::AttachLayoutTree(AttachContext& context) {
    }
  }
  
@@ -223,7 +223,7 @@ index 3cc61d77122c1bd22b83a214a528a7e51c868b9d..3b8e0da77629742721fe0e57acf05d27
        DetachOverscroll();
        data->ClearPseudoElements();
        data->ClearContainerQueryData();
-@@ -5266,7 +5267,7 @@ void Element::DetachLayoutTree(bool performing_reattach) {
+@@ -5293,7 +5294,7 @@ void Element::DetachLayoutTree(bool performing_reattach) {
      }
  
      if (ElementAnimations* element_animations = data->GetElementAnimations()) {
@@ -232,7 +232,7 @@ index 3cc61d77122c1bd22b83a214a528a7e51c868b9d..3b8e0da77629742721fe0e57acf05d27
          DocumentLifecycle::DetachScope will_detach(GetDocument().Lifecycle());
          element_animations->CssAnimations().Cancel(GetDocument());
          element_animations->CssImageAnimations().Clear();
-@@ -5279,8 +5280,8 @@ void Element::DetachLayoutTree(bool performing_reattach) {
+@@ -5306,8 +5307,8 @@ void Element::DetachLayoutTree(bool performing_reattach) {
    }
  
    ContainerQueryListController::InvalidateSelectorCacheFor(*this);
@@ -243,7 +243,7 @@ index 3cc61d77122c1bd22b83a214a528a7e51c868b9d..3b8e0da77629742721fe0e57acf05d27
  
    auto* context = GetDisplayLockContext();
  
-@@ -5293,27 +5294,27 @@ void Element::DetachLayoutTree(bool performing_reattach) {
+@@ -5320,27 +5321,27 @@ void Element::DetachLayoutTree(bool performing_reattach) {
    // https://crbug.com/967548
    // https://crbug.com/939769
    if (ChildNeedsReattachLayoutTree() || GetComputedStyle() ||
@@ -280,7 +280,7 @@ index 3cc61d77122c1bd22b83a214a528a7e51c868b9d..3b8e0da77629742721fe0e57acf05d27
      if (IsHovered()) {
        GetDocument().HoveredElementDetached(*this);
      }
-@@ -5352,28 +5353,26 @@ void Element::ReattachLayoutTreeChildren(base::PassKey<StyleEngine>) {
+@@ -5379,28 +5380,26 @@ void Element::ReattachLayoutTreeChildren(base::PassKey<StyleEngine>) {
    DCHECK(ChildNeedsReattachLayoutTree());
    DCHECK(GetLayoutObject());
  
@@ -314,7 +314,7 @@ index 3cc61d77122c1bd22b83a214a528a7e51c868b9d..3b8e0da77629742721fe0e57acf05d27
    context.use_previous_in_flow = true;
    context.next_sibling_valid = true;
  
-@@ -6726,7 +6725,7 @@ void Element::AttachOverscrollPseudoElements(AttachContext& context) {
+@@ -6753,7 +6752,7 @@ void Element::AttachOverscrollPseudoElements(AttachContext& context) {
    }
  }
  
@@ -323,7 +323,7 @@ index 3cc61d77122c1bd22b83a214a528a7e51c868b9d..3b8e0da77629742721fe0e57acf05d27
    OverscrollAreaTracker* overscroll_area_tracker = GetOverscrollAreaTracker();
    if (!overscroll_area_tracker) {
      return;
-@@ -6742,7 +6741,7 @@ void Element::DetachOverscrollPseudoElements(bool performing_reattach) {
+@@ -6769,7 +6768,7 @@ void Element::DetachOverscrollPseudoElements(bool performing_reattach) {
      PseudoElement* pseudo_element =
          overscroll_area->GetPseudoElement(kPseudoIdOverscrollAreaParent);
      if (pseudo_element) {
@@ -332,7 +332,7 @@ index 3cc61d77122c1bd22b83a214a528a7e51c868b9d..3b8e0da77629742721fe0e57acf05d27
      }
    }
  }
-@@ -6770,12 +6769,12 @@ void Element::AttachTransitionPseudoElements(AttachContext& context) {
+@@ -6797,12 +6796,12 @@ void Element::AttachTransitionPseudoElements(AttachContext& context) {
        *this, attach_pseudo, ViewTransitionUtils::Filter::kDirectChildren);
  }
  
@@ -347,7 +347,7 @@ index 3cc61d77122c1bd22b83a214a528a7e51c868b9d..3b8e0da77629742721fe0e57acf05d27
    };
    ViewTransitionUtils::ForEachTransitionPseudo(
        *this, detach_pseudo, ViewTransitionUtils::Filter::kDirectChildren);
-@@ -11610,10 +11609,9 @@ void Element::AttachPseudoElement(PseudoId pseudo_id, AttachContext& context) {
+@@ -11637,10 +11636,9 @@ void Element::AttachPseudoElement(PseudoId pseudo_id, AttachContext& context) {
    }
  }
  
@@ -1109,10 +1109,10 @@ index 84f1f53208dbc4bb01901b6f43c0478d2e04dcf0..e1b00889322813c4101afb0f4acecf6a
  
    void AttributeChanged(const AttributeModificationParams&) final;
 diff --git a/third_party/blink/renderer/core/layout/block_node.cc b/third_party/blink/renderer/core/layout/block_node.cc
-index 825b9de4918551d2733ebf7850f2e6753a19875c..494e83946133f66bee068737b8d5661808cd89f6 100644
+index 6e4595d560760f3eb8441de8c3e47745821ec935..1c3fd4042f1b6c230f117e32c7bdabef8b335c8a 100644
 --- a/third_party/blink/renderer/core/layout/block_node.cc
 +++ b/third_party/blink/renderer/core/layout/block_node.cc
-@@ -1461,7 +1461,7 @@ void BlockNode::PopulateScrollMarkerGroup(const BlockNode& scroller) const {
+@@ -1494,7 +1494,7 @@ void BlockNode::PopulateScrollMarkerGroup(const BlockNode& scroller) const {
           walker = walker->NextInPreOrder(child)) {
        if (walker->GetNode() &&
            walker->GetNode()->IsScrollMarkerPseudoElement()) {

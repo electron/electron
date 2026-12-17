@@ -196,42 +196,36 @@ index 1146417dda994f37b2f908b4e94835bb555bbaec..f9a7ecd5add3d80920f7f45e1417d88c
        NavigationRequest& navigation_request,
        PrerenderHostId expected_host_id);
 diff --git a/content/browser/preloading/prerender/prerender_host_registry_unittest.cc b/content/browser/preloading/prerender/prerender_host_registry_unittest.cc
-index 47b8ce9680b78ba7530e094d0549387fc7bc979a..735ece766f98e2f42a1e51a74d19ff6febd70fe7 100644
+index 5a73d24206c22db4cf2bc5d68f46ee6bebd032a7..9497057651053d3db89dcac9e57c6f05801bdc3b 100644
 --- a/content/browser/preloading/prerender/prerender_host_registry_unittest.cc
 +++ b/content/browser/preloading/prerender/prerender_host_registry_unittest.cc
-@@ -6,6 +6,12 @@
- 
- #include <cstdint>
- 
-+#include "base/functional/callback_helpers.h"
-+#include "base/location.h"
-+#include "base/memory/raw_ptr.h"
+@@ -11,6 +11,7 @@
+ #include "base/functional/callback_helpers.h"
+ #include "base/location.h"
+ #include "base/memory/raw_ptr.h"
 +#include "base/memory/raw_ref.h"
-+#include "base/memory/scoped_refptr.h"
-+#include "base/memory/weak_ptr.h"
+ #include "base/memory/scoped_refptr.h"
+ #include "base/memory/weak_ptr.h"
  #include "base/memory_coordinator/memory_coordinator_features.h"
- #include "base/memory_coordinator/memory_limit.h"
- #include "base/memory_coordinator/test_memory_consumer_registry.h"
-@@ -25,9 +31,18 @@
- #include "content/browser/preloading/prerender/prerender_host.h"
- #include "content/browser/preloading/prerender/prerender_metrics.h"
+@@ -39,14 +40,17 @@
+ #include "content/browser/preloading/prerender/prerender_no_vary_search_hint_commit_deferring_condition.h"
  #include "content/browser/preloading/speculation_rules/speculation_host_impl.h"
-+#include "content/browser/renderer_host/frame_tree_node.h"
+ #include "content/browser/renderer_host/frame_tree_node.h"
 +#include "content/browser/renderer_host/navigation_request.h"
  #include "content/browser/renderer_host/render_frame_host_impl.h"
  #include "content/browser/site_instance_impl.h"
 +#include "content/browser/web_contents/web_contents_impl.h"
-+#include "content/common/content_navigation_policy.h"
-+#include "content/public/browser/back_forward_cache.h"
-+#include "content/public/browser/javascript_dialog_manager.h"
-+#include "content/public/browser/navigation_controller.h"
-+#include "content/public/browser/navigation_handle.h"
+ #include "content/common/content_navigation_policy.h"
+ #include "content/public/browser/back_forward_cache.h"
+ #include "content/public/browser/javascript_dialog_manager.h"
+ #include "content/public/browser/navigation_controller.h"
+ #include "content/public/browser/navigation_handle.h"
  #include "content/public/browser/preload_pipeline_info.h"
 +#include "content/public/browser/reload_type.h"
  #include "content/public/browser/render_frame_host.h"
  #include "content/public/browser/storage_partition.h"
- #include "content/public/browser/web_contents_observer.h"
-@@ -2110,6 +2125,152 @@ TEST_F(PrerenderHostRegistryTest,
+ #include "content/public/browser/web_contents_delegate.h"
+@@ -2135,6 +2139,152 @@ TEST_F(PrerenderHostRegistryTest,
    EXPECT_NE(registry().FindHostByUrlForTesting(kPrerenderingUrl), nullptr);
  }
  

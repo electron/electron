@@ -38,7 +38,7 @@ Commit-Queue: Cristina Huang <huangcristina@google.com>
 Reviewed-by: Julia Lavrova <jlavrova@google.com>
 
 diff --git a/src/gpu/graphite/Device.cpp b/src/gpu/graphite/Device.cpp
-index 219d85d0b0d4760dc1375e8f9e50a1e9f64cc9c4..fc755e4a37c52e001030695bdf4ba796b0e47d54 100644
+index 2d7dd78c7757e0327a33f9f7aacf19482f562bde..7febc96c5a2487db65137fcbc3b1474a4635eb1f 100644
 --- a/src/gpu/graphite/Device.cpp
 +++ b/src/gpu/graphite/Device.cpp
 @@ -583,11 +583,20 @@ void Device::setImmutable() {
@@ -155,7 +155,7 @@ index 219d85d0b0d4760dc1375e8f9e50a1e9f64cc9c4..fc755e4a37c52e001030695bdf4ba796
  }
  
  bool Device::onReadPixels(const SkPixmap& pm, int srcX, int srcY) {
-@@ -2421,14 +2433,13 @@ sk_sp<Task> Device::lastDrawTask() const {
+@@ -2422,14 +2434,13 @@ sk_sp<Task> Device::lastDrawTask() const {
      return fLastTask;
  }
  
@@ -172,7 +172,7 @@ index 219d85d0b0d4760dc1375e8f9e50a1e9f64cc9c4..fc755e4a37c52e001030695bdf4ba796
      SkASSERT(fScopedRecordingID == 0 || fScopedRecordingID == fRecorder->priv().nextRecordingID());
  
      // Ideally we would just check if `drawTask` was non-null and then call flushTrackedDevices()
-@@ -2452,38 +2463,13 @@ void Device::flushPendingWork(DrawContext* drawContext) {
+@@ -2453,38 +2464,13 @@ void Device::flushPendingWork(DrawContext* drawContext) {
      this->internalFlush();
      sk_sp<Task> drawTask = fDC->snapDrawTask();
      if (drawContext) {
@@ -334,7 +334,7 @@ index 3df1061c0f7167a38f93183c4ce5ed6df6ea92c7..789bfc89114092e8047107dba03cad96
      void disallowScratch(const TextureProxy*);
  
 diff --git a/src/gpu/graphite/ScratchResourceManager.h b/src/gpu/graphite/ScratchResourceManager.h
-index 4e8cb1acd24c5277d277b54c07a700ec0fde8cdd..5349ac37e33d355d6229b046f858fdaae2187fc8 100644
+index d4aae312f9ba0cc6b5e5092e6bf054fefc4529ec..b94cd53f6f10f9861a224a0ec41dbcf8c571c67e 100644
 --- a/src/gpu/graphite/ScratchResourceManager.h
 +++ b/src/gpu/graphite/ScratchResourceManager.h
 @@ -33,9 +33,7 @@ public:
@@ -386,7 +386,7 @@ index 4e8cb1acd24c5277d277b54c07a700ec0fde8cdd..5349ac37e33d355d6229b046f858fdaa
 -    // A scratch texture may be reused once its read count drops to zero only if every use in this
 -    // Recording is a tracked read and the last one releases it; each field records how that fails
      struct Entry {
-         // Tracked reads not yet completed; DrawTask::onUseCompleted returns the texture at zero
+         // Tracked reads not yet completed; notifyResourcesConsumed returns the texture at zero
          int fReadCount = 0;
 -        // A flushed write has no tracked read after it; releasing at zero would let that write land
 -        // in a texture already handed to another layer. Cleared by the next increment()
@@ -398,7 +398,7 @@ index 4e8cb1acd24c5277d277b54c07a700ec0fde8cdd..5349ac37e33d355d6229b046f858fdaa
          bool fDisallowed = false;
      };
  
-@@ -202,8 +188,8 @@ public:
+@@ -206,8 +192,8 @@ public:
          return fProxyReadCounts->get(proxy);
      }
  
@@ -433,23 +433,8 @@ index 91873a49ac983b8e90546c4677a607ebc4bf4f76..a7fb78488328030b82edd70364c5ad0b
  void Surface::flushToDrawContext(DrawContext* drawContext) {
      this->fDevice->flushPendingWork(drawContext);
  }
-diff --git a/src/gpu/graphite/task/DrawTask.cpp b/src/gpu/graphite/task/DrawTask.cpp
-index 5141ae000938123db1f990b7e27fa2bf8e6938fb..d4aab37b1e603f17a89ab934db63477464a66110 100644
---- a/src/gpu/graphite/task/DrawTask.cpp
-+++ b/src/gpu/graphite/task/DrawTask.cpp
-@@ -59,8 +59,8 @@ void DrawTask::onUseCompleted(ScratchResourceManager* scratchManager) {
-     SkASSERT(!fTarget->isLazy() && fTarget->isInstantiated());
-     SkASSERT(scratchManager->pendingReadCount(fTarget.get()) > 0);
-     if (scratchManager->removePendingRead(fTarget.get())) {
--        // Targets disallowed from scratch reuse (e.g. open across snap() or copied on the root
--        // task list) still decrement tracked reads here, but use non-scratch textures
-+        // Targets disallowed from scratch reuse (e.g. copied on the root task list) still
-+        // decrement tracked reads here, but use non-scratch textures.
-         if (fTarget->texture()->shareable() == Shareable::kScratch) {
-             scratchManager->returnTexture(fTarget->refTexture());
-         }
 diff --git a/src/gpu/graphite/task/RenderPassTask.cpp b/src/gpu/graphite/task/RenderPassTask.cpp
-index 668e83e6338266536b4463ea709a822e1f79a65f..dba9b0aa7772aa3022a1166a048cd6c68f322174 100644
+index ee3c3ade2d54455b9625cf2b9b833bbdf655ecdc..80e9364b0b098dbc8915e1e22153fae8976a000e 100644
 --- a/src/gpu/graphite/task/RenderPassTask.cpp
 +++ b/src/gpu/graphite/task/RenderPassTask.cpp
 @@ -137,9 +137,10 @@ Task::Status RenderPassTask::prepareResources(ResourceProvider* resourceProvider
@@ -457,11 +442,11 @@ index 668e83e6338266536b4463ea709a822e1f79a65f..dba9b0aa7772aa3022a1166a048cd6c6
      bool instantiated;
      if (!scratchManager->canInstantiateAsScratch(fTarget.get())) {
 -        // Targets with no pending reads, a trailing unread write, or a Device/copy lifetime
--        // exceeding intra-Recording tracked reads are not bounded by DrawTask::onUseCompleted in
+-        // exceeding intra-Recording tracked reads are not bounded by notifyResourcesConsumed in
 -        // this Recording and need a regular non-shareable resource
 +        // Targets with no pending reads (e.g. an open scratch Device caught by
 +        // flushTrackedDevices() before restore()) or disallowed from scratch reuse (e.g. read by
-+        // an untracked copy on the root task list) are not bounded by DrawTask::onUseCompleted in
++        // an untracked copy on the root task list) are not bounded by notifyResourcesConsumed in
 +        // this Recording and need a regular non-shareable resource.
          instantiated = TextureProxy::InstantiateIfNotLazy(resourceProvider, fTarget.get());
      } else {

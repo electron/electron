@@ -112,7 +112,7 @@ index 2551c74d161edc11e3d4e95c858c144a063ae80a..a3d1eb8d487a207a5a9c8cdc01ae01dd
    string mime_type;
  
 diff --git a/services/network/url_loader.cc b/services/network/url_loader.cc
-index 3fd6f5973f1857252c4c4e5f69265ddbc0ff2f0b..f11518f8c8e68a8b2cc2cddb0ecdacad7660b6c0 100644
+index 6cf50fcd2eed1eb55c84b15d345af13202cd24e3..08b79aaed740ccd43464e110ff3a5be97a232fa4 100644
 --- a/services/network/url_loader.cc
 +++ b/services/network/url_loader.cc
 @@ -378,6 +378,9 @@ URLLoader::URLLoader(
@@ -134,7 +134,7 @@ index 3fd6f5973f1857252c4c4e5f69265ddbc0ff2f0b..f11518f8c8e68a8b2cc2cddb0ecdacad
      url_request_->SetResponseHeadersCallback(base::BindRepeating(
          &URLLoader::SetRawResponseHeaders, base::Unretained(this)));
    }
-@@ -1212,6 +1215,19 @@ void URLLoader::OnResponseStarted(net::URLRequest* url_request, int net_error) {
+@@ -1217,6 +1220,19 @@ void URLLoader::OnResponseStarted(net::URLRequest* url_request, int net_error) {
    }
  
    response_ = BuildResponseHead();
@@ -155,7 +155,7 @@ index 3fd6f5973f1857252c4c4e5f69265ddbc0ff2f0b..f11518f8c8e68a8b2cc2cddb0ecdacad
  
    if (expected_response_headers_for_synthetic_response &&
 diff --git a/services/network/url_loader.h b/services/network/url_loader.h
-index 4d90dc8989da9a4d2986f1b8da8bf93c0820b2d8..f3331b4ec88abf854b7cb788c328b7d767b88a79 100644
+index 82e12c4e1420eb013d23398497a6af4c1c06b8ba..24bb98161f830d900a5d96eed4c40c5c54fdb3d9 100644
 --- a/services/network/url_loader.h
 +++ b/services/network/url_loader.h
 @@ -571,6 +571,8 @@ class COMPONENT_EXPORT(NETWORK_SERVICE) URLLoader
