@@ -149,12 +149,35 @@ function getParentChromiumVersion(sha) {
   }
 }
 
+const FETCH_MAX_ATTEMPTS = 4;
+const FETCH_BASE_DELAY_MS = 1000;
+
+// Gerrit and Chromium Dash occasionally return transient errors when hit with
+// many requests in a row, so retry on 429, 5xx, or a network error with
+// exponential backoff (1s, 2s, 4s). Other responses are returned immediately.
+async function fetchWithRetry(url) {
+  for (let attempt = 1; ; attempt++) {
+    const isLastAttempt = attempt >= FETCH_MAX_ATTEMPTS;
+    try {
+      const response = await fetch(url);
+      const isRetryable = response.status === 429 || response.status >= 500;
+      if (!isRetryable || isLastAttempt) {
+        return response;
+      }
+    } catch (error) {
+      if (isLastAttempt) throw error;
+    }
+
+    await new Promise((resolve) => setTimeout(resolve, FETCH_BASE_DELAY_MS * 2 ** (attempt - 1)));
+  }
+}
+
 async function fetchChromiumDashCommit(commitSha, repo) {
   const url = `https://chromiumdash.appspot.com/fetch_commit?commit=${commitSha}&repo=${repo}`;
-  const response = await fetch(url);
+  const response = await fetchWithRetry(url);
 
   if (!response.ok) {
-    return null;
+    return { httpStatus: response.status };
   }
 
   try {
@@ -195,10 +218,10 @@ async function getGerritPatchDetails(clUrl) {
   const [, repo, number] = match;
   const changeId = `${repo}~${number}`;
   const url = `https://chromium-review.googlesource.com/changes/${encodeURIComponent(changeId)}?o=CURRENT_REVISION`;
-  const response = await fetch(url);
+  const response = await fetchWithRetry(url);
 
   if (!response.ok) {
-    return null;
+    return { httpStatus: response.status };
   }
 
   try {
@@ -513,8 +536,9 @@ async function main() {
       // Fetch Gerrit details to get commit SHA
       const gerritDetails = await getGerritPatchDetails(cl.url);
 
-      if (!gerritDetails) {
-        const error = 'Could not fetch CL details from Gerrit';
+      if (!gerritDetails || gerritDetails.httpStatus) {
+        const status = gerritDetails?.httpStatus ? ` (HTTP ${gerritDetails.httpStatus})` : '';
+        const error = `Could not fetch CL details from Gerrit${status}`;
         checkedCLs.set(cl.url, { valid: false, error });
         console.error(`  ❌ ${clLabel}: ${error}`);
         hasErrors = true;
@@ -524,8 +548,9 @@ async function main() {
       // Fetch from Chromium Dash to get the earliest version
       const dashDetails = await fetchChromiumDashCommit(gerritDetails.commitSha, repo);
 
-      if (!dashDetails) {
-        const error = 'Could not fetch commit details from Chromium Dash';
+      if (!dashDetails || dashDetails.httpStatus) {
+        const status = dashDetails?.httpStatus ? ` (HTTP ${dashDetails.httpStatus})` : '';
+        const error = `Could not fetch commit details from Chromium Dash${status}`;
         checkedCLs.set(cl.url, { valid: false, error });
         console.error(`  ❌ ${clLabel}: ${error}`);
         hasErrors = true;
