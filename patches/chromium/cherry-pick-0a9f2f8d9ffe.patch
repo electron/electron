@@ -35,10 +35,10 @@ Auto-Submit: Mason Freed <masonf@chromium.org>
 Cr-Commit-Position: refs/heads/main@{#1760820}
 
 diff --git a/third_party/blink/renderer/core/dom/element.cc b/third_party/blink/renderer/core/dom/element.cc
-index d521c87c15a64851066aa83c2fb76f569659b644..1018649a21b9dc2065768064287d6317972396dd 100644
+index 3c81b37b0523ac2cdb37b71e5a796e8ae798fdca..e11412e7a8bab8bcb7ffdb92a64d45ad7a2c9e53 100644
 --- a/third_party/blink/renderer/core/dom/element.cc
 +++ b/third_party/blink/renderer/core/dom/element.cc
-@@ -11394,7 +11394,8 @@ void Element::UpdateColumnPseudoElements(const StyleRecalcChange change,
+@@ -11421,7 +11421,8 @@ void Element::UpdateColumnPseudoElements(const StyleRecalcChange change,
    if (!CanGeneratePseudoElement(kPseudoIdColumn)) {
      return ClearColumnPseudoElements();
    }

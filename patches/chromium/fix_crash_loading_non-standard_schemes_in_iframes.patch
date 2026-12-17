@@ -30,10 +30,10 @@ The patch should be removed in favor of either:
 Upstream bug https://bugs.chromium.org/p/chromium/issues/detail?id=1081397.
 
 diff --git a/content/browser/renderer_host/navigation_request.cc b/content/browser/renderer_host/navigation_request.cc
-index ce3662c797cbe30fccba77d8fadf697ed07a02d8..3e4cd9afbdc6e7f7b76ec80938f01b43933d66fc 100644
+index 40d64434e95d71add7e8c9c0257aff8e133346b6..ae0a105a30c6592807e78978d4ebfbc310c4a760 100644
 --- a/content/browser/renderer_host/navigation_request.cc
 +++ b/content/browser/renderer_host/navigation_request.cc
-@@ -13537,6 +13537,12 @@ url::Origin NavigationRequest::GetOriginForURLLoaderFactoryUnchecked() {
+@@ -13544,6 +13544,12 @@ url::Origin NavigationRequest::GetOriginForURLLoaderFactoryUnchecked() {
      return url::Origin();
    }
  

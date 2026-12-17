@@ -48,10 +48,10 @@ Auto-Submit: Mason Freed <masonf@chromium.org>
 Cr-Commit-Position: refs/heads/main@{#1763472}
 
 diff --git a/third_party/blink/renderer/core/dom/container_node.cc b/third_party/blink/renderer/core/dom/container_node.cc
-index bc94de2edc559ffe87bcd1c86ab70d0e874eb693..78bde991f05c05718fe960ecefe46e1e9f37ad4e 100644
+index 982c21d7b7fcaec0a030d8d32e4fa729e1639715..4c5fc65fc1736a49a9efe3f8bba9a9055138c75c 100644
 --- a/third_party/blink/renderer/core/dom/container_node.cc
 +++ b/third_party/blink/renderer/core/dom/container_node.cc
-@@ -1166,6 +1166,10 @@ void ContainerNode::RemoveBetween(Node* previous_child,
+@@ -1133,6 +1133,10 @@ void ContainerNode::RemoveBetween(Node* previous_child,
    old_child.SetNextSibling(nullptr);
    old_child.SetParentNode(nullptr);
  

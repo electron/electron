@@ -16,10 +16,10 @@ WebServiceWorkerContextProxy::ElectronPreloadData() getter backed by
 WorkerGlobalScope.
 
 diff --git a/content/browser/service_worker/service_worker_version.cc b/content/browser/service_worker/service_worker_version.cc
-index 8bae69d81f6d77d047c0cc3190ad19e3855a652c..90ef6136af9277d403b6da018533d5498f3e41ae 100644
+index c06cae5340aa181d5110aefa8eec7b02f4b45eb3..122e886d4268f24eacfdf6d036818fcfabd62133 100644
 --- a/content/browser/service_worker/service_worker_version.cc
 +++ b/content/browser/service_worker/service_worker_version.cc
-@@ -2958,6 +2958,12 @@ void ServiceWorkerVersion::StartWorkerInternal() {
+@@ -2970,6 +2970,12 @@ void ServiceWorkerVersion::StartWorkerInternal() {
    params->ukm_source_id = ukm_source_id_;
    params->storage_key = key_;
  
@@ -33,7 +33,7 @@ index 8bae69d81f6d77d047c0cc3190ad19e3855a652c..90ef6136af9277d403b6da018533d549
    if (policy_container_host_) {
      params->policy_container =
 diff --git a/content/public/browser/content_browser_client.cc b/content/public/browser/content_browser_client.cc
-index 09766e9ea004128b1e984d3a90dfcec573f69ec8..b8af48e92c6cb212b9600ddf4e56b0df7a1510a8 100644
+index 024a93e250183e63addd6e3b183f69e2888cde64..a27216333a13aeb67d8553b355481abb0b7c1e53 100644
 --- a/content/public/browser/content_browser_client.cc
 +++ b/content/public/browser/content_browser_client.cc
 @@ -851,6 +851,13 @@ ContentBrowserClient::GetExtraCreateNewWindowReplyData(
@@ -51,7 +51,7 @@ index 09766e9ea004128b1e984d3a90dfcec573f69ec8..b8af48e92c6cb212b9600ddf4e56b0df
  ContentBrowserClient::CreateSpeechRecognitionManagerDelegate() {
    return nullptr;
 diff --git a/content/public/browser/content_browser_client.h b/content/public/browser/content_browser_client.h
-index f1217fdc1552f3d92c8dfe16db394ab3ff2ae60b..2297148674b9260dad4c59b17f4a1343b47e9b8a 100644
+index 1732cf002c78236306b780e550e29a2890f9401c..dc201f80156db7202cace8b1270954b45504a4d2 100644
 --- a/content/public/browser/content_browser_client.h
 +++ b/content/public/browser/content_browser_client.h
 @@ -1330,6 +1330,17 @@ class CONTENT_EXPORT ContentBrowserClient {

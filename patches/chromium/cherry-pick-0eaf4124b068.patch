@@ -66,10 +66,10 @@ Cr-Commit-Position: refs/heads/main@{#1769505}
 Electron adaptation notes (46-x-y): Picked after prerequisites https://chromium-review.googlesource.com/c/chromium/src/+/8905921 (Replace DetachLayoutTree(bool) with DetachReason enum [4a/4]) and https://chromium-review.googlesource.com/c/chromium/src/+/8893396 ([DisplayLock] Skip disconnect/connect notifications during atomic moves). This branch predates https://chromium-review.googlesource.com/c/chromium/src/+/8896316 ([1/4]), which scoped the atomic-move state to the moving Node, so: (1) the per-node is_in_atomic_move_subtree checks in Element::InsertedInto()/RemovedFrom() (DisplayLockContext notification skip, SavedLayerScrollOffset reset, and the promoted HasPseudoElements CHECK) and the persisted_plugin_ CHECK in HTMLPlugInElement::RemovedFrom() use this branch's document-wide Document::StatePreservingAtomicMoveInProgress(), which is the state RemoveBetween() keys the kAtomicMove detach on here; (2) for the HTMLSlotElement::DetachLayoutTree() host check, the minimal moving-node tracking from [1/4] was added (Document::SetStatePreservingAtomicMove/ClearStatePreservingAtomicMove, Document::IsInAtomicMoveSubtree(), Node::IsInAtomicMoveSubtree(), set in Node::moveBefore), so host->IsInAtomicMoveSubtree() keeps its upstream meaning; the existing SetStatePreservingAtomicMoveType() setter is kept for callers on this branch. Test-only conflicts: html_canvas_element_test.cc kept this branch's version (upstream test uses APIs renamed later); slot_assignment_test.cc and html_frame_owner_test.cc add-only context conflicts kept upstream additions.
 
 diff --git a/third_party/blink/renderer/core/css/style_engine.cc b/third_party/blink/renderer/core/css/style_engine.cc
-index 69ec7f8195fcbfabaa4ffdfd5cbe42dd484a1cdc..9981a121afa03666fcb7d79db3010a1cbd58ad04 100644
+index 1d5af251c7fe4d1b6eab2c0be381c6b537cd3ef2..fa015eb037bedff1033fbc03092840a06ee4a9f9 100644
 --- a/third_party/blink/renderer/core/css/style_engine.cc
 +++ b/third_party/blink/renderer/core/css/style_engine.cc
-@@ -4011,7 +4011,7 @@ void StyleEngine::UpdateStyleAndLayoutTreeForSizeContainer(
+@@ -4025,7 +4025,7 @@ void StyleEngine::UpdateStyleAndLayoutTreeForSizeContainer(
      const LogicalSize& logical_size,
      LogicalAxes contained_axes) {
    DCHECK(!style_recalc_root_.GetRootNode());
@@ -79,10 +79,10 @@ index 69ec7f8195fcbfabaa4ffdfd5cbe42dd484a1cdc..9981a121afa03666fcb7d79db3010a1c
  
    std::optional<base::AutoReset<bool>> cq_recalc(
 diff --git a/third_party/blink/renderer/core/dom/container_node.cc b/third_party/blink/renderer/core/dom/container_node.cc
-index 48ac6220d61691d146bec8581329892a96e18bba..ffd135e23971bc193849636e1fa28fbf9df8fd41 100644
+index 55d856f01340998d8dd068546a36b7d36ed03ab3..a82f2657ac9ac4c04b4104cf8b23e7f8617f1f6f 100644
 --- a/third_party/blink/renderer/core/dom/container_node.cc
 +++ b/third_party/blink/renderer/core/dom/container_node.cc
-@@ -1139,6 +1139,10 @@ void ContainerNode::RemoveBetween(Node* previous_child,
+@@ -1106,6 +1106,10 @@ void ContainerNode::RemoveBetween(Node* previous_child,
    if (InActiveDocument()) {
      if (!GetDocument().StatePreservingAtomicMoveInProgress()) {
        old_child.DetachLayoutTree();
@@ -94,7 +94,7 @@ index 48ac6220d61691d146bec8581329892a96e18bba..ffd135e23971bc193849636e1fa28fbf
                 GetDocument().StatePreservingAtomicMoveBetweenTrees() &&
                 ContainingShadowRoot()->HasSlotAssignment()) {
 diff --git a/third_party/blink/renderer/core/dom/document.cc b/third_party/blink/renderer/core/dom/document.cc
-index 4b35389f8cdaae9af41960a7911e541ebce9986a..2cc26c3e6c9d40afe9ba068f0d55d38b2cef5255 100644
+index 7f9b21612f29753e6de02ae661ad6704dfa830fd..8b905e61c0e78049c0869b8b1ebe5988df40e6c2 100644
 --- a/third_party/blink/renderer/core/dom/document.cc
 +++ b/third_party/blink/renderer/core/dom/document.cc
 @@ -2675,7 +2675,7 @@ static void AssertLayoutTreeUpdated(
@@ -115,7 +115,7 @@ index 4b35389f8cdaae9af41960a7911e541ebce9986a..2cc26c3e6c9d40afe9ba068f0d55d38b
  }
  
  void Document::UpdateStyleAndLayoutTreeForThisDocument() {
-@@ -9805,6 +9805,7 @@ void Document::Trace(Visitor* visitor) const {
+@@ -9877,6 +9877,7 @@ void Document::Trace(Visitor* visitor) const {
    visitor->Trace(focused_element_change_observers_);
    visitor->Trace(pending_link_header_preloads_);
    visitor->Trace(elements_needing_shadow_tree_);
@@ -123,7 +123,7 @@ index 4b35389f8cdaae9af41960a7911e541ebce9986a..2cc26c3e6c9d40afe9ba068f0d55d38b
  #if BUILDFLAG(IS_ANDROID)
    visitor->Trace(payment_link_handler_);
  #endif  // BUILDFLAG(IS_ANDROID)
-@@ -9818,6 +9819,22 @@ void Document::Trace(Visitor* visitor) const {
+@@ -9890,6 +9891,22 @@ void Document::Trace(Visitor* visitor) const {
    ContainerNode::Trace(visitor);
  }
  
@@ -147,7 +147,7 @@ index 4b35389f8cdaae9af41960a7911e541ebce9986a..2cc26c3e6c9d40afe9ba068f0d55d38b
    if (!slot_assignment_engine_)
      slot_assignment_engine_ = MakeGarbageCollected<SlotAssignmentEngine>();
 diff --git a/third_party/blink/renderer/core/dom/document.h b/third_party/blink/renderer/core/dom/document.h
-index 3769e11c59649d3a27ee819a360029671bfa46bc..90487cc7a14414fd28d3e3da445a23f477ce41fd 100644
+index d0fcf51afb634bae8d6cb182248c7069f98f25d3..f2a04490d0b67f05155d03999d13afe509fdb8e4 100644
 --- a/third_party/blink/renderer/core/dom/document.h
 +++ b/third_party/blink/renderer/core/dom/document.h
 @@ -436,12 +436,30 @@ class CORE_EXPORT Document : public ContainerNode,
@@ -181,7 +181,7 @@ index 3769e11c59649d3a27ee819a360029671bfa46bc..90487cc7a14414fd28d3e3da445a23f4
  
    // Focus Management.
    Element* ActiveElement() const;
-@@ -3368,6 +3386,9 @@ class CORE_EXPORT Document : public ContainerNode,
+@@ -3370,6 +3388,9 @@ class CORE_EXPORT Document : public ContainerNode,
    // code in the Node insertion/removal path that's interested in NOT resetting
    // certain state, when the insertion is triggered via the state-preserving
    // atomic move API (so far, `Node#moveBefore()`).
@@ -191,7 +191,7 @@ index 3769e11c59649d3a27ee819a360029671bfa46bc..90487cc7a14414fd28d3e3da445a23f4
    AtomicMoveType state_preserving_atomic_move_type_ = AtomicMoveType::kNone;
  
    // See VisitedLinkPassKey class description.
-@@ -3435,6 +3456,10 @@ inline bool Node::IsDocumentNode() const {
+@@ -3437,6 +3458,10 @@ inline bool Node::IsDocumentNode() const {
    return this == GetDocument();
  }
  
@@ -203,10 +203,10 @@ index 3769e11c59649d3a27ee819a360029671bfa46bc..90487cc7a14414fd28d3e3da445a23f4
  
  template <>
 diff --git a/third_party/blink/renderer/core/dom/element.cc b/third_party/blink/renderer/core/dom/element.cc
-index 63ea64bd091b2ab5ce45e7bb75b86c488f712e34..25624e1585e271ee7d4f773e1ea74480693a5587 100644
+index b68e149524ca8e3ad991e9a9866ebde7f02d691f..6311f2e981b1f83e5fb4fa69fb0b367a1f34b05f 100644
 --- a/third_party/blink/renderer/core/dom/element.cc
 +++ b/third_party/blink/renderer/core/dom/element.cc
-@@ -4827,7 +4827,10 @@ void Element::RemovedFrom(ContainerNode& insertion_point) {
+@@ -4853,7 +4853,10 @@ void Element::RemovedFrom(ContainerNode& insertion_point) {
      local_frame_view->NotifyElementWithRememberedSizeDisconnected(this);
    }
  
@@ -218,7 +218,7 @@ index 63ea64bd091b2ab5ce45e7bb75b86c488f712e34..25624e1585e271ee7d4f773e1ea74480
  
    const AtomicString id_value = GetIdAttribute();
    if (insertion_point.IsInTreeScope() && GetTreeScope() == document) {
-@@ -4905,8 +4908,8 @@ void Element::RemovedFrom(ContainerNode& insertion_point) {
+@@ -4931,8 +4934,8 @@ void Element::RemovedFrom(ContainerNode& insertion_point) {
        }
      }
  
@@ -229,7 +229,7 @@ index 63ea64bd091b2ab5ce45e7bb75b86c488f712e34..25624e1585e271ee7d4f773e1ea74480
    }
  
    // Make sure the element's custom element registry is explicitly set
-@@ -5282,6 +5285,14 @@ void Element::DetachLayoutTree(DetachReason reason) {
+@@ -5308,6 +5311,14 @@ void Element::DetachLayoutTree(DetachReason reason) {
  
    ContainerQueryListController::InvalidateSelectorCacheFor(*this);
    DetachColumnPseudoElements(reason);
@@ -418,7 +418,7 @@ index 2c2eb7ec48965a612553e0cebf212f28455251b2..dc815919f084efc9e44cb003f546cf08
    UpdateAllLifecyclePhasesForTest();
    EXPECT_TRUE(nested_assigned->GetLayoutObject());
 diff --git a/third_party/blink/renderer/core/dom/scroll_marker_pseudo_element.cc b/third_party/blink/renderer/core/dom/scroll_marker_pseudo_element.cc
-index 448e1627bd9c72eaf2d43c6ff020583b18dcb714..eb2c8ea066f631123432b6751a42366ad5a88239 100644
+index 910647641ec5f47ea9265c082e5dad100aa48530..6b9de60797ad92803544c32fdb35e946ba81def2 100644
 --- a/third_party/blink/renderer/core/dom/scroll_marker_pseudo_element.cc
 +++ b/third_party/blink/renderer/core/dom/scroll_marker_pseudo_element.cc
 @@ -278,6 +278,25 @@ void ScrollMarkerPseudoElement::SetActive(bool active) {
@@ -1250,10 +1250,10 @@ index dbe65a989718c24d1da27889d6b4f53b9b420adf..9411b3a7bda83280dae38453c284f868
      return;
    }
 diff --git a/third_party/blink/renderer/platform/runtime_enabled_features.json5 b/third_party/blink/renderer/platform/runtime_enabled_features.json5
-index 96008ec645aba683db5c9b0e571069323ac5a678..5347bc20974b8611b0da61214fa480a41649da40 100644
+index d4af09e854848f96d009b02b45d4bd435a592aeb..3f0bd9dc35eb0f3996500a7617c4b1b913145d52 100644
 --- a/third_party/blink/renderer/platform/runtime_enabled_features.json5
 +++ b/third_party/blink/renderer/platform/runtime_enabled_features.json5
-@@ -4854,6 +4854,14 @@
+@@ -4874,6 +4874,14 @@
        name: "MonospaceGlyphCompaction",
        status: "stable",
      },

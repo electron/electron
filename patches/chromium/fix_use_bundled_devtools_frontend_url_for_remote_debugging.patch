@@ -26,10 +26,10 @@ behavior for Chrome and other embedders.
 Fixes: https://github.com/electron/electron/issues/51035
 
 diff --git a/content/browser/devtools/devtools_http_handler.cc b/content/browser/devtools/devtools_http_handler.cc
-index 55b08d0ecda1f9bbba4b84344a309ea15f6a4c8d..8c1827cd4d7e5677bee366aa0db21c6006f9c325 100644
+index 9853818210cc62f588ba10ef156e8661756d2a7e..1d931501fefe4bb2c080d28f83a636db7e17f65d 100644
 --- a/content/browser/devtools/devtools_http_handler.cc
 +++ b/content/browser/devtools/devtools_http_handler.cc
-@@ -566,7 +566,8 @@ std::string DevToolsHttpHandler::GetFrontendURLInternal(
+@@ -576,7 +576,8 @@ std::string DevToolsHttpHandler::GetFrontendURLInternal(
      const std::string& host) {
    std::string frontend_url;
    const std::string git_revision = CHROMIUM_GIT_REVISION;

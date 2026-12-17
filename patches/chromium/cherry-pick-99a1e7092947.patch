@@ -37,7 +37,7 @@ Commit-Queue: Mason Freed <masonf@chromium.org>
 Cr-Commit-Position: refs/heads/main@{#1766077}
 
 diff --git a/third_party/blink/renderer/core/animation/css/css_animations_test.cc b/third_party/blink/renderer/core/animation/css/css_animations_test.cc
-index 07976d1f617c85ae27a942a9b07c80b6ed1e3d5b..758b9cd825d8b78365b0ae2188a2bb61e1e307df 100644
+index 3f07ce1f2d9dd556067964044964e5cf869dd962..f0dba64e7ba8af5cba23f68974b5d36693dc9d6a 100644
 --- a/third_party/blink/renderer/core/animation/css/css_animations_test.cc
 +++ b/third_party/blink/renderer/core/animation/css/css_animations_test.cc
 @@ -34,9 +34,12 @@
@@ -53,7 +53,7 @@ index 07976d1f617c85ae27a942a9b07c80b6ed1e3d5b..758b9cd825d8b78365b0ae2188a2bb61
  #include "third_party/blink/renderer/core/html_names.h"
  #include "third_party/blink/renderer/core/layout/layout_object.h"
  #include "third_party/blink/renderer/core/layout/layout_object_inlines.h"
-@@ -4913,6 +4916,61 @@ class CSSAnimationsDeathTest : public RenderingTest {
+@@ -4973,6 +4976,61 @@ class CSSAnimationsDeathTest : public RenderingTest {
        : RenderingTest(MakeGarbageCollected<SingleChildLocalFrameClient>()) {}
  };
  
@@ -115,7 +115,7 @@ index 07976d1f617c85ae27a942a9b07c80b6ed1e3d5b..758b9cd825d8b78365b0ae2188a2bb61
  TEST_F(CSSAnimationsDeathTest, CancelForbiddenDuringApplyAnimatedStyle) {
    SetBodyInnerHTML(R"HTML(
      <style>
-@@ -4925,32 +4983,22 @@ TEST_F(CSSAnimationsDeathTest, CancelForbiddenDuringApplyAnimatedStyle) {
+@@ -4985,32 +5043,22 @@ TEST_F(CSSAnimationsDeathTest, CancelForbiddenDuringApplyAnimatedStyle) {
          animation: anim 1s linear;
        }
      </style>
@@ -154,7 +154,7 @@ index 07976d1f617c85ae27a942a9b07c80b6ed1e3d5b..758b9cd825d8b78365b0ae2188a2bb61
          GetDocument().GetStyleResolver().ResolveStyle(target,
                                                        StyleRecalcContext());
        },
-@@ -4967,19 +5015,12 @@ TEST_F(CSSAnimationsDeathTest, CancelForbiddenDuringApplyAnimationUpdate) {
+@@ -5027,19 +5075,12 @@ TEST_F(CSSAnimationsDeathTest, CancelForbiddenDuringApplyAnimationUpdate) {
          scroll-timeline-name: --t;
        }
      </style>
@@ -178,7 +178,7 @@ index 07976d1f617c85ae27a942a9b07c80b6ed1e3d5b..758b9cd825d8b78365b0ae2188a2bb61
    UpdateAllLifecyclePhasesForTest();
  
    Element* first = GetElementById("first");
-@@ -4988,9 +5029,8 @@ TEST_F(CSSAnimationsDeathTest, CancelForbiddenDuringApplyAnimationUpdate) {
+@@ -5048,9 +5089,8 @@ TEST_F(CSSAnimationsDeathTest, CancelForbiddenDuringApplyAnimationUpdate) {
    ASSERT_TRUE(first->GetElementAnimations()->CssAnimations().HasTimelines());
  
    // Applying a pending timeline attachment compares flat-tree positions in
@@ -190,7 +190,7 @@ index 07976d1f617c85ae27a942a9b07c80b6ed1e3d5b..758b9cd825d8b78365b0ae2188a2bb61
    EXPECT_CHECK_DEATH_WITH(
        {
          PostStyleUpdateScope post_style_update_scope(GetDocument());
-@@ -4998,8 +5038,8 @@ TEST_F(CSSAnimationsDeathTest, CancelForbiddenDuringApplyAnimationUpdate) {
+@@ -5058,8 +5098,8 @@ TEST_F(CSSAnimationsDeathTest, CancelForbiddenDuringApplyAnimationUpdate) {
                               AtomicString("scroll-timeline-name: --t"));
          GetDocument().GetStyleResolver().ResolveStyle(second,
                                                        StyleRecalcContext());
@@ -201,7 +201,7 @@ index 07976d1f617c85ae27a942a9b07c80b6ed1e3d5b..758b9cd825d8b78365b0ae2188a2bb61
          post_style_update_scope.Apply();
        },
        "InApplyAnimationUpdate");
-@@ -5017,19 +5057,12 @@ TEST_F(CSSAnimationsDeathTest,
+@@ -5077,19 +5117,12 @@ TEST_F(CSSAnimationsDeathTest,
          scroll-timeline-name: --t;
        }
      </style>
@@ -225,7 +225,7 @@ index 07976d1f617c85ae27a942a9b07c80b6ed1e3d5b..758b9cd825d8b78365b0ae2188a2bb61
    UpdateAllLifecyclePhasesForTest();
  
    Element* first = ChildDocument().getElementById(AtomicString("first"));
-@@ -5047,8 +5080,8 @@ TEST_F(CSSAnimationsDeathTest,
+@@ -5107,8 +5140,8 @@ TEST_F(CSSAnimationsDeathTest,
                               AtomicString("scroll-timeline-name: --t"));
          ChildDocument().GetStyleResolver().ResolveStyle(second,
                                                          StyleRecalcContext());
@@ -315,10 +315,10 @@ index c2c0672a9a45d5f3e4b610ac9b07f34b596451bf..460207cf2f032d8ec1743a4f3d2ebaea
      EXPECT_EQ(V8AnimationPlayState::Enum::kRunning, siblings[i]->playState());
      EXPECT_CURRENT_TIME_AS_PERCENT_NEAR(50.0, siblings[i]);
 diff --git a/third_party/blink/renderer/core/dom/element.cc b/third_party/blink/renderer/core/dom/element.cc
-index 37c4375a8f6c3285e8ecfca54f8a8b696fc10282..3cc61d77122c1bd22b83a214a528a7e51c868b9d 100644
+index d37d6033aee0e61ab8b94ec0b407d861c0595a95..7129d5c8c3acf8ef971a4d794751bafbd0512aa1 100644
 --- a/third_party/blink/renderer/core/dom/element.cc
 +++ b/third_party/blink/renderer/core/dom/element.cc
-@@ -4582,6 +4582,11 @@ void Element::UpdateFocusWithinAfterMove(Element* old_focus_within_parent) {
+@@ -4609,6 +4609,11 @@ void Element::UpdateFocusWithinAfterMove(Element* old_focus_within_parent) {
  }
  
  #if DCHECK_IS_ON()
@@ -330,7 +330,7 @@ index 37c4375a8f6c3285e8ecfca54f8a8b696fc10282..3cc61d77122c1bd22b83a214a528a7e5
  void Element::VerifySubtreeIsInCanvas(bool value) {
    DCHECK(IsInCanvasSubtree() == value);
    if (IsA<HTMLCanvasElement>(this)) {
-@@ -4599,15 +4604,29 @@ void Element::VerifySubtreeIsInCanvas(bool value) {
+@@ -4626,15 +4631,29 @@ void Element::VerifySubtreeIsInCanvas(bool value) {
    // 3. Otherwise, traverse DOM children (for a slot with no assigned nodes,
    //    this visits active fallback content).
    if (ShadowRoot* shadow_root = GetShadowRoot()) {
