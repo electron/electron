@@ -72,6 +72,8 @@ if (is_linux) {
   import("//build/config/linux/gtk/gtk.gni")
   import("//build/config/linux/pkg_config.gni")
   import("//electron/build/linux/strip_binary.gni")
+  import("//third_party/cpuinfo/cpuinfo.gni")
+  import("//third_party/tflite/features.gni")
   import("//tools/generate_stubs/rules.gni")
 
   pkg_config("electron_gtk_config") {
@@ -936,6 +938,13 @@ source_set("electron_lib") {
       # Disable warnings for g_settings_list_schemas.
       "GLIB_DISABLE_DEPRECATION_WARNINGS",
     ]
+    if (use_cpuinfo && !build_tflite_with_xnnpack) {
+      deps += [
+        "//sandbox/policy",
+        "//third_party/cpuinfo",
+      ]
+      defines += [ "ELECTRON_PRE_SANDBOX_INIT_CPUINFO" ]
+    }
 
     sources += [
       "shell/browser/certificate_manager_model.cc",

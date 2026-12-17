@@ -81,6 +81,10 @@
 #include "ui/linux/display_server_utils.h"
 #include "v8/include/v8-wasm-trap-handler-posix.h"
 #include "v8/include/v8.h"
+#if defined(ELECTRON_PRE_SANDBOX_INIT_CPUINFO)
+#include "sandbox/policy/sandbox_type.h"              // nogncheck
+#include "third_party/cpuinfo/src/include/cpuinfo.h"  // nogncheck
+#endif
 #endif
 
 #if BUILDFLAG(IS_OZONE)
@@ -352,6 +356,19 @@ void ElectronMainDelegate::PreSandboxStartup() {
           v8::TryHandleWebAssemblyTrapPosix);
     }
   }
+#if defined(ELECTRON_PRE_SANDBOX_INIT_CPUINFO)
+  // Chromium's PreSandboxInit() only calls cpuinfo_initialize() when
+  // BUILD_TFLITE_WITH_XNNPACK is enabled, but TFLite/Ruy (used by Blink's
+  // LanguageDetector) still call cpuinfo_initialize() in the sandboxed
+  // renderer where /sys/devices/system/cpu/* and /proc/cpuinfo are denied.
+  if (!sandbox::policy::IsUnsandboxedSandboxType(
+          sandbox::policy::SandboxTypeFromCommandLine(*command_line)) ||
+      IsZygoteProcess()) {
+    if (!cpuinfo_initialize()) {
+      LOG(ERROR) << "Failed to initialize cpuinfo";
+    }
+  }
+#endif
 #endif
 
 #if !IS_MAS_BUILD()
