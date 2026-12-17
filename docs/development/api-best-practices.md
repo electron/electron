@@ -278,13 +278,12 @@ If an API of the class returns [non-primitives][primitive], and the returned val
 
 For example:
 
-```ts @ts-expect-error=[5,6]
-import { BrowserWindow, BrowserView } from 'electron'
+```ts @ts-expect-error=[5]
+import { BrowserWindow } from 'electron'
 
-// Should NOT do these, as they have no effect.
+// Should NOT do this, as it has no effect.
 const win = new BrowserWindow()
 win.bounds.x = 42
-win.browserViews.push(new BrowserView())
 ```
 
 ### Use methods instead of properties when options are needed
