@@ -8674,8 +8674,20 @@ describe('BrowserWindow module', { retry: 0 }, () => {
         w.maximize();
         await maximize;
 
+        // On macOS a minimize() can be dropped: when an earlier test left
+        // several windows fullscreen, macOS is still switching Spaces back to
+        // the desktop for a while after they all report 'leave-full-screen',
+        // and ignores window requests until it is done. Nothing reports the
+        // end of that, so ask again until the window is minimized.
         const minimize = once(w, 'minimize');
-        w.minimize();
+        await waitUntil(
+          () => {
+            if (w.isMinimized()) return true;
+            w.minimize();
+            return false;
+          },
+          { rate: 250 }
+        );
         await minimize;
 
         expect(w.isMaximized()).toBe(false);
