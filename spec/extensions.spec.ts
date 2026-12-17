@@ -1433,10 +1433,15 @@ describe('chrome extensions', { retry: 0 }, () => {
         const { workerScopes, extensionUrl } = await rc.remotely(
           async (partition: string, extensionPath: string) => {
             const { session } = require('electron/main');
-            const { setTimeout } = require('node:timers/promises');
 
             const customSession = session.fromPartition(partition);
 
+            // The extension's worker is registered again on every launch. Chromium
+            // emits 'registration-completed' only after storing the registration,
+            // so the next launch finds it on disk.
+            const registrationPromise = new Promise<void>((resolve) => {
+              customSession.serviceWorkers.once('registration-completed', () => resolve());
+            });
             const launchPromise = new Promise<void>((resolve) => {
               customSession.serviceWorkers.on(
                 'running-status-changed',
@@ -1446,14 +1451,11 @@ describe('chrome extensions', { retry: 0 }, () => {
               );
             });
             const extension = await customSession.extensions.loadExtension(extensionPath);
-            await launchPromise;
+            await Promise.all([launchPromise, registrationPromise]);
             const serviceWorkers = customSession.serviceWorkers.getAllRunning();
 
             const workerScopes = Object.values(serviceWorkers).map((worker) => (worker as ServiceWorkerInfo).scope);
             const extensionUrl = extension.url;
-
-            // Give Chromium some time to update extensions::kPrefHasStartedServiceWorker on disk
-            await setTimeout(500);
 
             global.setTimeout(() => require('electron').app.quit());
 
@@ -1506,17 +1508,19 @@ describe('chrome extensions', { retry: 0 }, () => {
         const state = await rc.remotely(
           async (partition: string, extensionPath: string) => {
             const { BrowserWindow, session } = require('electron/main');
-            const { setTimeout } = require('node:timers/promises');
 
             const customSession = session.fromPartition(partition);
+            // Chromium emits 'registration-completed' only after storing the
+            // worker's registration, so the next launch finds it on disk.
+            const registrationPromise = new Promise<void>((resolve) => {
+              customSession.serviceWorkers.once('registration-completed', () => resolve());
+            });
             const extension = await customSession.extensions.loadExtension(extensionPath);
             const w = new BrowserWindow({ show: false, webPreferences: { session: customSession } });
             await w.loadURL(`${extension.url}page.html`);
 
             const state = await w.webContents.executeJavaScript('chrome.runtime.sendMessage({})');
-
-            // Give Chromium some time to write the extension's prefs to disk.
-            await setTimeout(500);
+            await registrationPromise;
 
             global.setTimeout(() => require('electron').app.quit());
 
@@ -1549,35 +1553,38 @@ describe('chrome extensions', { retry: 0 }, () => {
       const userDataDir = createTempDir('electron-rc-');
       const extensionPath = path.join(fixtures, 'extensions', 'persistent-state');
 
-      const runRemoteControlApp = async (script: string) => {
+      const launchRemoteControlApp = async () => {
         const rc = await startRemoteControlApp([`--user-data-dir=${userDataDir}`]);
         const exitPromise = once(rc.process, 'exit');
 
-        const result = await rc.remotely(
-          async (partition: string, extensionPath: string, script: string) => {
+        await rc.remotely(
+          async (partition: string, extensionPath: string) => {
             const { BrowserWindow, session } = require('electron/main');
-            const { setTimeout } = require('node:timers/promises');
 
             const customSession = session.fromPartition(partition);
             const extension = await customSession.extensions.loadExtension(extensionPath);
             const w = new BrowserWindow({ show: false, webPreferences: { session: customSession } });
             await w.loadURL(`${extension.url}page.html`);
-            const result = await w.webContents.executeJavaScript(script);
-
-            // Give Chromium some time to write the extension's state to disk.
-            await setTimeout(500);
-
-            global.setTimeout(() => require('electron').app.quit());
-
-            return result;
+            (globalThis as any).extensionWindow = w;
           },
           partition,
-          extensionPath,
-          script
+          extensionPath
         );
 
-        await exitPromise;
-        return result;
+        const run = (script: string) =>
+          rc.remotely(
+            (script: string) => (globalThis as any).extensionWindow.webContents.executeJavaScript(script),
+            script
+          );
+
+        const quit = async () => {
+          await rc.remotely(() => {
+            global.setTimeout(() => require('electron').app.quit());
+          });
+          await exitPromise;
+        };
+
+        return { run, quit };
       };
 
       const getState = `(async () => ({
@@ -1585,16 +1592,33 @@ describe('chrome extensions', { retry: 0 }, () => {
         scripts: (await chrome.scripting.getRegisteredContentScripts()).map((script) => script.id)
       }))()`;
 
-      const created = await runRemoteControlApp(`(async () => {
+      const first = await launchRemoteControlApp();
+      const created = await first.run(`(async () => {
         await chrome.alarms.create('persisted', { delayInMinutes: 60 });
         await chrome.scripting.registerContentScripts([
           { id: 'persisted', js: ['content.js'], matches: ['<all_urls>'], persistAcrossSessions: true }
         ]);
+        // Alarms and dynamic content scripts are saved to disk by tasks on the
+        // extensions file sequence, which skips tasks that have not started by
+        // shutdown. chrome.storage runs on that same sequence, so once this call
+        // returns the writes queued above have finished.
+        await chrome.storage.local.get(null);
         return ${getState};
       })()`);
+      await first.quit();
       expect(created).toEqual({ alarms: ['persisted'], scripts: ['persisted'] });
 
-      expect(await runRemoteControlApp(getState)).toEqual({ alarms: ['persisted'], scripts: ['persisted'] });
+      // Persisted dynamic content scripts are read back from disk asynchronously
+      // after the extension loads, and getRegisteredContentScripts() only reports
+      // scripts that have finished loading, so wait for them to show up.
+      const second = await launchRemoteControlApp();
+      let restored: any;
+      await waitUntil(async () => {
+        restored = await second.run(getState);
+        return restored.scripts.length > 0;
+      });
+      await second.quit();
+      expect(restored).toEqual({ alarms: ['persisted'], scripts: ['persisted'] });
     });
 
     it('keeps the background service worker when storage data is cleared', async () => {
