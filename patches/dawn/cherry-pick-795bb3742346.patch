@@ -493,7 +493,7 @@ index 4f9e79b559b7dae7af455a29a433d3679c1f30f8..9ba0f8eecef4fc5101c95777b0b01ceb
  
  MaybeError Device::TickImpl() {
 diff --git a/src/dawn/tests/BUILD.gn b/src/dawn/tests/BUILD.gn
-index 68bb2e9e7c0bdfddf47b061f79b0ec60f49e204c..28a61e74ab48c391e5c24a8c1ef318bf6b4f7eea 100644
+index 1b7826c2a3f9c384512625e552e314f94a364fa4..f2ef2533c0dd97e53363d096353cd08f25fbf194 100644
 --- a/src/dawn/tests/BUILD.gn
 +++ b/src/dawn/tests/BUILD.gn
 @@ -316,6 +316,7 @@ dawn_test("dawn_unittests") {
@@ -505,10 +505,10 @@ index 68bb2e9e7c0bdfddf47b061f79b0ec60f49e204c..28a61e74ab48c391e5c24a8c1ef318bf
      "unittests/native/CommandBufferEncodingTests.cpp",
      "unittests/native/CreatePipelineAsyncEventTests.cpp",
 diff --git a/src/dawn/tests/CMakeLists.txt b/src/dawn/tests/CMakeLists.txt
-index e552efe66f4c54b85119324637a4bee7b11e0776..8465cd70ca58db25bfe361b43426100e961906bb 100644
+index c5073c03882223d37d9244d850d0062f003efebe..dc74c28e2c62d684c473aa75b80207a038255429 100644
 --- a/src/dawn/tests/CMakeLists.txt
 +++ b/src/dawn/tests/CMakeLists.txt
-@@ -612,6 +612,7 @@ set(unittest_sources
+@@ -613,6 +613,7 @@ set(unittest_sources
      "unittests/native/BlobCacheTests.cpp"
      "unittests/native/BlobTests.cpp"
      "unittests/native/BufferBaseTests.cpp"

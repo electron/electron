@@ -210,10 +210,10 @@ index 2a4949728745ed2e5e926676097d3c41f0c49ef3..3f068583303702e963500df379c4afa1
  }
  
 diff --git a/third_party/blink/renderer/modules/canvas/canvas2d/canvas_rendering_context_2d_test.cc b/third_party/blink/renderer/modules/canvas/canvas2d/canvas_rendering_context_2d_test.cc
-index 509aae95e9100b5f60a11d2ed7a56ffd462b6c15..c189d82ddcb73aaa84012351d465481c1d7efe30 100644
+index 696959e2352d418611dfc2406a5be8f4ce74ca70..d12f12f9de2cdf8cf747d46196dc8fa6f5a56aca 100644
 --- a/third_party/blink/renderer/modules/canvas/canvas2d/canvas_rendering_context_2d_test.cc
 +++ b/third_party/blink/renderer/modules/canvas/canvas2d/canvas_rendering_context_2d_test.cc
-@@ -4143,4 +4143,66 @@ TEST_P(CanvasRenderingContext2DTest,
+@@ -4163,6 +4163,68 @@ TEST_P(CanvasRenderingContext2DTest,
                Pointee(PatternSizeIs(20, 10)));
  }
  
@@ -279,7 +279,9 @@ index 509aae95e9100b5f60a11d2ed7a56ffd462b6c15..c189d82ddcb73aaa84012351d465481c
 +  }
 +}
 +
- }  // namespace blink
+ namespace {
+ 
+ // A `URLLoader` that synchronously fails asynchronous requests and invokes a
 diff --git a/third_party/blink/renderer/modules/canvas/offscreencanvas/offscreen_canvas_test.cc b/third_party/blink/renderer/modules/canvas/offscreencanvas/offscreen_canvas_test.cc
 index ae5ddac7843728b47e862263bcfe878ce587211a..b167b690a90fcbb52c386a2007f2c12ed4c569ba 100644
 --- a/third_party/blink/renderer/modules/canvas/offscreencanvas/offscreen_canvas_test.cc

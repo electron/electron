@@ -221,10 +221,10 @@ index 9556d22323534f0555bc978cac19b55a39d5e432..327f8b3890d8782b8c2d3762492ce6bc
  // CheckError instead of being silently dropped.
  #define DAWN_GL_TRY_ALWAYS_CHECK(gl, call) \
 diff --git a/src/dawn/tests/BUILD.gn b/src/dawn/tests/BUILD.gn
-index 24e4ea1e7f3fcf4634910e0aeba817452f9825ac..68bb2e9e7c0bdfddf47b061f79b0ec60f49e204c 100644
+index 6061d45726c26a9fff746e81d54c963d23a13959..1b7826c2a3f9c384512625e552e314f94a364fa4 100644
 --- a/src/dawn/tests/BUILD.gn
 +++ b/src/dawn/tests/BUILD.gn
-@@ -921,6 +921,7 @@ source_set("white_box_tests_sources") {
+@@ -923,6 +923,7 @@ source_set("white_box_tests_sources") {
        "white_box/EGLImageWrappingTests.cpp",
        "white_box/GLBufferTests.cpp",
        "white_box/GLFramebufferCompletenessTests.cpp",
@@ -233,10 +233,10 @@ index 24e4ea1e7f3fcf4634910e0aeba817452f9825ac..68bb2e9e7c0bdfddf47b061f79b0ec60
        "white_box/GLUncheckedErrorTests.cpp",
      ]
 diff --git a/src/dawn/tests/CMakeLists.txt b/src/dawn/tests/CMakeLists.txt
-index 9ece2ecd9f524d0b6092ea0bdef8c78a0452e933..e552efe66f4c54b85119324637a4bee7b11e0776 100644
+index 2d5fa0623766898003a3a7f5e3ef763c0d0d1481..c5073c03882223d37d9244d850d0062f003efebe 100644
 --- a/src/dawn/tests/CMakeLists.txt
 +++ b/src/dawn/tests/CMakeLists.txt
-@@ -404,6 +404,7 @@ if (DAWN_ENABLE_OPENGLES)
+@@ -405,6 +405,7 @@ if (DAWN_ENABLE_OPENGLES)
          "white_box/EGLImageWrappingTests.cpp"
          "white_box/GLBufferTests.cpp"
          "white_box/GLFramebufferCompletenessTests.cpp"

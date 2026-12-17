@@ -233,10 +233,10 @@ index 7cab0ba81c958210ef85d8ce2af0b12041cca3d4..9556d22323534f0555bc978cac19b55a
  #define DAWN_GL_TRY_ALWAYS_CHECK_IGNORE_ERRORS(gl, call)        \
      (ClearErrors(gl, __FILE__, __func__, __LINE__), (gl.call)); \
 diff --git a/src/dawn/tests/BUILD.gn b/src/dawn/tests/BUILD.gn
-index cae4b3c4db63fe31c875943fb837d7cd23fd321e..24e4ea1e7f3fcf4634910e0aeba817452f9825ac 100644
+index e5617b778460b7705ad58a0847dca06e9c2584bf..6061d45726c26a9fff746e81d54c963d23a13959 100644
 --- a/src/dawn/tests/BUILD.gn
 +++ b/src/dawn/tests/BUILD.gn
-@@ -922,6 +922,7 @@ source_set("white_box_tests_sources") {
+@@ -924,6 +924,7 @@ source_set("white_box_tests_sources") {
        "white_box/GLBufferTests.cpp",
        "white_box/GLFramebufferCompletenessTests.cpp",
        "white_box/GLTextureWrappingTests.cpp",
@@ -245,10 +245,10 @@ index cae4b3c4db63fe31c875943fb837d7cd23fd321e..24e4ea1e7f3fcf4634910e0aeba81745
      include_dirs = [ "${dawn_root}/third_party/EGL-Registry" ]
    }
 diff --git a/src/dawn/tests/CMakeLists.txt b/src/dawn/tests/CMakeLists.txt
-index f43d9fd73bbf03e58f54245c5ff684723331180d..9ece2ecd9f524d0b6092ea0bdef8c78a0452e933 100644
+index fb195734ede73ced3c1321a08c0b48bb7a6b270a..2d5fa0623766898003a3a7f5e3ef763c0d0d1481 100644
 --- a/src/dawn/tests/CMakeLists.txt
 +++ b/src/dawn/tests/CMakeLists.txt
-@@ -405,6 +405,7 @@ if (DAWN_ENABLE_OPENGLES)
+@@ -406,6 +406,7 @@ if (DAWN_ENABLE_OPENGLES)
          "white_box/GLBufferTests.cpp"
          "white_box/GLFramebufferCompletenessTests.cpp"
          "white_box/GLTextureWrappingTests.cpp"

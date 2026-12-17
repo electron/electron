@@ -124,7 +124,7 @@ index 1bbd50badbe45425ec52513e7d8a25856440fe6d..44642b75fc885d9d91bd6cf356ecb003
  
  // Mac
 diff --git a/src/tests/gl_tests/UniformBufferTest.cpp b/src/tests/gl_tests/UniformBufferTest.cpp
-index 316fd62d0e0d1c3c328b4f18499134447663f082..e6f586fb5bd5de02d5cae85d1802d7f17b4ca92f 100644
+index 57100ea9c1204a3d94e0797ab1c7c5e279c142a6..f4cf7acac1a408c829cdceeb0bf6c30cf7c28c1e 100644
 --- a/src/tests/gl_tests/UniformBufferTest.cpp
 +++ b/src/tests/gl_tests/UniformBufferTest.cpp
 @@ -5276,6 +5276,94 @@ void main() {
@@ -219,6 +219,6 @@ index 316fd62d0e0d1c3c328b4f18499134447663f082..e6f586fb5bd5de02d5cae85d1802d7f1
 +    }
 +}
 +
- GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(SimpleUniformBufferTest);
- ANGLE_INSTANTIATE_TEST_ES3(SimpleUniformBufferTest);
- 
+ // Verify that a uniform block array and sampler referenced only in side-effect-free arguments of
+ // statement-level array constructors do not assert or bind over reserved constant buffer slots
+ // (such as default uniforms or driver constants) in the current or another unshared context.
