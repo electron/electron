@@ -7,9 +7,9 @@
 #include "base/power_monitor/power_monitor.h"
 #include "base/power_monitor/power_observer.h"
 #include "gin/data_object_builder.h"
+#include "gin/persistent.h"
 #include "shell/browser/javascript_environment.h"
 #include "shell/common/gin_helper/dictionary.h"
-#include "shell/common/gin_helper/weak_persistent.h"
 #include "shell/common/gin_helper/wrappable_pointer_tags.h"
 #include "shell/common/node_includes.h"
 #include "ui/base/idle/idle.h"
@@ -141,7 +141,7 @@ base::RepeatingCallback<bool()> PowerMonitor::MakeShutdownHandler() {
       [](const cppgc::WeakPersistent<PowerMonitor>& monitor) {
         return monitor && monitor->ShouldShutdown();
       },
-      gin_helper::WrapWeakPersistent(this));
+      gin::WrapWeakPersistent(this));
 }
 #endif
 
