@@ -1048,6 +1048,21 @@ bool ElectronBrowserClient::ShouldTryToUpdateServiceWorkerRegistration(
       ShouldTryToUpdateServiceWorkerRegistration(scope, browser_context);
 }
 
+bool ElectronBrowserClient::
+    ShouldServiceWorkerRequireForegroundPriorityDuringStartup(
+        const GURL& script_url) {
+#if BUILDFLAG(ENABLE_ELECTRON_EXTENSIONS)
+  // Extension service workers are usually started headlessly, with no
+  // controllee to give their render process foreground priority. Left at
+  // background priority (EcoQoS on Windows), a busy system can starve the
+  // worker before it finishes starting (crbug.com/484218883).
+  if (script_url.SchemeIs(extensions::kExtensionScheme))
+    return true;
+#endif
+  return content::ContentBrowserClient::
+      ShouldServiceWorkerRequireForegroundPriorityDuringStartup(script_url);
+}
+
 bool ElectronBrowserClient::IsClipboardAllowedForServiceWorker(
     const url::Origin& origin) {
 #if BUILDFLAG(ENABLE_ELECTRON_EXTENSIONS)

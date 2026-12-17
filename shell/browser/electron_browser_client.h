@@ -398,6 +398,8 @@ class ElectronBrowserClient : public content::ContentBrowserClient,
   bool ShouldTryToUpdateServiceWorkerRegistration(
       const GURL& scope,
       content::BrowserContext* browser_context) override;
+  bool ShouldServiceWorkerRequireForegroundPriorityDuringStartup(
+      const GURL& script_url) override;
   bool IsClipboardAllowedForServiceWorker(const url::Origin& origin) override;
   bool AllowWorkerWriteToClipboard(
       const url::Origin& origin,
