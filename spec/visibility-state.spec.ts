@@ -7,7 +7,7 @@ import {
   WebContentsView
 } from 'electron/main';
 
-import { afterEach, beforeAll, expect, it } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it } from 'vitest';
 
 import * as cp from 'node:child_process';
 import { once } from 'node:events';
@@ -17,9 +17,7 @@ import { setTimeout } from 'node:timers/promises';
 import { ifdescribe, waitUntil } from './lib/spec-helpers.ts';
 import { closeAllWindows } from './lib/window-helpers.ts';
 
-// visibilityState specs pass on linux with a real window manager but on CI
-// the environment does not let these specs pass
-ifdescribe(process.platform !== 'linux')('document.visibilityState', () => {
+describe('document.visibilityState', () => {
   let w: BaseWindow & { webContents: WebContents };
 
   beforeAll(() => {
