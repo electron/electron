@@ -71,7 +71,7 @@ index 0bfb676b971b2bfce8d0bf05236eb6b182ae4f10..800ce320aa35eaf3063817523a05ad38
                                                  const BufferCopy& bufferCopy,
                                                  const TypedTexelBlockInfo& blockInfo);
 diff --git a/src/dawn/native/Toggles.cpp b/src/dawn/native/Toggles.cpp
-index dacb4e0e5cc86152833828aef7258d99323d92ca..bfac877438aa6159b9d8df97b2a02dad653c1fdf 100644
+index aa8df56faca29df7f6228b4b99616284120e397c..fa60c0cefccf08947bd2cabdd5984db79347fe59 100644
 --- a/src/dawn/native/Toggles.cpp
 +++ b/src/dawn/native/Toggles.cpp
 @@ -530,8 +530,9 @@ static constexpr ToggleEnumAndInfoList kToggleNameAndInfoList = {{
@@ -139,10 +139,10 @@ index ff97565a65d33dfeb7c56c1022ec2d5121180ef4..e0ec3105860c2911e9e4d0293559bc5b
      // platform feature is enabled.
      deviceToggles->Default(
 diff --git a/src/dawn/native/vulkan/PhysicalDeviceVk.cpp b/src/dawn/native/vulkan/PhysicalDeviceVk.cpp
-index 3ca6d463bc54ab639241fa8d72bbb0b6bafed6fe..97707c5940900d3de4932edff7a3455ac644d12c 100644
+index 97bf4869a83e9d02556e2cec1246d76e7840e237..888aeea9e03e02f5cdafd20fa9eb6b8debdfbf2d 100644
 --- a/src/dawn/native/vulkan/PhysicalDeviceVk.cpp
 +++ b/src/dawn/native/vulkan/PhysicalDeviceVk.cpp
-@@ -1177,9 +1177,11 @@ void PhysicalDevice::SetupBackendDeviceToggles(dawn::platform::Platform* platfor
+@@ -1187,9 +1187,11 @@ void PhysicalDevice::SetupBackendDeviceToggles(dawn::platform::Platform* platfor
          deviceToggles->Default(Toggle::VulkanForceAlphaWriteForAlphaToCoverage, true);
      }
  

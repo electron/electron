@@ -248,7 +248,7 @@ index 2ce8761cac7fb6f66b91f038a2cc22b5e204eb7e..a0e2e9a6783d3f5e7f6fdc2cff69b3ab
        } else {
          scrollable_area->ClampScrollOffsetAfterOverflowChange();
 diff --git a/third_party/blink/renderer/core/paint/paint_layer_scrollable_area.cc b/third_party/blink/renderer/core/paint/paint_layer_scrollable_area.cc
-index 6108c996216661a61085fdcd0493c29a26581adc..84ece015d471d8cb6c27d28a3dd948426ad3a02e 100644
+index 4a5b1fba6f750a8f046e9d87497861d2a5dce156..146fa552bdd3b52bf844588115e943ea8da7c082 100644
 --- a/third_party/blink/renderer/core/paint/paint_layer_scrollable_area.cc
 +++ b/third_party/blink/renderer/core/paint/paint_layer_scrollable_area.cc
 @@ -47,6 +47,8 @@
@@ -260,7 +260,7 @@ index 6108c996216661a61085fdcd0493c29a26581adc..84ece015d471d8cb6c27d28a3dd94842
  #include "base/numerics/checked_math.h"
  #include "base/task/single_thread_task_runner.h"
  #include "cc/animation/animation_timeline.h"
-@@ -1222,7 +1224,7 @@ void PaintLayerScrollableArea::StopApplyingScrollStart() {
+@@ -1223,7 +1225,7 @@ void PaintLayerScrollableArea::StopApplyingScrollStart() {
  void PaintLayerScrollableArea::DelayableClampScrollOffsetAfterOverflowChange() {
    if (HasBeenDisposed())
      return;
@@ -269,7 +269,7 @@ index 6108c996216661a61085fdcd0493c29a26581adc..84ece015d471d8cb6c27d28a3dd94842
      DelayScrollOffsetClampScope::SetNeedsClamp(this);
      return;
    }
-@@ -2957,8 +2959,10 @@ void PaintLayerScrollableArea::ScrollbarManager::SetHasHorizontalScrollbar(
+@@ -2958,8 +2960,10 @@ void PaintLayerScrollableArea::ScrollbarManager::SetHasHorizontalScrollbar(
      }
    } else {
      h_bar_is_attached_ = 0;
@@ -281,7 +281,7 @@ index 6108c996216661a61085fdcd0493c29a26581adc..84ece015d471d8cb6c27d28a3dd94842
    }
  }
  
-@@ -2975,8 +2979,10 @@ void PaintLayerScrollableArea::ScrollbarManager::SetHasVerticalScrollbar(
+@@ -2976,8 +2980,10 @@ void PaintLayerScrollableArea::ScrollbarManager::SetHasVerticalScrollbar(
      }
    } else {
      v_bar_is_attached_ = 0;
@@ -293,7 +293,7 @@ index 6108c996216661a61085fdcd0493c29a26581adc..84ece015d471d8cb6c27d28a3dd94842
    }
  }
  
-@@ -3072,44 +3078,48 @@ PaintLayerScrollableArea::FreezeScrollbarsRootScope::
+@@ -3073,44 +3079,48 @@ PaintLayerScrollableArea::FreezeScrollbarsRootScope::
      scrollable_area_->ClearScrollbarRoot();
  }
  
@@ -367,7 +367,7 @@ index 6108c996216661a61085fdcd0493c29a26581adc..84ece015d471d8cb6c27d28a3dd94842
    // If PaintLayer is destructed before PaintLayerScrollable area, we can not
    // get the page scrollbar theme setting.
 diff --git a/third_party/blink/renderer/core/paint/paint_layer_scrollable_area.h b/third_party/blink/renderer/core/paint/paint_layer_scrollable_area.h
-index 67b10dc7e276d33501061464cdd0c07253aba88a..48410538c5bcdabdd1c859d46474396654723628 100644
+index 38bb516e2300107e8104abbcae37006d8293a68f..a2c5caf7fe12f03648bf6b8fc11d7fdaf2292cde 100644
 --- a/third_party/blink/renderer/core/paint/paint_layer_scrollable_area.h
 +++ b/third_party/blink/renderer/core/paint/paint_layer_scrollable_area.h
 @@ -70,6 +70,7 @@ class Element;
@@ -378,7 +378,7 @@ index 67b10dc7e276d33501061464cdd0c07253aba88a..48410538c5bcdabdd1c859d464743966
  struct PaintInvalidatorContext;
  class PaintLayer;
  class ScrollingCoordinator;
-@@ -214,6 +215,11 @@ class CORE_EXPORT PaintLayerScrollableArea final
+@@ -215,6 +216,11 @@ class CORE_EXPORT PaintLayerScrollableArea final
   public:
    // If a FreezeScrollbarScope object is alive, updateAfterLayout() will not
    // recompute the existence of overflow:auto scrollbars.
@@ -390,7 +390,7 @@ index 67b10dc7e276d33501061464cdd0c07253aba88a..48410538c5bcdabdd1c859d464743966
    class FreezeScrollbarsScope {
      STACK_ALLOCATED();
  
-@@ -250,26 +256,31 @@ class CORE_EXPORT PaintLayerScrollableArea final
+@@ -251,26 +257,31 @@ class CORE_EXPORT PaintLayerScrollableArea final
      std::optional<FreezeScrollbarsScope> freezer_;
    };
  
@@ -432,7 +432,7 @@ index 67b10dc7e276d33501061464cdd0c07253aba88a..48410538c5bcdabdd1c859d464743966
  
    // FIXME: We should pass in the LayoutBox but this opens a window
 diff --git a/third_party/blink/renderer/core/paint/paint_layer_scrollable_area_test.cc b/third_party/blink/renderer/core/paint/paint_layer_scrollable_area_test.cc
-index eb8cb4643982073dfb104852c6e27ced3f7814a2..1d725dffacf4a1a68f62e1b122b9be5667b7e52b 100644
+index 3ae05729d456d7c45c988be0eaf38f74e760c8ff..da22fc96b9cf7e4a0e63f0ddd7b07d41675dd606 100644
 --- a/third_party/blink/renderer/core/paint/paint_layer_scrollable_area_test.cc
 +++ b/third_party/blink/renderer/core/paint/paint_layer_scrollable_area_test.cc
 @@ -4,6 +4,8 @@
@@ -442,9 +442,9 @@ index eb8cb4643982073dfb104852c6e27ced3f7814a2..1d725dffacf4a1a68f62e1b122b9be56
 +#include "base/functional/bind.h"
 +#include "base/functional/callback_helpers.h"
  #include "build/build_config.h"
+ #include "cc/input/scroll_snap_data.h"
  #include "cc/layers/picture_layer.h"
- #include "testing/gmock/include/gmock/gmock.h"
-@@ -28,6 +30,7 @@
+@@ -34,6 +36,7 @@
  #include "third_party/blink/renderer/platform/testing/runtime_enabled_features_test_helpers.h"
  #include "ui/display/screen_info.h"
  
@@ -452,7 +452,7 @@ index eb8cb4643982073dfb104852c6e27ced3f7814a2..1d725dffacf4a1a68f62e1b122b9be56
  using testing::_;
  
  namespace blink {
-@@ -1338,7 +1341,8 @@ TEST_P(PaintLayerScrollableAreaTest, IgnoreDelayedScrollOnDestroyedLayer) {
+@@ -1350,7 +1353,8 @@ TEST_P(PaintLayerScrollableAreaTest, IgnoreDelayedScrollOnDestroyedLayer) {
    )HTML");
    Element* scroller = GetDocument().getElementById(AtomicString("scroller"));
    {
@@ -462,7 +462,7 @@ index eb8cb4643982073dfb104852c6e27ced3f7814a2..1d725dffacf4a1a68f62e1b122b9be56
      PaintLayerScrollableArea::DelayScrollOffsetClampScope::SetNeedsClamp(
          scroller->GetLayoutBox()->GetScrollableArea());
      scroller->SetInlineStyleProperty(CSSPropertyID::kDisplay,
-@@ -1347,6 +1351,139 @@ TEST_P(PaintLayerScrollableAreaTest, IgnoreDelayedScrollOnDestroyedLayer) {
+@@ -1359,6 +1363,139 @@ TEST_P(PaintLayerScrollableAreaTest, IgnoreDelayedScrollOnDestroyedLayer) {
    }
  }
  

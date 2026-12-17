@@ -28,10 +28,10 @@ Commit-Queue: Tianyi Hu <oscarhuthu@gmail.com>
 Cr-Commit-Position: refs/heads/main@{#1713693}
 
 diff --git a/content/browser/preloading/prerender/prerender_browsertest.cc b/content/browser/preloading/prerender/prerender_browsertest.cc
-index b53e5b61d6552322c4a639718b38d3553f0d1baf..1c7935101401a9dcdef6512a4d3636eff4c0488e 100644
+index 17a978b86c9268c629e034214c5afeeaeecdaacf..3a11df77886f4411f66bbbfded3b3b6ee532c999 100644
 --- a/content/browser/preloading/prerender/prerender_browsertest.cc
 +++ b/content/browser/preloading/prerender/prerender_browsertest.cc
-@@ -71,6 +71,7 @@
+@@ -74,6 +74,7 @@
  #include "content/browser/web_contents/web_contents_impl.h"
  #include "content/common/content_navigation_policy.h"
  #include "content/common/features.h"
@@ -39,7 +39,7 @@ index b53e5b61d6552322c4a639718b38d3553f0d1baf..1c7935101401a9dcdef6512a4d3636ef
  #include "content/common/input/synthetic_tap_gesture.h"
  #include "content/public/browser/browser_context.h"
  #include "content/public/browser/browser_thread.h"
-@@ -111,6 +112,7 @@
+@@ -114,6 +115,7 @@
  #include "content/public/test/test_utils.h"
  #include "content/public/test/theme_change_waiter.h"
  #include "content/public/test/url_loader_interceptor.h"
@@ -47,7 +47,7 @@ index b53e5b61d6552322c4a639718b38d3553f0d1baf..1c7935101401a9dcdef6512a4d3636ef
  #include "content/shell/browser/shell.h"
  #include "content/shell/browser/shell_browser_context.h"
  #include "content/test/content_browser_test_utils_internal.h"
-@@ -137,6 +139,7 @@
+@@ -140,6 +142,7 @@
  #include "third_party/blink/public/common/loader/loader_constants.h"
  #include "third_party/blink/public/common/navigation/preloading_headers.h"
  #include "third_party/blink/public/mojom/browser_interface_broker.mojom.h"
@@ -55,7 +55,7 @@ index b53e5b61d6552322c4a639718b38d3553f0d1baf..1c7935101401a9dcdef6512a4d3636ef
  #include "third_party/blink/public/mojom/frame/fullscreen.mojom.h"
  #include "third_party/blink/public/mojom/page/display_cutout.mojom.h"
  #include "ui/color/color_id.h"
-@@ -10613,6 +10616,52 @@ IN_PROC_BROWSER_TEST_F(PrerenderBrowserTest, EmbedderPrerenderToNonHttpUrl) {
+@@ -10616,6 +10619,52 @@ IN_PROC_BROWSER_TEST_F(PrerenderBrowserTest, EmbedderPrerenderToNonHttpUrl) {
        PrerenderFinalStatus::kInvalidSchemeNavigation, 1);
  }
  

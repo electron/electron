@@ -22,7 +22,7 @@ branch spells SCOPED_TRACE(testing::Message()) where upstream has
 Message()); the new 16 KiB bytesPerRow case was kept.
 
 diff --git a/src/dawn/native/Toggles.cpp b/src/dawn/native/Toggles.cpp
-index cc7184989759d020f56e685298f2dc359c1067c8..206069d7ad137148da8f3290d9b3c034169908f0 100644
+index cdd6f11fc8d57e61e5e511571cd60dfb4c73ac6c..d34a6cbb38d1b65b325e6af72a7aeeefda79807f 100644
 --- a/src/dawn/native/Toggles.cpp
 +++ b/src/dawn/native/Toggles.cpp
 @@ -513,9 +513,11 @@ static constexpr ToggleEnumAndInfoList kToggleNameAndInfoList = {{
@@ -41,10 +41,10 @@ index cc7184989759d020f56e685298f2dc359c1067c8..206069d7ad137148da8f3290d9b3c034
      {Toggle::VulkanForceAlphaWriteForAlphaToCoverage,
       {"vulkan_force_alpha_write_for_alpha_to_coverage",
 diff --git a/src/dawn/native/vulkan/PhysicalDeviceVk.cpp b/src/dawn/native/vulkan/PhysicalDeviceVk.cpp
-index 6f4757553cab758292c6f3a14aa23ea59f329d58..7397516a6911c92b0728b3b04abbceb63e5cbc97 100644
+index dbd4790c4be61423c4bfac81b3bbb141fab0f8c2..144f0c1090587801b608da4fe910b213a0b39894 100644
 --- a/src/dawn/native/vulkan/PhysicalDeviceVk.cpp
 +++ b/src/dawn/native/vulkan/PhysicalDeviceVk.cpp
-@@ -1273,6 +1273,10 @@ void PhysicalDevice::SetupBackendDeviceToggles(dawn::platform::Platform* platfor
+@@ -1283,6 +1283,10 @@ void PhysicalDevice::SetupBackendDeviceToggles(dawn::platform::Platform* platfor
          // Dynamically indexed stores on boolean vectors cause crashes on Intel Windows Vulkan
          // (crbug.com/556809584).
          deviceToggles->Default(Toggle::PolyfillBoolVecDynamicStore, true);
