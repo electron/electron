@@ -13,7 +13,7 @@ messages in the legacy window handle layer.
 These conditions are regularly hit with WCO-enabled windows on Windows.
 
 diff --git a/content/browser/renderer_host/legacy_render_widget_host_win.cc b/content/browser/renderer_host/legacy_render_widget_host_win.cc
-index 493e342e714296ed4114e3354242fb4444cd4b99..f33c6a991fe3f4cf21987ab39ec091cdd0a2d720 100644
+index ce66508ba4e69b9455836bf8529eb68a7bbc45a6..36b7786530c17c139fd3578a84613039a7cb7dd7 100644
 --- a/content/browser/renderer_host/legacy_render_widget_host_win.cc
 +++ b/content/browser/renderer_host/legacy_render_widget_host_win.cc
 @@ -465,12 +465,12 @@ LRESULT LegacyRenderWidgetHostHWND::OnKeyboardRange(UINT message,

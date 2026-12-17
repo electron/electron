@@ -58,7 +58,7 @@ system font by checking if it's kCTFontPriorityAttribute is set to
 system priority.
 
 diff --git a/base/BUILD.gn b/base/BUILD.gn
-index c2aa9ef3521be3e5d59cde264f44b139cd9c88e3..4b6627f219f7e048a6e4b15084aadcea7f425ca6 100644
+index a68523d45b3d79c229d0b62452700f1aeb8a0acb..83a4d6037716875b54f88def5d73afc0db3fb844 100644
 --- a/base/BUILD.gn
 +++ b/base/BUILD.gn
 @@ -1168,6 +1168,7 @@ _base = {
@@ -137,10 +137,10 @@ index 2df2324e0a62b10d209a7db97832cb63b85ae385..d0009426e849de20f9f8c4837fcd96a3
  }
  
 diff --git a/base/allocator/partition_allocator/src/partition_alloc/BUILD.gn b/base/allocator/partition_allocator/src/partition_alloc/BUILD.gn
-index 9ef4552d274422df2cc2b6321b88d9760cfe74e9..d7ecd05499f7180a3edf28cce37581278584b8b9 100644
+index 914cc90fc1020ee37fdebfa9a2a5b7440f21695e..5a3f99f217ab99064be3e9623c931fb6423bdf1f 100644
 --- a/base/allocator/partition_allocator/src/partition_alloc/BUILD.gn
 +++ b/base/allocator/partition_allocator/src/partition_alloc/BUILD.gn
-@@ -1054,6 +1054,7 @@ if (is_clang_or_gcc) {
+@@ -1055,6 +1055,7 @@ if (is_clang_or_gcc) {
        ":allocator_base",
        ":allocator_core",
        ":buildflags",
@@ -420,11 +420,11 @@ index 212b93095214422112afd346e36cd2838891725b..80b417c1a022c287acae948b51d6f7c8
  
  using crypto::apple::KeychainV2;
 diff --git a/components/remote_cocoa/app_shim/BUILD.gn b/components/remote_cocoa/app_shim/BUILD.gn
-index daaa357e3c29c03e1d86b8b8235a2023c3c66699..e17220277193be81e023099632ef7e1c68e4ef4d 100644
+index 4e4b1de1d1994651ce91409be9aca774a9b0d972..1bd8ac283a7c7c62c5a23fd191e1a3570915fd34 100644
 --- a/components/remote_cocoa/app_shim/BUILD.gn
 +++ b/components/remote_cocoa/app_shim/BUILD.gn
-@@ -86,6 +86,7 @@ component("app_shim") {
-     "//components/crash/core/common",
+@@ -87,6 +87,7 @@ component("app_shim") {
+     "//components/remote_cocoa/common:file_path_with_access_grant",
      "//components/remote_cocoa/common:mojo",
      "//components/system_media_controls",
 +    "//electron/build/config:generate_mas_config",
@@ -908,10 +908,10 @@ index 969e5ad895e91742eb1d3a8d23510f204184a918..e9a179f84306e5c66bcf51b046155e3b
    // Beware: This view was briefly removed (in favor of a bare CALayer) in
    // https://crrev.com/c/1236675. The ordering of unassociated layers relative
 diff --git a/components/viz/service/BUILD.gn b/components/viz/service/BUILD.gn
-index 549bbdab74f5e14d04894ef9a3ccc3865daca6f5..833768fd0c89290d9b7e46f1dffcf18c09109058 100644
+index c2c3b73d72b825c2ada2dd19eb1b30dea8363730..faf65eb305bfa306a6f53b1bdaca50b67940d297 100644
 --- a/components/viz/service/BUILD.gn
 +++ b/components/viz/service/BUILD.gn
-@@ -383,6 +383,7 @@ viz_component("service") {
+@@ -382,6 +382,7 @@ viz_component("service") {
          "frame_sinks/external_begin_frame_source_mojo_mac.h",
        ]
      }
@@ -919,7 +919,7 @@ index 549bbdab74f5e14d04894ef9a3ccc3865daca6f5..833768fd0c89290d9b7e46f1dffcf18c
    }
  
    if (is_ios) {
-@@ -755,6 +756,7 @@ viz_source_set("unit_tests") {
+@@ -763,6 +764,7 @@ viz_source_set("unit_tests") {
        "frame_sinks/external_begin_frame_source_mac_unittest.cc",
      ]
      frameworks = [ "IOSurface.framework" ]
@@ -1013,7 +1013,7 @@ index e8cd98863c632088d59c46252d6543221b83044a..a2d6a30ece856a4382754ac530b49b1c
    return kAttributes;
  }
 diff --git a/content/browser/BUILD.gn b/content/browser/BUILD.gn
-index 56cbbb74558302242a943a92f847e1e62a417a07..4ca75961fa1bb4ef1a6bb6dca177c9efed52426c 100644
+index 04972f26479f349063da02bef7a25e515b4552fa..9f39866caf9fcc69fbe146fd639aa5a4bfafce05 100644
 --- a/content/browser/BUILD.gn
 +++ b/content/browser/BUILD.gn
 @@ -396,6 +396,7 @@ source_set("browser") {
@@ -1228,7 +1228,7 @@ index a1068589ad844518038ee7bc15a3de9bc5cba525..1ff781c49f086ec8015c7d3c44567dbe
  
  }  // namespace content
 diff --git a/content/test/BUILD.gn b/content/test/BUILD.gn
-index efd2c3ebb93e455d5e64c2e58d21199995682fac..20213b8840c848ed56ad70b273341f482070474a 100644
+index 878826f692c85af944cd1bce5bd2ac90e0b6b417..242f9f41688cbb0c1df10517944c8fa2f43794a2 100644
 --- a/content/test/BUILD.gn
 +++ b/content/test/BUILD.gn
 @@ -648,6 +648,7 @@ static_library("test_support") {
@@ -1239,7 +1239,7 @@ index efd2c3ebb93e455d5e64c2e58d21199995682fac..20213b8840c848ed56ad70b273341f48
    ]
  
    data_deps = [
-@@ -1131,6 +1132,8 @@ static_library("browsertest_support") {
+@@ -1132,6 +1133,8 @@ static_library("browsertest_support") {
    }
  
    configs += [ "//v8:external_startup_data" ]
@@ -1248,7 +1248,7 @@ index efd2c3ebb93e455d5e64c2e58d21199995682fac..20213b8840c848ed56ad70b273341f48
  }
  
  mojom("content_test_mojo_bindings") {
-@@ -2071,6 +2074,7 @@ test("content_browsertests") {
+@@ -2072,6 +2075,7 @@ test("content_browsertests") {
      "//ui/shell_dialogs",
      "//ui/snapshot",
      "//ui/webui:test_support",
@@ -1256,7 +1256,7 @@ index efd2c3ebb93e455d5e64c2e58d21199995682fac..20213b8840c848ed56ad70b273341f48
    ]
  
    if (!(is_chromeos && target_cpu == "arm64" && current_cpu == "arm")) {
-@@ -3497,6 +3501,7 @@ test("content_unittests") {
+@@ -3500,6 +3504,7 @@ test("content_unittests") {
      "//ui/touch_selection",
      "//ui/webui:test_support",
      "//url",

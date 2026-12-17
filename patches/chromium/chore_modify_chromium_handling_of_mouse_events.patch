@@ -34,10 +34,10 @@ index 71369849b03df6af30ee2b0ee78a5d56f09a3b5a..cd2926fa0b4e6281970364eb32c193a5
  
  class ScrollEvent;
 diff --git a/ui/views/widget/desktop_aura/desktop_window_tree_host_win.cc b/ui/views/widget/desktop_aura/desktop_window_tree_host_win.cc
-index 26314bae6c28da87cdaec2de8a8570ef5b2849e3..2f3be47ef3f3b80e71f33ed318fff2de22e73423 100644
+index bd6e77204f2fa9ebffad71b0464755039b61cd68..06015841b4bd74d2938622d3f7cf840eda814d22 100644
 --- a/ui/views/widget/desktop_aura/desktop_window_tree_host_win.cc
 +++ b/ui/views/widget/desktop_aura/desktop_window_tree_host_win.cc
-@@ -1712,6 +1712,10 @@ HBRUSH DesktopWindowTreeHostWin::GetBackgroundPaintBrush() {
+@@ -1896,6 +1896,10 @@ HBRUSH DesktopWindowTreeHostWin::GetBackgroundPaintBrush() {
    return background_paint_brush_;
  }
  
@@ -49,7 +49,7 @@ index 26314bae6c28da87cdaec2de8a8570ef5b2849e3..2f3be47ef3f3b80e71f33ed318fff2de
  DesktopWindowTreeHostWin::GetSingletonDesktopNativeCursorManager() {
    return new DesktopNativeCursorManagerWin();
 diff --git a/ui/views/widget/desktop_aura/desktop_window_tree_host_win.h b/ui/views/widget/desktop_aura/desktop_window_tree_host_win.h
-index 0a987a8a5f79c8242585e82e57ab3ac509f11d28..4cbcc378c6714ffdcfa1329fd0ef8f5d0b5545c8 100644
+index 3ae7df144c8ff3a54fbadd5250d293cfd525ea28..a59b329b6b2691a2dddcb960885614201c15cebf 100644
 --- a/ui/views/widget/desktop_aura/desktop_window_tree_host_win.h
 +++ b/ui/views/widget/desktop_aura/desktop_window_tree_host_win.h
 @@ -289,6 +289,7 @@ class VIEWS_EXPORT DesktopWindowTreeHostWin
@@ -61,10 +61,10 @@ index 0a987a8a5f79c8242585e82e57ab3ac509f11d28..4cbcc378c6714ffdcfa1329fd0ef8f5d
    Widget* GetWidget();
    const Widget* GetWidget() const;
 diff --git a/ui/views/win/hwnd_message_handler.cc b/ui/views/win/hwnd_message_handler.cc
-index 559da38ffa8cc027fc4acd084e2f1ad5b3232a08..ff77bf61171cbee023588b9c0e652167cffdceed 100644
+index 947163ed68181eaaadf99e2d314b4d812893edb9..c5c51b1eab524b13a312d2544391ce7a10556c8e 100644
 --- a/ui/views/win/hwnd_message_handler.cc
 +++ b/ui/views/win/hwnd_message_handler.cc
-@@ -3585,15 +3585,19 @@ LRESULT HWNDMessageHandler::HandleMouseEventInternal(UINT message,
+@@ -3623,15 +3623,19 @@ LRESULT HWNDMessageHandler::HandleMouseEventInternal(UINT message,
      }
      // We must let Windows handle the caption buttons if it's drawing them, or
      // they won't work.
@@ -86,7 +86,7 @@ index 559da38ffa8cc027fc4acd084e2f1ad5b3232a08..ff77bf61171cbee023588b9c0e652167
        return 0;
      }
    }
-@@ -3616,6 +3620,7 @@ LRESULT HWNDMessageHandler::HandleMouseEventInternal(UINT message,
+@@ -3654,6 +3658,7 @@ LRESULT HWNDMessageHandler::HandleMouseEventInternal(UINT message,
      // handle alt-space, or in the frame itself.
      is_right_mouse_pressed_on_caption_ = false;
      ::ReleaseCapture();
@@ -94,7 +94,7 @@ index 559da38ffa8cc027fc4acd084e2f1ad5b3232a08..ff77bf61171cbee023588b9c0e652167
      // |point| is in window coordinates, but WM_NCHITTEST and TrackPopupMenu()
      // expect screen coordinates.
      POINT screen_point = CR_POINT_INITIALIZER_FROM_LPARAM(l_param);
-@@ -3624,7 +3629,17 @@ LRESULT HWNDMessageHandler::HandleMouseEventInternal(UINT message,
+@@ -3662,7 +3667,17 @@ LRESULT HWNDMessageHandler::HandleMouseEventInternal(UINT message,
          hwnd(), WM_NCHITTEST, 0, MAKELPARAM(screen_point.x, screen_point.y)));
      if (w_param == HTCAPTION || w_param == HTSYSMENU) {
        if (delegate_->UsesNativeSystemMenu()) {

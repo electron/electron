@@ -764,10 +764,10 @@ index 6acf5b006b7e2eafeda1c37dad21c989f9adc534..c6dab044543c5eb0b90aa9230d7bf29b
    // runs a nested run loop in the renderer until print preview for
    // window.print() finishes.
 diff --git a/components/printing/renderer/print_render_frame_helper.cc b/components/printing/renderer/print_render_frame_helper.cc
-index 605991748bdbb58dc91f13f82942fab743ad749b..0ab23157fe9e1438203ee3ef5e42b951daf520e7 100644
+index ea158484cf4562cbea8f2cf774e04de286643f25..146ccd3267761fea60d72bfca0c543fcc190a84b 100644
 --- a/components/printing/renderer/print_render_frame_helper.cc
 +++ b/components/printing/renderer/print_render_frame_helper.cc
-@@ -56,6 +56,7 @@
+@@ -58,6 +58,7 @@
  #include "printing/page_number.h"
  #include "printing/print_job_constants.h"
  #include "printing/printing_features.h"
@@ -775,7 +775,7 @@ index 605991748bdbb58dc91f13f82942fab743ad749b..0ab23157fe9e1438203ee3ef5e42b951
  #include "printing/units.h"
  #include "services/metrics/public/cpp/ukm_source_id.h"
  #include "third_party/blink/public/common/associated_interfaces/associated_interface_provider.h"
-@@ -1273,7 +1274,6 @@ void PrintRenderFrameHelper::ScriptedPrint(bool user_initiated) {
+@@ -1323,7 +1324,6 @@ void PrintRenderFrameHelper::ScriptedPrint(bool user_initiated) {
    }
  
    print_in_progress_ = true;
@@ -783,7 +783,7 @@ index 605991748bdbb58dc91f13f82942fab743ad749b..0ab23157fe9e1438203ee3ef5e42b951
    auto weak_this = weak_ptr_factory_.GetWeakPtr();
    web_frame->DispatchBeforePrintEvent(/*print_client=*/nullptr);
    if (!weak_this) {
-@@ -1296,7 +1296,8 @@ void PrintRenderFrameHelper::ScriptedPrint(bool user_initiated) {
+@@ -1346,7 +1346,8 @@ void PrintRenderFrameHelper::ScriptedPrint(bool user_initiated) {
        mojo::WrapCallbackWithDefaultInvokeIfNotRun(std::move(quit_closure)));
    loop.Run();
  #else
@@ -793,7 +793,7 @@ index 605991748bdbb58dc91f13f82942fab743ad749b..0ab23157fe9e1438203ee3ef5e42b951
    if (!weak_this) {
      return;
    }
-@@ -1375,12 +1376,14 @@ void PrintRenderFrameHelper::BindPrintRenderFrameReceiver(
+@@ -1425,12 +1426,14 @@ void PrintRenderFrameHelper::BindPrintRenderFrameReceiver(
    receivers_.Add(this, std::move(receiver));
  }
  
@@ -811,7 +811,7 @@ index 605991748bdbb58dc91f13f82942fab743ad749b..0ab23157fe9e1438203ee3ef5e42b951
    ScopedIPC scoped_ipc(weak_ptr_factory_.GetWeakPtr());
    if (ipc_nesting_level_ > kAllowedIpcDepthForPrint ||
        print_with_params_callback_) {
-@@ -1410,9 +1413,10 @@ void PrintRenderFrameHelper::PrintRequestedPagesInternal(
+@@ -1460,9 +1463,10 @@ void PrintRenderFrameHelper::PrintRequestedPagesInternal(
      // Always give the document a chance to load print-only/lazy resources.
      is_loading_ = frame->WillPrintSoon();
      if (is_loading_) {
@@ -825,7 +825,7 @@ index 605991748bdbb58dc91f13f82942fab743ad749b..0ab23157fe9e1438203ee3ef5e42b951
        SetupOnStopLoadingTimeout();
        return;
      }
-@@ -1422,7 +1426,7 @@ void PrintRenderFrameHelper::PrintRequestedPagesInternal(
+@@ -1472,7 +1476,7 @@ void PrintRenderFrameHelper::PrintRequestedPagesInternal(
    // plugin node and print that instead.
    auto plugin = delegate_->GetPdfElement(frame);
  
@@ -834,7 +834,7 @@ index 605991748bdbb58dc91f13f82942fab743ad749b..0ab23157fe9e1438203ee3ef5e42b951
  
    if (render_frame_gone_) {
      return;
-@@ -1618,6 +1622,8 @@ void PrintRenderFrameHelper::PrintPreview(base::DictValue settings) {
+@@ -1668,6 +1672,8 @@ void PrintRenderFrameHelper::PrintPreview(base::DictValue settings) {
      return;
    }
  
@@ -843,7 +843,7 @@ index 605991748bdbb58dc91f13f82942fab743ad749b..0ab23157fe9e1438203ee3ef5e42b951
    print_preview_context_.OnPrintPreview();
  
  #if BUILDFLAG(IS_CHROMEOS)
-@@ -2230,17 +2236,25 @@ void PrintRenderFrameHelper::PrintNode(const blink::WebNode& node) {
+@@ -2280,17 +2286,25 @@ void PrintRenderFrameHelper::PrintNode(const blink::WebNode& node) {
  
  void PrintRenderFrameHelper::Print(blink::WebLocalFrame* frame,
                                     const blink::WebNode& node,
@@ -872,7 +872,7 @@ index 605991748bdbb58dc91f13f82942fab743ad749b..0ab23157fe9e1438203ee3ef5e42b951
      DidFinishPrinting(PrintingResult::kFailPrintInit);
      return;
    }
-@@ -2261,8 +2275,15 @@ void PrintRenderFrameHelper::Print(blink::WebLocalFrame* frame,
+@@ -2311,8 +2325,15 @@ void PrintRenderFrameHelper::Print(blink::WebLocalFrame* frame,
          print_pages_params_->params->print_scaling_option;
  
      auto self = weak_ptr_factory_.GetWeakPtr();
@@ -889,7 +889,7 @@ index 605991748bdbb58dc91f13f82942fab743ad749b..0ab23157fe9e1438203ee3ef5e42b951
      // Check if `this` is still valid.
      if (!self)
        return;
-@@ -2532,29 +2553,47 @@ void PrintRenderFrameHelper::IPCProcessed() {
+@@ -2582,29 +2603,47 @@ void PrintRenderFrameHelper::IPCProcessed() {
  }
  
  bool PrintRenderFrameHelper::InitPrintSettings(blink::WebLocalFrame* frame,
@@ -947,10 +947,10 @@ index 605991748bdbb58dc91f13f82942fab743ad749b..0ab23157fe9e1438203ee3ef5e42b951
  }
  
 diff --git a/components/printing/renderer/print_render_frame_helper.h b/components/printing/renderer/print_render_frame_helper.h
-index fc92df23258978e4adb1a5553f2fa252bfe3ecb2..5b56f2f985ed561a0cf47fad3d6e7686ebc8b5f2 100644
+index 6c702824e3864e5e9a779036d5506a69b3f14c4d..53d0575814b53e48e1a576ce17674863736d9f78 100644
 --- a/components/printing/renderer/print_render_frame_helper.h
 +++ b/components/printing/renderer/print_render_frame_helper.h
-@@ -262,7 +262,7 @@ class PrintRenderFrameHelper
+@@ -270,7 +270,7 @@ class PrintRenderFrameHelper
        mojo::PendingAssociatedReceiver<mojom::PrintRenderFrame> receiver);
  
    // printing::mojom::PrintRenderFrame:
@@ -959,7 +959,7 @@ index fc92df23258978e4adb1a5553f2fa252bfe3ecb2..5b56f2f985ed561a0cf47fad3d6e7686
    void PrintWithParams(mojom::PrintPagesParamsPtr params,
                         PrintWithParamsCallback callback) override;
  #if BUILDFLAG(ENABLE_PRINT_PREVIEW)
-@@ -333,7 +333,8 @@ class PrintRenderFrameHelper
+@@ -341,7 +341,8 @@ class PrintRenderFrameHelper
    // WARNING: |this| may be gone after this method returns.
    void Print(blink::WebLocalFrame* frame,
               const blink::WebNode& node,
@@ -969,7 +969,7 @@ index fc92df23258978e4adb1a5553f2fa252bfe3ecb2..5b56f2f985ed561a0cf47fad3d6e7686
  
    // Notification when printing is done - signal tear-down/free resources.
    void DidFinishPrinting(PrintingResult result);
-@@ -343,7 +344,8 @@ class PrintRenderFrameHelper
+@@ -351,7 +352,8 @@ class PrintRenderFrameHelper
    // Initialize print page settings with default settings.
    // Used only for native printing workflow.
    bool InitPrintSettings(blink::WebLocalFrame* frame,
@@ -979,7 +979,7 @@ index fc92df23258978e4adb1a5553f2fa252bfe3ecb2..5b56f2f985ed561a0cf47fad3d6e7686
  
    // Calculate number of pages in source document.
    uint32_t CalculateNumberOfPages(blink::WebLocalFrame* frame,
-@@ -656,7 +658,8 @@ class PrintRenderFrameHelper
+@@ -664,7 +666,8 @@ class PrintRenderFrameHelper
    };
  
    void SetupOnStopLoadingTimeout();

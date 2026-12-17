@@ -23,7 +23,7 @@ index 68ee7310c13c66e410d18e1263c7f2cbc3ba9968..ab30fc1f581de817d7251fdf9e22d75c
                                          int32_t world_id) {}
    virtual void DidClearWindowObject() {}
 diff --git a/content/renderer/render_frame_impl.cc b/content/renderer/render_frame_impl.cc
-index 842e96a35d030b9389ee4abb1dd912e30cd6ce4b..f36c073774fcaa25627308c77a048cc0267fcf42 100644
+index d0402621aa4800d03a574f93105dd074d2a5e4ed..c1eebd94fa8f999058cb2f970b22ffc1e6855299 100644
 --- a/content/renderer/render_frame_impl.cc
 +++ b/content/renderer/render_frame_impl.cc
 @@ -4442,6 +4442,13 @@ void RenderFrameImpl::DidCreateScriptContext(v8::Local<v8::Context> context,
