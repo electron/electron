@@ -27,13 +27,13 @@ its ids, so its behavior is unchanged; ids it did not issue now capture
 normally instead of failing, which would be the argument for upstreaming.
 
 diff --git a/content/browser/media/capture/native_screen_capture_picker.cc b/content/browser/media/capture/native_screen_capture_picker.cc
-index da3cc312da9d888cc237b217c420fb52c5163bc6..c940d11970a9f7e1d8c178c9ac6f31f72fc941c0 100644
+index 3100766a028a446aa2aa3008a913092f41fd4fc1..03c01326b3f1cb6aa0feb1b070c7e3d611e6c95e 100644
 --- a/content/browser/media/capture/native_screen_capture_picker.cc
 +++ b/content/browser/media/capture/native_screen_capture_picker.cc
-@@ -18,12 +18,6 @@ namespace content {
+@@ -20,12 +20,6 @@ namespace content {
  std::unique_ptr<NativeScreenCapturePicker>
  MaybeCreateNativeScreenCapturePicker() {
- #if BUILDFLAG(IS_MAC)
+ #if BUILDFLAG(ENABLE_SCREEN_CAPTURE) && BUILDFLAG(IS_MAC)
 -  // Keep OS version check in sync with ShouldUseSCContentSharingPicker() in
 -  // chrome/browser/media/webrtc/desktop_media_picker_utils.cc.
 -  if (base::mac::MacOSVersion() < 26'04'00 ||
@@ -58,10 +58,10 @@ index 60c181506ec8d468c452cb25ccf14c4f50d0be11..88c525ba856ead393110ff92c1b8381e
      if (device_out) {
        return kNativeMacOSPickerCaptureDevice;
 diff --git a/content/browser/renderer_host/media/video_capture_manager.cc b/content/browser/renderer_host/media/video_capture_manager.cc
-index ed775fdd2f294b00475701c36c1e75a70997798f..3eb07e20d7d440c20c0ee80c48bb8c667e9817b5 100644
+index 883f1a97c67816735cd1f89cb4fe9a007684cbb0..538f16a2c3a722cc49bb956732d81106dc92f43f 100644
 --- a/content/browser/renderer_host/media/video_capture_manager.cc
 +++ b/content/browser/renderer_host/media/video_capture_manager.cc
-@@ -880,8 +880,11 @@ void VideoCaptureManager::DestroyControllerIfNoClients(
+@@ -884,8 +884,11 @@ void VideoCaptureManager::DestroyControllerIfNoClients(
  
      // Close the native OS picker as the associated VideoCaptureDevice is being
      // closed.

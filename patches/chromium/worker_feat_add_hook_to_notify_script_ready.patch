@@ -35,10 +35,10 @@ index e58d6e24d0753abc7f5497006e3b46b01e5f153f..fa09fe97b16f45aadeb8c815b84535e9
    // from the worker thread.
    virtual void WillDestroyWorkerContextOnWorkerThread(
 diff --git a/content/renderer/renderer_blink_platform_impl.cc b/content/renderer/renderer_blink_platform_impl.cc
-index 10701c886815540c0c5fc1ec6549a6c0b886142d..6fe96436297ab1e92ea044753d6740ef21e1cb3b 100644
+index 22a24b0efdc3d7d88ce3e722affafa2464dd3931..e25ee6dbeef86f994ff8c7b94598de4fb5b362a4 100644
 --- a/content/renderer/renderer_blink_platform_impl.cc
 +++ b/content/renderer/renderer_blink_platform_impl.cc
-@@ -1008,6 +1008,12 @@ void RendererBlinkPlatformImpl::WorkerContextCreated(
+@@ -1010,6 +1010,12 @@ void RendererBlinkPlatformImpl::WorkerContextCreated(
        worker);
  }
  

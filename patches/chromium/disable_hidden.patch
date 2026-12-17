@@ -15,10 +15,10 @@ makes it defer main frames until the view is eventually shown. Key the
 decision off the host's visibility, as RenderWidgetHostViewMac does.
 
 diff --git a/content/browser/renderer_host/render_widget_host_impl.cc b/content/browser/renderer_host/render_widget_host_impl.cc
-index fa635c92e6d66b4eaea3d8520955413692ce8d3d..e3181cbc3ae2efcfd8e2dc95fb2d84085c5205ca 100644
+index c4077fe2680b79c9f24f9079441dac4a0b5cfe99..8b152bc8fbd1ae03c636729a686973375bfebad9 100644
 --- a/content/browser/renderer_host/render_widget_host_impl.cc
 +++ b/content/browser/renderer_host/render_widget_host_impl.cc
-@@ -983,6 +983,10 @@ void RenderWidgetHostImpl::WasHidden() {
+@@ -1015,6 +1015,10 @@ void RenderWidgetHostImpl::WasHidden() {
      return;
    }
  
@@ -43,10 +43,10 @@ index 12ac006b80b0d3048e86612c612dc6a3b6c905c9..b2830eeb7305d1a891c15027a51faebf
    // |routing_id| must not be IPC::mojom::kRoutingIdNone.
    // If this object outlives |delegate|, DetachDelegate() must be called when
 diff --git a/content/browser/renderer_host/render_widget_host_view_aura.cc b/content/browser/renderer_host/render_widget_host_view_aura.cc
-index 4183e47ea3f1f52d9040349f86e3066bd2135822..beef30d556fa70e3c689d716bcf78ac37326d9b5 100644
+index 0c7759f033ec6db755d66330bb3f3b67e1b70b89..794d19c558a6aa5bb4c0fe9c739f7fb2b92df34e 100644
 --- a/content/browser/renderer_host/render_widget_host_view_aura.cc
 +++ b/content/browser/renderer_host/render_widget_host_view_aura.cc
-@@ -883,7 +883,7 @@ void RenderWidgetHostViewAura::HideImpl() {
+@@ -881,7 +881,7 @@ void RenderWidgetHostViewAura::HideImpl() {
    CHECK(visibility_ == Visibility::HIDDEN ||
          visibility_ == Visibility::OCCLUDED);
  
@@ -55,7 +55,7 @@ index 4183e47ea3f1f52d9040349f86e3066bd2135822..beef30d556fa70e3c689d716bcf78ac3
      auto weak_this = weak_ptr_factory_.GetWeakPtr();
      host()->WasHidden();
      if (!weak_this) {
-@@ -4418,7 +4418,12 @@ RenderWidgetHostViewAura::DidUpdateVisualProperties(
+@@ -4416,7 +4416,12 @@ RenderWidgetHostViewAura::DidUpdateVisualProperties(
  void RenderWidgetHostViewAura::DidNavigate() {
    CHECK(delegated_frame_host_) << "Cannot be invoked during destruction.";
  

@@ -8,13 +8,13 @@
 #include <string_view>
 
 #include "base/functional/bind.h"
+#include "gin/persistent.h"
 #include "shell/browser/browser.h"
 #include "shell/common/gin_converters/gfx_converter.h"
 #include "shell/common/gin_converters/native_window_converter.h"
 #include "shell/common/gin_helper/dictionary.h"
 #include "shell/common/gin_helper/error_thrower.h"
 #include "shell/common/gin_helper/object_template_builder.h"
-#include "shell/common/gin_helper/weak_persistent.h"
 #include "shell/common/gin_helper/wrappable_pointer_tags.h"
 #include "shell/common/node_includes.h"
 #include "ui/display/display.h"
@@ -141,7 +141,7 @@ static gfx::Rect DIPToScreenRect(electron::NativeWindow* window,
 void Screen::OnDisplayAdded(const display::Display& new_display) {
   base::SingleThreadTaskRunner::GetCurrentDefault()->PostNonNestableTask(
       FROM_HERE,
-      base::BindOnce(&Screen::DelayEmit, gin_helper::WrapWeakPersistent(this),
+      base::BindOnce(&Screen::DelayEmit, gin::WrapWeakPersistent(this),
                      "display-added", new_display));
 }
 
@@ -149,7 +149,7 @@ void Screen::OnDisplaysRemoved(const display::Displays& old_displays) {
   for (const auto& old_display : old_displays) {
     base::SingleThreadTaskRunner::GetCurrentDefault()->PostNonNestableTask(
         FROM_HERE,
-        base::BindOnce(&Screen::DelayEmit, gin_helper::WrapWeakPersistent(this),
+        base::BindOnce(&Screen::DelayEmit, gin::WrapWeakPersistent(this),
                        "display-removed", old_display));
   }
 }
@@ -157,10 +157,10 @@ void Screen::OnDisplaysRemoved(const display::Displays& old_displays) {
 void Screen::OnDisplayMetricsChanged(const display::Display& display,
                                      uint32_t changed_metrics) {
   base::SingleThreadTaskRunner::GetCurrentDefault()->PostNonNestableTask(
-      FROM_HERE, base::BindOnce(&Screen::DelayEmitWithMetrics,
-                                gin_helper::WrapWeakPersistent(this),
-                                "display-metrics-changed", display,
-                                MetricsToArray(changed_metrics)));
+      FROM_HERE,
+      base::BindOnce(&Screen::DelayEmitWithMetrics,
+                     gin::WrapWeakPersistent(this), "display-metrics-changed",
+                     display, MetricsToArray(changed_metrics)));
 }
 
 gfx::PointF Screen::ScreenToDIPPoint(const gfx::PointF& point_px) {

@@ -34,7 +34,6 @@
 // These are libc functions over `environ`, a null-terminated array of C
 // strings with no length to check against.
 #pragma allow_unsafe_buffers
-#pragma allow_unsafe_libc_calls
 #endif
 
 #include <dlfcn.h>

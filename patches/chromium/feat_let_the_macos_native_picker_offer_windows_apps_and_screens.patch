@@ -20,10 +20,10 @@ This could be upstreamed if Chrome ever wants a combined picker, but
 Chrome itself has no caller for it today.
 
 diff --git a/content/browser/media/capture/native_screen_capture_picker_mac.mm b/content/browser/media/capture/native_screen_capture_picker_mac.mm
-index 088a83a34c5ce8e7f3a0f6e9958e297ba50ca0b7..bd96d72574700ce967b40da01aa2528b67393099 100644
+index d9de1f08683a072542d9a59abbb047b6ed994114..b568559e6c0cd10f91c2253400086936f18643fa 100644
 --- a/content/browser/media/capture/native_screen_capture_picker_mac.mm
 +++ b/content/browser/media/capture/native_screen_capture_picker_mac.mm
-@@ -347,6 +347,9 @@ void LogSessionEvent(SCContentSharingPickerSessionEvent event) {
+@@ -354,6 +354,9 @@ void LogSessionEvent(SCContentSharingPickerSessionEvent event) {
      case DesktopMediaID::Type::TYPE_WINDOW:
        return "Window";
      case DesktopMediaID::Type::TYPE_NONE:
@@ -33,7 +33,7 @@ index 088a83a34c5ce8e7f3a0f6e9958e297ba50ca0b7..bd96d72574700ce967b40da01aa2528b
      case DesktopMediaID::Type::TYPE_WEB_CONTENTS:
        NOTREACHED();
    }
-@@ -603,7 +606,8 @@ void API_AVAILABLE(macos(14.0))
+@@ -636,7 +639,8 @@ void API_AVAILABLE(macos(14.0)) NativeScreenCapturePickerMac::
    CHECK(device_task_runner_->RunsTasksInCurrentSequence(),
          base::NotFatalUntil::M160);
    CHECK(type == DesktopMediaID::Type::TYPE_SCREEN ||
@@ -43,7 +43,7 @@ index 088a83a34c5ce8e7f3a0f6e9958e297ba50ca0b7..bd96d72574700ce967b40da01aa2528b
    if (@available(macOS 14.0, *)) {
      LogPickerRequestTracking(type,
                               SCContentSharingPickerRequestTracking::kOpened);
-@@ -675,7 +679,19 @@ void API_AVAILABLE(macos(14.0))
+@@ -708,7 +712,19 @@ void API_AVAILABLE(macos(14.0)) NativeScreenCapturePickerMac::
      }
      config.excludedWindowIDs = excluded_window_ids;
      NSNumber* max_stream_count = @(kMaxContentShareCountValue.Get());
@@ -64,7 +64,7 @@ index 088a83a34c5ce8e7f3a0f6e9958e297ba50ca0b7..bd96d72574700ce967b40da01aa2528b
        config.allowedPickerModes = SCContentSharingPickerModeSingleDisplay;
        picker.defaultConfiguration = config;
        picker.maximumStreamCount = max_stream_count;
-@@ -811,7 +827,10 @@ void API_AVAILABLE(macos(14.0))
+@@ -844,7 +860,10 @@ void API_AVAILABLE(macos(14.0)) NativeScreenCapturePickerMac::
    Source source;
    source.id = session_id;
    if (@available(macOS 15.2, *)) {
@@ -73,6 +73,6 @@ index 088a83a34c5ce8e7f3a0f6e9958e297ba50ca0b7..bd96d72574700ce967b40da01aa2528b
 +    // so only report a display when no application is included.
 +    if (filter && filter.includedDisplays.count > 0 &&
 +        filter.includedApplications.count == 0) {
-       source.display_id = filter.includedDisplays.firstObject.displayID;
-     }
-   }
+       const CGDirectDisplayID display_id =
+           filter.includedDisplays.firstObject.displayID;
+       source.display_id = display_id;

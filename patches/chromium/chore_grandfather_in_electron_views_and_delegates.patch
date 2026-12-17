@@ -45,7 +45,7 @@ index 670031752683c8c8dfdb7273a6bf114a15b956f1..155d6b75d6720a8d0ff94ed4edc87638
      // These existing cases are "grandfathered in", but there shouldn't be more.
      // See comments atop class.
 diff --git a/ui/views/widget/widget_delegate.h b/ui/views/widget/widget_delegate.h
-index 01cc3c15be7f4b83f7741af4eefefed585b84f69..cebb369ac208f7cf03472ce7920d98ad68a33455 100644
+index 833883b102e54a27bd0a32fe39885c9df336c76c..1219ef943c4cf22f290aaa77af7517033b0e1179 100644
 --- a/ui/views/widget/widget_delegate.h
 +++ b/ui/views/widget/widget_delegate.h
 @@ -161,6 +161,12 @@ namespace crostini {

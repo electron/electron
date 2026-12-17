@@ -10,7 +10,7 @@ this patch is required to provide ripemd160 support in the nodejs crypto
 module.
 
 diff --git a/crypto/digest/digest_extra.cc b/crypto/digest/digest_extra.cc
-index 4080076fe02ecd3476e1e80586cfa527c4a5c3d8..680cae2a12707f5874b224fe57bf38fa3fd818cf 100644
+index 43de108e03e2ad552eaad50bf3fcff60cb87ccc5..a86015fa2cfb57e26e6b995fd4466b19928399ea 100644
 --- a/crypto/digest/digest_extra.cc
 +++ b/crypto/digest/digest_extra.cc
 @@ -53,6 +53,7 @@ const nid_to_digest nid_to_digest_mapping[] = {

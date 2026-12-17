@@ -15,10 +15,10 @@ When present, authenticator_common_impl uses it in place of the request-
 level client_data_json.
 
 diff --git a/content/browser/webauth/authenticator_common_impl.cc b/content/browser/webauth/authenticator_common_impl.cc
-index 2686a0e50c0e4ae159bd6959c6ce11c952e8a011..d62bb36ed190471fae1c644b8833936b90f5f3c1 100644
+index deac3cccaa134afb90051eccd12c12e52031131f..52a9fda8aed7521ff4b8e278afcd6db4e5a4e3f6 100644
 --- a/content/browser/webauth/authenticator_common_impl.cc
 +++ b/content/browser/webauth/authenticator_common_impl.cc
-@@ -3322,8 +3322,12 @@ AuthenticatorCommonImpl::CreateMakeCredentialResponse(
+@@ -3350,8 +3350,12 @@ AuthenticatorCommonImpl::CreateMakeCredentialResponse(
      AttestationErasureOption attestation_erasure) {
    auto response = blink::mojom::MakeCredentialAuthenticatorResponse::New();
    auto common_info = blink::mojom::CommonCredentialInfo::New();
@@ -33,7 +33,7 @@ index 2686a0e50c0e4ae159bd6959c6ce11c952e8a011..d62bb36ed190471fae1c644b8833936b
    common_info->raw_id = response_data.attestation_object.GetCredentialId();
    common_info->id = base::Base64UrlEncode(
        common_info->raw_id, base::Base64UrlEncodePolicy::OMIT_PADDING);
-@@ -3535,8 +3539,12 @@ AuthenticatorCommonImpl::CreateGetAssertionResponse(
+@@ -3563,8 +3567,12 @@ AuthenticatorCommonImpl::CreateGetAssertionResponse(
    auto common_info = blink::mojom::CommonCredentialInfo::New();
    auto response_extensions =
        blink::mojom::AuthenticationExtensionsClientOutputs::New();

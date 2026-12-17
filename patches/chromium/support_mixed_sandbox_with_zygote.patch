@@ -22,7 +22,7 @@ However, the patch would need to be reviewed by the security team, as it
 does touch a security-sensitive class.
 
 diff --git a/content/browser/renderer_host/render_process_host_impl.cc b/content/browser/renderer_host/render_process_host_impl.cc
-index 2c140c2a1242712afcf94d8e8da182687b0f7059..e432868eb075fb6113c98e445a1b7b7a168ab1ce 100644
+index 4f9609f869c1dc3ae367c55424f5d1672a3a6b2b..77d5427f3ac97b154fd6300f7c354e1614be2ddf 100644
 --- a/content/browser/renderer_host/render_process_host_impl.cc
 +++ b/content/browser/renderer_host/render_process_host_impl.cc
 @@ -2196,6 +2196,10 @@ bool RenderProcessHostImpl::Init() {

@@ -8,10 +8,10 @@ such as the background turning black when maximizing the window and
 dynamic background material settings not taking effect.
 
 diff --git a/ui/views/widget/desktop_aura/desktop_window_tree_host_win.cc b/ui/views/widget/desktop_aura/desktop_window_tree_host_win.cc
-index 2f3be47ef3f3b80e71f33ed318fff2de22e73423..161e7540e1eaf0cfc43d3a64bcc3c578471e675d 100644
+index 06015841b4bd74d2938622d3f7cf840eda814d22..c9906759318817336b315307498f45f44b328e85 100644
 --- a/ui/views/widget/desktop_aura/desktop_window_tree_host_win.cc
 +++ b/ui/views/widget/desktop_aura/desktop_window_tree_host_win.cc
-@@ -279,6 +279,10 @@ bool DesktopWindowTreeHostWin::IsInNativeMoveResizeLoop() const {
+@@ -442,6 +442,10 @@ bool DesktopWindowTreeHostWin::IsInNativeMoveResizeLoop() const {
                                message_handler_->IsInNativeMenuLoop());
  }
  
@@ -23,7 +23,7 @@ index 2f3be47ef3f3b80e71f33ed318fff2de22e73423..161e7540e1eaf0cfc43d3a64bcc3c578
  
  void DesktopWindowTreeHostWin::Init(const Widget::InitParams& params) {
 diff --git a/ui/views/widget/desktop_aura/desktop_window_tree_host_win.h b/ui/views/widget/desktop_aura/desktop_window_tree_host_win.h
-index 4cbcc378c6714ffdcfa1329fd0ef8f5d0b5545c8..5528da8624d85913c2723fc016346278a4c11512 100644
+index a59b329b6b2691a2dddcb960885614201c15cebf..10ee44199e511f4b843b28b8cdd11b363a4601bc 100644
 --- a/ui/views/widget/desktop_aura/desktop_window_tree_host_win.h
 +++ b/ui/views/widget/desktop_aura/desktop_window_tree_host_win.h
 @@ -107,6 +107,8 @@ class VIEWS_EXPORT DesktopWindowTreeHostWin
@@ -36,10 +36,10 @@ index 4cbcc378c6714ffdcfa1329fd0ef8f5d0b5545c8..5528da8624d85913c2723fc016346278
    // Overridden from DesktopWindowTreeHost:
    void Init(const Widget::InitParams& params) override;
 diff --git a/ui/views/win/hwnd_message_handler.cc b/ui/views/win/hwnd_message_handler.cc
-index 2f928f78bda810c9a429a7bca7ea6a82fe4ea3a2..10cc823aa241b0f6846b9da6c50571d059b75af3 100644
+index 87d785ac589caffb9f60438535ba83bd397ed103..4cbf8630f26eae62ed639b65492a27c225979836 100644
 --- a/ui/views/win/hwnd_message_handler.cc
 +++ b/ui/views/win/hwnd_message_handler.cc
-@@ -1158,13 +1158,13 @@ void HWNDMessageHandler::FrameTypeChanged() {
+@@ -1184,13 +1184,13 @@ void HWNDMessageHandler::FrameTypeChanged() {
  
  void HWNDMessageHandler::PaintAsActiveChanged() {
    if (!delegate_->HasNonClientView() || !delegate_->CanActivate() ||
@@ -55,7 +55,7 @@ index 2f928f78bda810c9a429a7bca7ea6a82fe4ea3a2..10cc823aa241b0f6846b9da6c50571d0
  }
  
  void HWNDMessageHandler::SetWindowIcons(const gfx::ImageSkia& window_icon,
-@@ -1252,7 +1252,14 @@ void HWNDMessageHandler::SizeConstraintsChanged() {
+@@ -1284,7 +1284,14 @@ void HWNDMessageHandler::SizeConstraintsChanged() {
    //   allowing ui::GetResizableFrameThickness() to be used consistently when
    //   removing the visible system frame.
    const bool had_caption_on_init = window_style() & WS_CAPTION;
@@ -71,7 +71,7 @@ index 2f928f78bda810c9a429a7bca7ea6a82fe4ea3a2..10cc823aa241b0f6846b9da6c50571d0
    const bool can_maximize = can_resize && delegate_->CanMaximize();
  
    auto set_style_func = [&style](LONG bit, bool should_set) {
-@@ -1984,11 +1991,16 @@ void HWNDMessageHandler::ResetWindowRegion(bool force, bool redraw) {
+@@ -2021,11 +2028,16 @@ void HWNDMessageHandler::ResetWindowRegion(bool force, bool redraw) {
    // through, but that isn't the case when using Direct3D to draw transparent
    // windows. So we route translucent windows throught to the delegate to
    // allow for a custom hit mask.
@@ -89,7 +89,7 @@ index 2f928f78bda810c9a429a7bca7ea6a82fe4ea3a2..10cc823aa241b0f6846b9da6c50571d0
      return;
    }
  
-@@ -2746,17 +2758,18 @@ LRESULT HWNDMessageHandler::OnNCActivate(UINT message,
+@@ -2783,17 +2795,18 @@ LRESULT HWNDMessageHandler::OnNCActivate(UINT message,
      delegate_->SchedulePaint();
    }
  
