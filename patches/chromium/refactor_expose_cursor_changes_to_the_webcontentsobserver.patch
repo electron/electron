@@ -44,10 +44,10 @@ index 8b152bc8fbd1ae03c636729a686973375bfebad9..9b67a7adfd826e6596ce9c006b5d4ffe
      return;
    }
 diff --git a/content/browser/web_contents/web_contents_impl.cc b/content/browser/web_contents/web_contents_impl.cc
-index 7c0776305b2216c27ba60773ffaeacb8bc840d7e..bb01dd8d8116ff6f85f5b6974b9325e80b7a22c5 100644
+index db2ffe374b488e6d4fe7f072b6d6591a812238d9..1fa21c0511fe448101d66b9609040cd05c772510 100644
 --- a/content/browser/web_contents/web_contents_impl.cc
 +++ b/content/browser/web_contents/web_contents_impl.cc
-@@ -7146,6 +7146,11 @@ TextInputManager* WebContentsImpl::GetTextInputManager() {
+@@ -7145,6 +7145,11 @@ TextInputManager* WebContentsImpl::GetTextInputManager() {
    return text_input_manager_.get();
  }
  
@@ -60,7 +60,7 @@ index 7c0776305b2216c27ba60773ffaeacb8bc840d7e..bb01dd8d8116ff6f85f5b6974b9325e8
      RenderWidgetHostImpl* render_widget_host) {
    return render_widget_host == GetPrimaryMainFrame()->GetRenderWidgetHost();
 diff --git a/content/browser/web_contents/web_contents_impl.h b/content/browser/web_contents/web_contents_impl.h
-index c04457a525a424cf5d77cb32873d9edbe31d78a0..fdef3fba11ed1b87ad52b9260f69a717c97a2ac0 100644
+index 5d4f93ec18e8206e13ebd9362db6a9fa4996a110..907a70b0683228059f88f63f9ce5b4fea640a66d 100644
 --- a/content/browser/web_contents/web_contents_impl.h
 +++ b/content/browser/web_contents/web_contents_impl.h
 @@ -1289,6 +1289,7 @@ class CONTENT_EXPORT WebContentsImpl

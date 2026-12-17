@@ -40,10 +40,10 @@ index 2df941289e863367623b4d1e7593de04e38eb8fc..ce15a05d50f072e402542a81ec3b9508
    // important to do this before we return from the |opener_suppressed| case
    // below.
 diff --git a/content/browser/web_contents/web_contents_impl.cc b/content/browser/web_contents/web_contents_impl.cc
-index 1592aff7e19f148b8b81725096cfceb8b56dd177..7c0776305b2216c27ba60773ffaeacb8bc840d7e 100644
+index fea5332ecae7d04c29c4840ab4df86c6e536980e..db2ffe374b488e6d4fe7f072b6d6591a812238d9 100644
 --- a/content/browser/web_contents/web_contents_impl.cc
 +++ b/content/browser/web_contents/web_contents_impl.cc
-@@ -6018,6 +6018,10 @@ FrameTree* WebContentsImpl::CreateNewWindow(
+@@ -6017,6 +6017,10 @@ FrameTree* WebContentsImpl::CreateNewWindow(
    create_params.initially_hidden = renderer_started_hidden;
    create_params.initial_popup_url = params.target_url;
  
@@ -54,7 +54,7 @@ index 1592aff7e19f148b8b81725096cfceb8b56dd177..7c0776305b2216c27ba60773ffaeacb8
    // Even though all codepaths leading here are in response to a renderer
    // trying to open a new window, if the new window ends up in a different
    // browsing instance, then the RenderViewHost, RenderWidgetHost,
-@@ -6072,6 +6076,13 @@ FrameTree* WebContentsImpl::CreateNewWindow(
+@@ -6071,6 +6075,13 @@ FrameTree* WebContentsImpl::CreateNewWindow(
    // Sets the newly created WebContents WindowOpenDisposition.
    new_contents_impl->original_window_open_disposition_ = params.disposition;
  
@@ -68,7 +68,7 @@ index 1592aff7e19f148b8b81725096cfceb8b56dd177..7c0776305b2216c27ba60773ffaeacb8
    // If the new frame has a name, make sure any SiteInstances that can find
    // this named frame have proxies for it.  Must be called after
    // SetSessionStorageNamespace, since this calls CreateRenderView, which uses
-@@ -6127,13 +6138,6 @@ FrameTree* WebContentsImpl::CreateNewWindow(
+@@ -6126,13 +6137,6 @@ FrameTree* WebContentsImpl::CreateNewWindow(
      AddWebContentsDestructionObserver(new_contents_impl);
    }
  

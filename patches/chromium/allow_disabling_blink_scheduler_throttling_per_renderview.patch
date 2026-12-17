@@ -51,10 +51,10 @@ index fa5a166fa3aa92dff9170b628350598c87641a15..c2c970e53c80358a1f167d7bad93eea8
    void SendRendererPreferencesToRenderer(
        const blink::RendererPreferences& preferences);
 diff --git a/content/browser/renderer_host/render_widget_host_view_aura.cc b/content/browser/renderer_host/render_widget_host_view_aura.cc
-index beef30d556fa70e3c689d716bcf78ac37326d9b5..ecbd2d94f363bc9feb575653ee16b462429d94c0 100644
+index 794d19c558a6aa5bb4c0fe9c739f7fb2b92df34e..34f786381aa2e41a931e81f51dbeaacddba23020 100644
 --- a/content/browser/renderer_host/render_widget_host_view_aura.cc
 +++ b/content/browser/renderer_host/render_widget_host_view_aura.cc
-@@ -824,8 +824,8 @@ void RenderWidgetHostViewAura::ShowImpl(PageVisibilityState page_visibility) {
+@@ -822,8 +822,8 @@ void RenderWidgetHostViewAura::ShowImpl(PageVisibilityState page_visibility) {
    // OnShowWithPageVisibility will not call NotifyHostAndDelegateOnWasShown,
    // which updates `visibility_`, unless the host is hidden. Make sure no update
    // is needed.

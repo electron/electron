@@ -15,10 +15,10 @@ This CL removes these filters so the unresponsive event can still be
 accessed from our JS event. The filtering is moved into Electron's code.
 
 diff --git a/content/browser/web_contents/web_contents_impl.cc b/content/browser/web_contents/web_contents_impl.cc
-index 14d885c6622df49c665081724297ad54c2ea0ed5..7eb5d1b185524311210d1e58b8bc98a08f9bd5fe 100644
+index 74ad89b97a72fd8b5c352b5388a9fa60ca837278..3dbff05cf027f80b95b1fce3746f2587ed421832 100644
 --- a/content/browser/web_contents/web_contents_impl.cc
 +++ b/content/browser/web_contents/web_contents_impl.cc
-@@ -12056,25 +12056,13 @@ void WebContentsImpl::RendererUnresponsive(
+@@ -12055,25 +12055,13 @@ void WebContentsImpl::RendererUnresponsive(
      base::RepeatingClosure hang_monitor_restarter) {
    OPTIONAL_TRACE_EVENT1("content", "WebContentsImpl::RendererUnresponsive",
                          "render_widget_host", render_widget_host);

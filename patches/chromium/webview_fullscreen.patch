@@ -37,10 +37,10 @@ index ce15a05d50f072e402542a81ec3b9508c37edbb8..b29340b21b4a59428663699c71fd8073
    // that can destroy this object. For example, focusing the window
    // synchronously notifies window activation observers, which can end up
 diff --git a/content/browser/web_contents/web_contents_impl.cc b/content/browser/web_contents/web_contents_impl.cc
-index 864ae85a6be4c6a8236e27d80fe9ce589e770843..c9e5235504eeecab91cf477fec91937eb082729c 100644
+index a1a5c8cd74a59eb7668f0f77577a11465f67bbd6..91915cd30b0ee83ddf651caf0d8cccdf2908302e 100644
 --- a/content/browser/web_contents/web_contents_impl.cc
 +++ b/content/browser/web_contents/web_contents_impl.cc
-@@ -5019,21 +5019,28 @@ KeyboardEventProcessingResult WebContentsImpl::PreHandleKeyboardEvent(
+@@ -5018,21 +5018,28 @@ KeyboardEventProcessingResult WebContentsImpl::PreHandleKeyboardEvent(
      const input::NativeWebKeyboardEvent& event) {
    OPTIONAL_TRACE_EVENT0(TRACE_DISABLED_BY_DEFAULT("content.verbose"),
                          "WebContentsImpl::PreHandleKeyboardEvent");

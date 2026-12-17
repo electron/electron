@@ -58,10 +58,10 @@ index 60c181506ec8d468c452cb25ccf14c4f50d0be11..88c525ba856ead393110ff92c1b8381e
      if (device_out) {
        return kNativeMacOSPickerCaptureDevice;
 diff --git a/content/browser/renderer_host/media/video_capture_manager.cc b/content/browser/renderer_host/media/video_capture_manager.cc
-index ed775fdd2f294b00475701c36c1e75a70997798f..3eb07e20d7d440c20c0ee80c48bb8c667e9817b5 100644
+index 883f1a97c67816735cd1f89cb4fe9a007684cbb0..538f16a2c3a722cc49bb956732d81106dc92f43f 100644
 --- a/content/browser/renderer_host/media/video_capture_manager.cc
 +++ b/content/browser/renderer_host/media/video_capture_manager.cc
-@@ -880,8 +880,11 @@ void VideoCaptureManager::DestroyControllerIfNoClients(
+@@ -884,8 +884,11 @@ void VideoCaptureManager::DestroyControllerIfNoClients(
  
      // Close the native OS picker as the associated VideoCaptureDevice is being
      // closed.

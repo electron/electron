@@ -29,10 +29,10 @@ before first show.
 This patch can be removed if the changes are upstreamed to Chromium.
 
 diff --git a/content/app_shim_remote_cocoa/web_contents_view_cocoa.mm b/content/app_shim_remote_cocoa/web_contents_view_cocoa.mm
-index e382d12abc4a06a53a8cdab415c8837402d04e66..b2c543f73cd5efce60bb48ae41395bd11029484a 100644
+index c79674b030f4f31277e3ef5cbf6f431aa3d680f1..9e75f69e5ec0707dbb6a2e9842cb3907f64cb2d3 100644
 --- a/content/app_shim_remote_cocoa/web_contents_view_cocoa.mm
 +++ b/content/app_shim_remote_cocoa/web_contents_view_cocoa.mm
-@@ -630,7 +630,8 @@ - (void)updateWebContentsVisibility {
+@@ -619,7 +619,8 @@ - (void)updateWebContentsVisibility {
    Visibility visibility = Visibility::kVisible;
    if ([self isHiddenOrHasHiddenAncestor] || ![self window])
      visibility = Visibility::kHidden;
@@ -42,7 +42,7 @@ index e382d12abc4a06a53a8cdab415c8837402d04e66..b2c543f73cd5efce60bb48ae41395bd1
      visibility = Visibility::kOccluded;
  
    [self updateWebContentsVisibility:visibility];
-@@ -683,12 +684,12 @@ - (void)viewWillMoveToWindow:(NSWindow*)newWindow {
+@@ -672,12 +673,12 @@ - (void)viewWillMoveToWindow:(NSWindow*)newWindow {
  }
  
  - (void)windowChangedOcclusionState:(NSNotification*)aNotification {
