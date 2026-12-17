@@ -1,0 +1,76 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Charles Kerr <charles@charleskerr.com>
+Date: Thu, 17 Dec 2026 12:10:05 -0600
+Subject: fix: keep a memory pool release task pending while memory is pooled
+
+MemoryPool returns pooled pages and zone reservations to the OS from
+ReleasePooledChunksTask, which reposts itself every
+--memory-pool-timeout seconds until it finds the pool empty. Adding
+memory to the pool posts a new task only once no task has been posted
+for the timeout plus a 4s slack. Memory pooled after the task stopped
+but within that window, e.g. by the GCs at the end of a burst of
+allocations, therefore stays resident until a GC adds to the pool
+after the window has passed. An idle process (ELECTRON_RUN_AS_NODE,
+the browser or a utility process) may never run that GC and keeps
+hundreds of MiB that --no-memory-pool would have released.
+
+Track whether a release task is pending and post one, delayed by the
+timeout, whenever memory is pooled and none is. The task clears the
+flag before releasing, so memory pooled concurrently is either seen by
+that pass or posts the next task. The timestamp fallback for a task
+that never ran is kept.
+
+This should be upstreamed. To check whether it is still needed, drop
+this patch and run the "V8 memory pool" test in spec/node.spec.ts. It
+fails while V8 keeps freed pages pooled in an idle process.
+
+diff --git a/src/heap/memory-pool.cc b/src/heap/memory-pool.cc
+index 1710bd4dfa413fc1db48cca1c86d50057a2b14d8..b808221d4fe715df0d7071bfeb98e6ae4ab40edb 100644
+--- a/src/heap/memory-pool.cc
++++ b/src/heap/memory-pool.cc
+@@ -466,6 +466,9 @@ class MemoryPool::ReleasePooledChunksTask final : public CancelableTask {
+ 
+  private:
+   void RunInternal() override {
++    // Clear the flag before releasing: memory pooled concurrently is then
++    // either seen by ReleaseUpTo() below or posts a new task itself.
++    pool_->release_task_pending_.store(false);
+     const ReleaseStats stats = pool_->ReleaseUpTo(release_epoch_);
+     if (config_.trace_gc_nvp) {
+       // Run printing on *some* isolate. The isolate_ field may be destroyed -
+@@ -481,6 +484,8 @@ class MemoryPool::ReleasePooledChunksTask final : public CancelableTask {
+     }
+     // Repost itself to the next heartbeat only if pool is not fully emptied.
+     if (!stats.pool_emptied) {
++      // Memory pooled since the flag was cleared may have posted a task.
++      if (pool_->release_task_pending_.exchange(true)) return;
+       pool_->PostDelayedReleaseTask(
+           isolate_, base::TimeDelta::FromSeconds(config_.timeout_in_sec));
+     }
+@@ -522,6 +527,13 @@ void MemoryPool::PostDelayedReleaseTaskIfNeeded(Isolate* isolate) {
+   const size_t pool_timeout = config_.timeout_in_sec;
+   if (pool_timeout == 0 || task_disabled_.load()) return;
+ 
++  // The task stops reposting once it finds the pool empty. Start a new one so
++  // that memory pooled afterwards is not kept until some later GC.
++  if (!release_task_pending_.exchange(true)) {
++    PostDelayedReleaseTask(isolate, base::TimeDelta::FromSeconds(pool_timeout));
++    return;
++  }
++
+   const base::TimeDelta delta =
+       base::TimeDelta::FromSeconds(pool_timeout) + kTimeSlack;
+   const base::TimeTicks now = base::TimeTicks::Now();
+diff --git a/src/heap/memory-pool.h b/src/heap/memory-pool.h
+index 1a2f40d9cb72f2113813ed3cf7b006079ea3cb7e..9423205b9ec1d279f0d15a71cc65f1b0cd6b1226 100644
+--- a/src/heap/memory-pool.h
++++ b/src/heap/memory-pool.h
+@@ -251,6 +251,8 @@ class MemoryPool final {
+ 
+   std::atomic<Epoch> current_epoch_{0};
+   std::atomic<base::TimeTicks> posted_time_;
++  // Whether a ReleasePooledChunksTask is scheduled and has not started yet.
++  std::atomic<bool> release_task_pending_{false};
+   std::unique_ptr<CancelableTaskManager> cancellable_task_manager_;
+ 
+   static_assert(std::atomic<base::TimeTicks>::is_always_lock_free);
