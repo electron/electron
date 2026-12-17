@@ -2127,6 +2127,11 @@ void WebContents::Dispose() {
   if (native_lifecycle_->inspectable_web_contents_ && !destroyed_)
     Emit("will-destroy");
 
+  if (is_guest() && native_lifecycle_->externally_owned_ && web_contents() &&
+      !web_contents()->IsBeingDestroyed()) {
+    DetachFromOuterFrame();
+  }
+
   native_lifecycle_->DisposeNative();
   WebContentsDestroyed();
   session_ = nullptr;
