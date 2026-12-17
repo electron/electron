@@ -13,7 +13,7 @@ FallThrough method was also removed upstream; drop it here too.
 Ref: https://chromium-review.googlesource.com/c/chromium/src/+/7885632
 
 diff --git a/src/inspector_agent.cc b/src/inspector_agent.cc
-index 22506e26b32c344668a90c8a845f788efdf2eaf2..42ca96ffbf1c56a5f5050c929393873373bbd0db 100644
+index cfa2f2adb9d1b13e15630215945092eadbdf4d84..b3157dfb6af6d1bff8375a9106be91d8bf84cf1a 100644
 --- a/src/inspector_agent.cc
 +++ b/src/inspector_agent.cc
 @@ -335,21 +335,16 @@ class ChannelImpl final : public v8_inspector::V8Inspector::Channel,

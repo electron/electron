@@ -2,6 +2,13 @@
 
 ## Class: Tray
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/375
+```
+-->
+
 > Add icons and context menus to the system's notification area.
 
 Process: [Main](../glossary.md#main-process)
@@ -97,6 +104,13 @@ The `Tray` module emits the following events:
 
 #### Event: 'click'
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/3425
+```
+-->
+
 Returns:
 
 * `event` [KeyboardEvent](structures/keyboard-event.md)
@@ -110,6 +124,13 @@ activation, which might not necessarily be left mouse click.
 
 #### Event: 'right-click' _macOS_ _Windows_
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/3425
+```
+-->
+
 Returns:
 
 * `event` [KeyboardEvent](structures/keyboard-event.md)
@@ -118,6 +139,13 @@ Returns:
 Emitted when the tray icon is right clicked.
 
 #### Event: 'double-click' _macOS_ _Windows_
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/3425
+```
+-->
 
 Returns:
 
@@ -128,6 +156,13 @@ Emitted when the tray icon is double clicked.
 
 #### Event: 'middle-click' _Windows_
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/39926
+```
+-->
+
 Returns:
 
 * `event` [KeyboardEvent](structures/keyboard-event.md)
@@ -137,22 +172,57 @@ Emitted when the tray icon is middle clicked.
 
 #### Event: 'balloon-show' _Windows_
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/872
+```
+-->
+
 Emitted when the tray balloon shows.
 
 #### Event: 'balloon-click' _Windows_
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/3425
+```
+-->
+
 Emitted when the tray balloon is clicked.
 
 #### Event: 'balloon-closed' _Windows_
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/872
+```
+-->
 
 Emitted when the tray balloon is closed because of timeout or user manually
 closes it.
 
 #### Event: 'drop' _macOS_
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/3354
+```
+-->
+
 Emitted when any dragged items are dropped on the tray icon.
 
 #### Event: 'drop-files' _macOS_
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/2232
+```
+-->
 
 Returns:
 
@@ -163,6 +233,13 @@ Emitted when dragged files are dropped in the tray icon.
 
 #### Event: 'drop-text' _macOS_
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/6490
+```
+-->
+
 Returns:
 
 * `event` Event
@@ -172,17 +249,45 @@ Emitted when dragged text is dropped in the tray icon.
 
 #### Event: 'drag-enter' _macOS_
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/3354
+```
+-->
+
 Emitted when a drag operation enters the tray icon.
 
 #### Event: 'drag-leave' _macOS_
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/3354
+```
+-->
 
 Emitted when a drag operation exits the tray icon.
 
 #### Event: 'drag-end' _macOS_
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/3354
+```
+-->
+
 Emitted when a drag operation ends on the tray or ends at another location.
 
 #### Event: 'mouse-up' _macOS_
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/21795
+```
+-->
 
 Returns:
 
@@ -196,6 +301,13 @@ Emitted when the mouse is released from clicking the tray icon.
 
 #### Event: 'mouse-down' _macOS_
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/21795
+```
+-->
+
 Returns:
 
 * `event` [KeyboardEvent](structures/keyboard-event.md)
@@ -204,6 +316,13 @@ Returns:
 Emitted when the mouse clicks the tray icon.
 
 #### Event: 'mouse-enter' _macOS_ _Windows_
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/9760
+```
+-->
 
 Returns:
 
@@ -214,6 +333,13 @@ Emitted when the mouse enters the tray icon.
 
 #### Event: 'mouse-leave' _macOS_ _Windows_
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/9760
+```
+-->
+
 Returns:
 
 * `event` [KeyboardEvent](structures/keyboard-event.md)
@@ -222,6 +348,13 @@ Returns:
 Emitted when the mouse exits the tray icon.
 
 #### Event: 'mouse-move' _macOS_ _Windows_
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/10361
+```
+-->
 
 Returns:
 
@@ -240,11 +373,25 @@ Destroys the tray icon immediately.
 
 #### `tray.setImage(image)`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/375
+```
+-->
+
 * `image` ([NativeImage](native-image.md) | string)
 
 Sets the `image` associated with this tray icon.
 
 #### `tray.setPressedImage(image)` _macOS_
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/375
+```
+-->
 
 * `image` ([NativeImage](native-image.md) | string)
 
@@ -252,11 +399,25 @@ Sets the `image` associated with this tray icon when pressed on macOS.
 
 #### `tray.setToolTip(toolTip)`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/375
+```
+-->
+
 * `toolTip` string
 
 Sets the hover text for this tray icon. Setting the text to an empty string will remove the tooltip.
 
 #### `tray.setTitle(title[, options])` _macOS_
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/643
+```
+-->
 
 * `title` string
 * `options` Object (optional)
@@ -266,9 +427,23 @@ Sets the title displayed next to the tray icon in the status bar (Support ANSI c
 
 #### `tray.getTitle()` _macOS_
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/17385
+```
+-->
+
 Returns `string` - the title displayed next to the tray icon in the status bar
 
 #### `tray.setIgnoreDoubleClickEvents(ignore)` _macOS_
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/12496
+```
+-->
 
 * `ignore` boolean
 
@@ -279,9 +454,23 @@ This value is set to false by default.
 
 #### `tray.getIgnoreDoubleClickEvents()` _macOS_
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/12496
+```
+-->
+
 Returns `boolean` - Whether double click events will be ignored.
 
 #### `tray.displayBalloon(options)` _Windows_
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/872
+```
+-->
 
 * `options` Object
   * `icon` ([NativeImage](native-image.md) | string) (optional) - Icon to use when `iconType` is `custom`.
@@ -300,9 +489,23 @@ Displays a tray balloon.
 
 #### `tray.removeBalloon()` _Windows_
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/19547
+```
+-->
+
 Removes a tray balloon.
 
 #### `tray.focus()` _Windows_
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/19548
+```
+-->
 
 Returns focus to the taskbar notification area.
 Notification area icons should use this message when they have completed their UI operation.
@@ -310,6 +513,13 @@ For example, if the icon displays a shortcut menu, but the user presses ESC to c
 use `tray.focus()` to return focus to the notification area.
 
 #### `tray.popUpContextMenu([menu, position])` _macOS_ _Windows_
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/2462
+```
+-->
 
 * `menu` Menu (optional)
 * `position` [Point](structures/point.md) (optional) - The pop up position.
@@ -321,9 +531,23 @@ The `position` is only available on Windows, and it is (0, 0) by default.
 
 #### `tray.closeContextMenu()` _macOS_ _Windows_
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/21807
+```
+-->
+
 Closes an open context menu, as set by `tray.setContextMenu()`.
 
 #### `tray.setContextMenu(menu)`
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/375
+```
+-->
 
 * `menu` Menu | null
 
@@ -331,15 +555,36 @@ Sets the context menu for this icon.
 
 #### `tray.getBounds()` _macOS_ _Windows_
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/6159
+```
+-->
+
 Returns [`Rectangle`](structures/rectangle.md)
 
 The `bounds` of this tray icon as `Object`.
 
 #### `tray.getGUID()` _macOS_ _Windows_
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/47838
+```
+-->
+
 Returns `string | null` - The GUID used to uniquely identify the tray icon and allow it to retain its position between relaunches, or null if none is set.
 
 #### `tray.isDestroyed()`
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/3510
+```
+-->
 
 Returns `boolean` - Whether the tray icon is destroyed.
 

@@ -182,6 +182,8 @@ class NativeWindowViews : public NativeWindow,
                     WPARAM w_param,
                     LPARAM l_param,
                     LRESULT* result);
+  // Called after HWNDMessageHandler's built-in handling of a message.
+  void PostHandleMSG(UINT message, WPARAM w_param, LPARAM l_param);
   void SetIcon(HICON small_icon, HICON app_icon);
 #elif BUILDFLAG(IS_LINUX)
   void SetIcon(const gfx::ImageSkia& icon);

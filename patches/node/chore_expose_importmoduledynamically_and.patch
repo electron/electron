@@ -11,7 +11,7 @@ its own blended handler between Node and Blink.
 Not upstreamable.
 
 diff --git a/lib/internal/modules/esm/utils.js b/lib/internal/modules/esm/utils.js
-index 9e27a2db1ebce8fa94005d69bb783a43a5539930..e2fab9633213e40acf9390ac2ee9a3fd9dcd529b 100644
+index 8937b8a612986b8ce2c751ab01a34c3367f43341..56c353d3a7cdb46da5c2f51314a9069c355b9f60 100644
 --- a/lib/internal/modules/esm/utils.js
 +++ b/lib/internal/modules/esm/utils.js
 @@ -37,7 +37,7 @@ const {
@@ -23,7 +23,7 @@ index 9e27a2db1ebce8fa94005d69bb783a43a5539930..e2fab9633213e40acf9390ac2ee9a3fd
  const {
    emitExperimentalWarning,
    kEmptyObject,
-@@ -302,12 +302,13 @@ let _shouldSpawnLoaderHookWorker = true;
+@@ -303,12 +303,13 @@ let _shouldSpawnLoaderHookWorker = true;
   *   should be spawned later.
   */
  function initializeESM(shouldSpawnLoaderHookWorker = true) {

@@ -16,17 +16,16 @@ From [ChromeDriver - WebDriver for Chrome][chrome-driver]:
 
 There are a few ways that you can set up testing using WebDriver.
 
-:::caution Command-line argument parsing
-ChromeDriver adds its own command-line arguments when it launches Electron, such as
-`--enable-automation` and `--remote-debugging-port=0`. It can also add a positional startup
-URL such as `data:,`. These appear in `process.argv` alongside your application's arguments
-and can cause strict argument parsers, such as `yargs.strict()`, to reject the launch.
-
-Inspect `process.argv` with the driver version and configuration used by your tests.
-In your test startup code, explicitly recognize or filter only the known driver-added
-arguments while keeping validation of your application's arguments. The added arguments
-can vary with the driver version and configuration.
-:::
+> [!WARNING]
+> ChromeDriver adds its own command-line arguments when it launches Electron, such as
+> `--enable-automation` and `--remote-debugging-port=0`. It can also add a positional startup
+> URL such as `data:,`. These appear in `process.argv` alongside your application's arguments
+> and can cause strict argument parsers, such as `yargs.strict()`, to reject the launch.
+>
+> Inspect `process.argv` with the driver version and configuration used by your tests.
+> In your test startup code, explicitly recognize or filter only the known driver-added
+> arguments while keeping validation of your application's arguments. The added arguments
+> can vary with the driver version and configuration.
 
 ### With WebdriverIO
 
@@ -195,11 +194,10 @@ own [test runner][playwright-intro], which is built for end-to-end testing:
 npm install --save-dev @playwright/test
 ```
 
-:::caution Dependencies
-This tutorial was written with `@playwright/test@1.52.0`. Check out
-[Playwright's releases][playwright-releases] page to learn about
-changes that might affect the code below.
-:::
+> [!WARNING]
+> This tutorial was written with `@playwright/test@1.52.0`. Check out
+> [Playwright's releases][playwright-releases] page to learn about
+> changes that might affect the code below.
 
 ### Write your tests
 
@@ -288,16 +286,14 @@ Running 1 test using 1 worker
   ✓  example.spec.js:4:1 › example test (1s)
 ```
 
-:::info
-Playwright Test will automatically run any files matching the `.*(test|spec)\.(js|ts|mjs)` regex.
-You can customize this match in the [Playwright Test configuration options][playwright-test-config].
-It also works with TypeScript out of the box.
-:::
+> [!NOTE]
+> Playwright Test will automatically run any files matching the `.*(test|spec)\.(js|ts|mjs)` regex.
+> You can customize this match in the [Playwright Test configuration options][playwright-test-config].
+> It also works with TypeScript out of the box.
 
-:::tip Further reading
-Check out Playwright's documentation for the full [Electron][playwright-electron]
-and [ElectronApplication][playwright-electronapplication] class APIs.
-:::
+> [!TIP]
+> Check out Playwright's documentation for the full [Electron][playwright-electron]
+> and [ElectronApplication][playwright-electronapplication] class APIs.
 
 ## Using a custom test driver
 

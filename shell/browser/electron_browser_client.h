@@ -23,6 +23,7 @@
 #include "electron/buildflags/buildflags.h"
 #include "net/ssl/client_cert_identity.h"
 #include "services/metrics/public/cpp/ukm_source_id.h"
+#include "ui/base/mojom/window_open_disposition.mojom-forward.h"
 
 namespace base {
 class FilePath;
@@ -213,7 +214,7 @@ class ElectronBrowserClient : public content::ContentBrowserClient,
                        const GURL& target_url,
                        const content::Referrer& referrer,
                        const std::string& frame_name,
-                       WindowOpenDisposition disposition,
+                       ui::mojom::WindowOpenDisposition disposition,
                        const blink::mojom::WindowFeatures& features,
                        const std::string& raw_features,
                        const scoped_refptr<network::ResourceRequestBody>& body,
@@ -284,7 +285,9 @@ class ElectronBrowserClient : public content::ContentBrowserClient,
       mojo::PendingRemote<network::mojom::WebSocketHandshakeClient>
           handshake_client,
       WebSocketOptions options) override;
-  bool WillInterceptWebSocket(content::RenderFrameHost*) override;
+  bool WillInterceptWebSocket(
+      content::RenderFrameHost* frame,
+      content::BrowserContext* browser_context) override;
   bool HasWebRequestAPIProxy(content::BrowserContext* browser_context) override;
   void WillCreateURLLoaderFactory(
       content::BrowserContext* browser_context,

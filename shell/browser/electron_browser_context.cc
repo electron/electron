@@ -20,6 +20,7 @@
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/string_split.h"
 #include "base/strings/string_util.h"
+#include "base/strings/utf_string_conversions.h"
 #include "chrome/common/chrome_paths.h"
 #include "chrome/common/pref_names.h"
 #include "components/keyed_service/content/browser_context_dependency_manager.h"
@@ -271,9 +272,11 @@ std::string MakePartitionName(const std::string& input) {
 
 bool DoesDeviceMatch(const base::Value& device,
                      const base::Value& device_to_compare,
-                     const blink::PermissionType permission_type) {
-  if (permission_type == blink::PermissionType::HID ||
-      permission_type == blink::PermissionType::USB) {
+                     const electron::PermissionType permission_type) {
+  if (permission_type ==
+          electron::PermissionType{electron::ElectronPermissionType::kHid} ||
+      permission_type ==
+          electron::PermissionType{electron::ElectronPermissionType::kUsb}) {
     if (device.GetDict().FindInt(kDeviceVendorIdKey) !=
             device_to_compare.GetDict().FindInt(kDeviceVendorIdKey) ||
         device.GetDict().FindInt(kDeviceProductIdKey) !=
@@ -289,7 +292,9 @@ bool DoesDeviceMatch(const base::Value& device,
     if (serial_number && device_serial_number &&
         *device_serial_number == *serial_number)
       return true;
-  } else if (permission_type == blink::PermissionType::SERIAL) {
+  } else if (permission_type ==
+             electron::PermissionType{
+                 electron::ElectronPermissionType::kSerial}) {
 #if BUILDFLAG(IS_WIN)
     const auto* instance_id = device.GetDict().FindString(kDeviceInstanceIdKey);
     const auto* port_instance_id =
@@ -1221,7 +1226,7 @@ bool ElectronBrowserContext::ChooseDisplayMediaDevice(
 void ElectronBrowserContext::GrantDevicePermission(
     const url::Origin& origin,
     const base::Value& device,
-    blink::PermissionType permission_type) {
+    PermissionType permission_type) {
   granted_devices_[permission_type][origin].push_back(
       std::make_unique<base::Value>(device.Clone()));
 }
@@ -1229,7 +1234,7 @@ void ElectronBrowserContext::GrantDevicePermission(
 void ElectronBrowserContext::RevokeDevicePermission(
     const url::Origin& origin,
     const base::Value& device,
-    const blink::PermissionType permission_type) {
+    const PermissionType permission_type) {
   const auto& current_devices_it = granted_devices_.find(permission_type);
   if (current_devices_it == granted_devices_.end())
     return;
@@ -1247,7 +1252,7 @@ void ElectronBrowserContext::RevokeDevicePermission(
 bool ElectronBrowserContext::CheckDevicePermission(
     const url::Origin& origin,
     const base::Value& device,
-    blink::PermissionType permission_type) {
+    PermissionType permission_type) {
   const auto& current_devices_it = granted_devices_.find(permission_type);
   if (current_devices_it == granted_devices_.end())
     return false;

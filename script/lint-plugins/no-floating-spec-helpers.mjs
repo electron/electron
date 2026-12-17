@@ -2,6 +2,7 @@
 // silently skips the wait (and any assertion inside it).
 const MUST_AWAIT = new Set([
   'waitUntil',
+  'collectGarbage',
   'repeatedly',
   'closeWindow',
   'closeAllWindows',

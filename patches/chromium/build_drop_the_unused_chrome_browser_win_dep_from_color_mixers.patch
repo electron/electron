@@ -10,10 +10,10 @@ into Electron's link, whose ProfileKeyedServiceFactory then collides with
 the one Electron provides for its spellchecker.
 
 diff --git a/chrome/browser/ui/color/BUILD.gn b/chrome/browser/ui/color/BUILD.gn
-index 22825ff96e125bb169c0bc327180bd85402a0059..39e616a3d9f50689558e99f53e6c25350dbeba4e 100644
+index 8cd5d89652a923df2be05939eb1fe8f7fb12d8eb..6bf674e3de4dcf6cbf4a869cbf17c6ce2a58d2a3 100644
 --- a/chrome/browser/ui/color/BUILD.gn
 +++ b/chrome/browser/ui/color/BUILD.gn
-@@ -83,7 +83,6 @@ source_set("mixers") {
+@@ -80,7 +80,6 @@ source_set("mixers") {
    if (is_win) {
      sources += [ "win/native_chrome_color_mixer_win.cc" ]
      deps += [

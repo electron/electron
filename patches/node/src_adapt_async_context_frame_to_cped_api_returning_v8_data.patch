@@ -10,7 +10,7 @@ V2 APIs, which use v8::Data instead of v8::Value.
 Refs: https://chromium-review.googlesource.com/c/v8/v8/+/8267927
 
 diff --git a/src/async_context_frame.cc b/src/async_context_frame.cc
-index 2e63790457337577966b215993c3cbb257796b62..a2afd577d42534024a7aec3b4f619d27a8460159 100644
+index 7ea861a559e5a4a93440f69a21c589827aaaeea2..4c230c7d3affb368bf05edf558ae3d8f53a87a91 100644
 --- a/src/async_context_frame.cc
 +++ b/src/async_context_frame.cc
 @@ -34,7 +34,7 @@ Scope::~Scope() {

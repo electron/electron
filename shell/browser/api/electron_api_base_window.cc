@@ -473,7 +473,12 @@ void BaseWindow::SetContentBounds(const gfx::Rect& bounds,
                                   gin::Arguments* const args) {
   bool animate = false;
   args->GetNext(&animate);
-  window_->SetContentBounds(bounds, animate);
+  // Clamp the content size so that the window, frame included, fits. This
+  // also keeps adding the frame from overflowing.
+  gfx::Rect clamped = bounds;
+  clamped.set_size(
+      window_->ClampToMaxContentSize("setContentBounds()", bounds.size()));
+  window_->SetContentBounds(clamped, animate);
 }
 
 void BaseWindow::SetSize(int width, int height, gin::Arguments* args) {
@@ -493,7 +498,10 @@ void BaseWindow::SetContentSize(const int width,
                                 gin::Arguments* const args) {
   bool animate = false;
   args->GetNext(&animate);
-  window_->SetContentSize(gfx::Size{width, height}, animate);
+  // See SetContentBounds().
+  window_->SetContentSize(window_->ClampToMaxContentSize(
+                              "setContentSize()", gfx::Size{width, height}),
+                          animate);
 }
 
 std::array<int, 2U> BaseWindow::GetContentSize() const {
@@ -501,7 +509,8 @@ std::array<int, 2U> BaseWindow::GetContentSize() const {
 }
 
 void BaseWindow::SetMinimumSize(int width, int height) {
-  window_->SetMinimumSize(gfx::Size(width, height));
+  window_->SetMinimumSize(window_->ClampToMaxWindowSize(
+      "setMinimumSize()", gfx::Size(width, height)));
 }
 
 std::array<int, 2U> BaseWindow::GetMinimumSize() const {
@@ -509,7 +518,16 @@ std::array<int, 2U> BaseWindow::GetMinimumSize() const {
 }
 
 void BaseWindow::SetMaximumSize(int width, int height) {
-  window_->SetMaximumSize(gfx::Size(width, height));
+  const gfx::Size clamped = window_->ClampToMaxWindowSize(
+      "setMaximumSize()", gfx::Size(width, height));
+  // A non-positive dimension means "no maximum". It stays that way, leaving
+  // the OS default, except for windows that may grow past the screen, which
+  // keep their limit instead.
+  const int unbounded = window_->enable_larger_than_screen()
+                            ? window_->GetMaxWindowDimension()
+                            : 0;
+  window_->SetMaximumSize(gfx::Size(width > 0 ? clamped.width() : unbounded,
+                                    height > 0 ? clamped.height() : unbounded));
 }
 
 std::array<int, 2U> BaseWindow::GetMaximumSize() const {

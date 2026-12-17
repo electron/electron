@@ -31,7 +31,7 @@ runs:
     # These fix-ups are independent downloads into different directories, so
     # run them concurrently. Each one logs to its own file, which is printed
     # once they finish; the step fails if any of them failed.
-    - name: Fix llvm, rustc and angle git
+    - name: Fix llvm and angle git
       if: ${{ inputs.target-platform != 'linux' }}
       shell: bash
       env:
@@ -46,11 +46,6 @@ runs:
           # Refs https://chromium-review.googlesource.com/c/chromium/src/+/6667681
           python3 src/tools/clang/scripts/update.py --package objdump
           python3 src/tools/clang/scripts/update.py --package clang-tidy
-        }
-
-        fix_rustc() {
-          rm -rf src/third_party/rust-toolchain
-          python3 src/tools/rust/update_rust.py
         }
 
         fix_angle_git() {
@@ -70,11 +65,11 @@ runs:
           bash "$RETRY" git fetch
         }
 
-        # The macOS cache already holds the arm64 clang and rust toolchains
-        # (see the header comment), so only Windows replaces them here.
+        # The macOS cache already holds the arm64 clang toolchain (see the
+        # header comment), so only Windows replaces it here.
         TASKS="fix_angle_git"
         if [ "$TARGET_PLATFORM" == "win" ]; then
-          TASKS="fix_llvm fix_rustc $TASKS"
+          TASKS="fix_llvm $TASKS"
         fi
         PIDS=""
         for task in $TASKS; do
@@ -160,26 +155,18 @@ runs:
       if: ${{ inputs.target-platform == 'win' }}
       shell: powershell
       run: e d vpython3 src\build\vs_toolchain.py update --force
-    # V8's metagen loads libclang into the build's own Python, so it must be the
-    # package for this machine. The Windows cache is synced with host_os=linux,
-    # which leaves no Windows package at all. Re-fetch just this dep: a one-dep
-    # DEPS fed to gclient makes it select, verify and extract the object for the
-    # host it is actually running on.
-    - name: Fix libclang (Windows)
+    # The Windows cache is synced with host_os=linux, which leaves the Linux
+    # rust-toolchain and no llvm-libclang at all (V8's metagen loads libclang
+    # into the build's own Python, so it must be the package for this machine).
+    # Re-fetch both from the objects pinned in src/DEPS. Do not use
+    # update_rust.py: it derives the archive name from CLANG_REVISION, which
+    # 404s whenever Chromium rolls Clang without rolling Rust.
+    - name: Fix rust-toolchain and libclang (Windows)
       if: ${{ inputs.target-platform == 'win' }}
-      shell: bash
-      run: |
-        DEP=src/third_party/llvm-libclang
-        OBJECTS=$(e d gclient getdep --deps-file=src/DEPS -r "$DEP" | tail -1)
-        cat > libclang.DEPS <<EOF
-        vars = {'non_git_source': 'True'}
-        deps = {'$DEP': {'dep_type': 'gcs', 'bucket': 'chromium-browser-clang', 'objects': $OBJECTS}}
-        EOF
-        rm -rf "$DEP"
-        e d gclient sync --spec="solutions=[{'name':'src','url':None,'deps_file':'../libclang.DEPS','managed':False}]"
-        # The src cache has no gclient bookkeeping at the root; remove what this
-        # one-dep sync wrote so later gclient runs do not see it.
-        rm -f libclang.DEPS .gclient_entries .gclient_previous_sync_commits .gcs_entries
+      uses: ./src/electron/.github/actions/gcs-install
+      with:
+        bucket: chromium-browser-clang
+        dependencies: src/third_party/rust-toolchain src/third_party/llvm-libclang
     - name: Download nodejs
       if: ${{ inputs.target-platform == 'win' }}
       shell: powershell

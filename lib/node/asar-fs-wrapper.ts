@@ -1695,6 +1695,71 @@ export const wrapFsWithAsar = (fs: Record<string, any>) => {
     return result;
   };
 
+  // Native legacyMainResolve() stats paths directly via uv_fs_stat(), which
+  // bypasses ASAR archives. Wrap the binding method (called dynamically via
+  // internalFsBinding.legacyMainResolve in Node's internal/modules/helpers.js)
+  // so ESM -> CJS package resolution works inside ASAR without conflicting
+  // with node:vfs loader overrides.
+  const { legacyMainResolve } = binding;
+  const { legacyMainResolveExtensions, legacyMainResolveExtensionsIndexes } = require('internal/modules/helpers') as {
+    legacyMainResolveExtensions: string[];
+    legacyMainResolveExtensionsIndexes: { kResolvedByMainIndexNode: number };
+  };
+  const { fileURLToPath } = require('internal/url') as typeof import('node:url');
+  const permission = require('internal/process/permission') as {
+    isEnabled: () => boolean;
+    isAuditMode: () => boolean;
+    has: (scope: string, reference?: string) => boolean;
+  };
+  internalBinding('fs').legacyMainResolve = (
+    pkgPath: string,
+    main: string | undefined,
+    base: string | undefined
+  ): number => {
+    if (isAsarDisabled() || (!asarRe.test(pkgPath) && (typeof main !== 'string' || !asarRe.test(main)))) {
+      return legacyMainResolve(pkgPath, main, base);
+    }
+
+    const fileExists = (candidate: string) => {
+      const namespaced = path.toNamespacedPath(candidate);
+      if (permission.isEnabled() && !permission.has('fs.read', namespaced) && !permission.isAuditMode()) {
+        throw new (errorCodes as any).ERR_ACCESS_DENIED(
+          'Access to this API has been restricted. Use --allow-fs-read to manage permissions.',
+          'FileSystemRead',
+          namespaced
+        );
+      }
+      return binding.internalModuleStat(namespaced) === 0;
+    };
+
+    let packageInitialFile = '';
+    if (typeof main === 'string') {
+      const initialFilePath = path.resolve(pkgPath, main);
+      packageInitialFile = initialFilePath;
+      for (let i = 0; i <= legacyMainResolveExtensionsIndexes.kResolvedByMainIndexNode; i++) {
+        if (fileExists(initialFilePath + legacyMainResolveExtensions[i])) return i;
+      }
+    }
+
+    for (
+      let i = legacyMainResolveExtensionsIndexes.kResolvedByMainIndexNode + 1;
+      i < legacyMainResolveExtensions.length;
+      i++
+    ) {
+      if (fileExists(path.resolve(pkgPath, legacyMainResolveExtensions[i]))) return i;
+    }
+
+    if (packageInitialFile === '') {
+      packageInitialFile = path.resolve(pkgPath, './index.js');
+    }
+
+    if (typeof base !== 'string') {
+      throw new (errorCodes as any).ERR_INVALID_ARG_TYPE('base', ['string', 'URL'], base);
+    }
+    const moduleBase = fileURLToPath(base);
+    throw new (errorCodes as any).ERR_MODULE_NOT_FOUND(packageInitialFile, moduleBase, undefined);
+  };
+
   async function readdirRecursivePromises(basePath: string | Buffer, options: ReaddirOptions) {
     const context = startRecursiveReaddir(basePath, options);
     for (let i = 0; i < context.dirs.length; i++) {

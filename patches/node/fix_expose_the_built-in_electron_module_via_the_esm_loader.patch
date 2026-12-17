@@ -18,7 +18,7 @@ index c3d1970243fd33cbe701b8983c2be26ea4255107..cfc267497e1e06c51fa8de38c9bb68ee
        !isAnyArrayBuffer(source) &&
        !isArrayBufferView(source) &&
 diff --git a/lib/internal/modules/esm/get_format.js b/lib/internal/modules/esm/get_format.js
-index e69a0a01d99694a00d5c91885c6f3b1f352c7f01..f856a2c7ee3d37795894b8df1db60cc91221e776 100644
+index 0b7e1ed438ed0229e165d09acb0c9c5242a042ad..30470ef6c054cd4fccd29e75d76fa7b6479b4739 100644
 --- a/lib/internal/modules/esm/get_format.js
 +++ b/lib/internal/modules/esm/get_format.js
 @@ -83,6 +83,7 @@ const protocolHandlers = {
@@ -76,10 +76,10 @@ index 06f60f9f6725d1488aa714c7a3812397e1a93854..03dae22f4b732370320c24dd9f5bed55
    }
  }
 diff --git a/lib/internal/modules/esm/loader.js b/lib/internal/modules/esm/loader.js
-index f92e87785ce12c29b9945f06abf990242d7e6c40..c59ce2aad052fc8b5a331879e6cfaab148578714 100644
+index 2e0b0fef8e9d82c5d3ad5dcc5fa4095ae70f3956..1835a64f702199c30831e11149795a4acf351b48 100644
 --- a/lib/internal/modules/esm/loader.js
 +++ b/lib/internal/modules/esm/loader.js
-@@ -405,7 +405,7 @@ class ModuleLoader {
+@@ -444,7 +444,7 @@ class ModuleLoader {
      assert(wrap instanceof ModuleWrap, `Translator used for require(${url}) should not be async`);
  
      const cjsModule = wrap[imported_cjs_symbol];
@@ -89,7 +89,7 @@ index f92e87785ce12c29b9945f06abf990242d7e6c40..c59ce2aad052fc8b5a331879e6cfaab1
        if (cjsModule?.[kIsExecuting]) {
          const parentFilename = urlToFilename(parentURL);
 diff --git a/lib/internal/modules/esm/resolve.js b/lib/internal/modules/esm/resolve.js
-index 0d00f014147d6b8dca74800a5995c9130c0cc696..68a92d8bad3b90da977e8d900635f4967cb50315 100644
+index ac057127a717f00ba6e04ab378b206da47e62241..1230b4b49d01ed08d017ca0db695730ed0a8ceda 100644
 --- a/lib/internal/modules/esm/resolve.js
 +++ b/lib/internal/modules/esm/resolve.js
 @@ -719,6 +719,9 @@ function packageImportsResolve(name, base, conditions) {
@@ -141,10 +141,10 @@ index 8b90849143d8e71a274dbc5504cf0c36cc9fff8d..f031ed81b9b27f2f5886b66f9c31cc57
  // This path is only used by require() from imported CJS customized by the *async*
  // loader hooks.
 diff --git a/lib/internal/url.js b/lib/internal/url.js
-index 471df4db439e38fd384d1f3e5929e1e38366a7ef..60d56e724576c751cbdf7991f9d819ec669bbb7d 100644
+index 0fe819fe129cd0a08f1356ed089f17a113af5b19..d39b0810aca21913e150c2ebb197bdf52a309fb2 100644
 --- a/lib/internal/url.js
 +++ b/lib/internal/url.js
-@@ -1659,6 +1659,8 @@ function fileURLToPath(path, options = kEmptyObject) {
+@@ -1651,6 +1651,8 @@ function fileURLToPath(path, options = kEmptyObject) {
      path = new URL(path);
    else if (!isURL(path))
      throw new ERR_INVALID_ARG_TYPE('path', ['string', 'URL'], path);

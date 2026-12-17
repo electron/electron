@@ -15,6 +15,7 @@
 #include "base/auto_reset.h"
 #include "base/base_switches.h"
 #include "base/command_line.h"
+#include "base/containers/fixed_flat_map.h"
 #include "base/debug/crash_logging.h"
 #include "base/environment.h"
 #include "base/files/file_path.h"
@@ -145,6 +146,7 @@
 #include "third_party/blink/public/common/web_preferences/web_preferences.h"
 #include "third_party/blink/public/mojom/badging/badging.mojom.h"
 #include "third_party/blink/public/mojom/devtools/console_message.mojom.h"
+#include "ui/base/mojom/window_open_disposition.mojom-shared.h"
 #include "ui/base/resource/resource_bundle.h"
 #include "ui/native_theme/native_theme.h"
 #include "url/url_constants.h"
@@ -247,7 +249,6 @@
 #include "components/pdf/browser/pdf_url_loader_request_interceptor.h"
 #include "components/pdf/common/constants.h"  // nogncheck
 #include "components/pdf/common/pdf_util.h"   // nogncheck
-#include "pdf/pdf_features.h"
 #include "shell/browser/electron_pdf_document_helper_client.h"
 #include "ui/webui/resources/cr_components/help_bubble/help_bubble.mojom.h"  // nogncheck
 #endif
@@ -416,6 +417,34 @@ void MaybeAppendSecureOriginsAllowlistSwitch(base::CommandLine* cmdline) {
   }
 }
 
+blink::mojom::PreferredColorScheme GetPreferredColorScheme(
+    content::WebContents* web_contents) {
+  if (auto* api_web_contents = api::WebContents::From(web_contents)) {
+    if (auto color_scheme = api_web_contents->preferred_color_scheme())
+      return *color_scheme;
+  }
+
+  return ui::NativeTheme::GetInstanceForNativeUi()->preferred_color_scheme() ==
+                 ui::NativeTheme::PreferredColorScheme::kDark
+             ? blink::mojom::PreferredColorScheme::kDark
+             : blink::mojom::PreferredColorScheme::kLight;
+}
+
+// Refs
+// https://source.chromium.org/chromium/chromium/src/+/main:chrome/browser/chrome_content_browser_client.cc;l=4056-4067;drc=e70e5ce76d4eafd833b4468a6d15bcd9ea0f6cea
+blink::mojom::PreferredContrast GetPreferredContrast(
+    const ui::NativeTheme& native_theme) {
+  using NC = ui::NativeTheme::PreferredContrast;
+  using BC = blink::mojom::PreferredContrast;
+  static constexpr auto kContrastMap =
+      base::MakeFixedFlatMap<NC, BC>({{NC::kNoPreference, BC::kNoPreference},
+                                      {NC::kMore, BC::kMore},
+                                      {NC::kLess, BC::kLess},
+                                      {NC::kCustom, BC::kCustom}});
+  const NC preferred_contrast = native_theme.preferred_contrast();
+  return kContrastMap.at(preferred_contrast);
+}
+
 }  // namespace
 
 // static
@@ -517,13 +546,10 @@ void ElectronBrowserClient::OverrideWebPreferences(
   renderer_prefs->can_accept_load_drops = false;
 
   ui::NativeTheme* native_theme = ui::NativeTheme::GetInstanceForNativeUi();
+  prefs->preferred_contrast = GetPreferredContrast(*native_theme);
   prefs->in_forced_colors = native_theme->forced_colors() !=
                             ui::ColorProviderKey::ForcedColors::kNone;
-  prefs->preferred_color_scheme =
-      native_theme->preferred_color_scheme() ==
-              ui::NativeTheme::PreferredColorScheme::kDark
-          ? blink::mojom::PreferredColorScheme::kDark
-          : blink::mojom::PreferredColorScheme::kLight;
+  prefs->preferred_color_scheme = GetPreferredColorScheme(web_contents);
 
   SetFontDefaults(prefs);
 
@@ -540,12 +566,9 @@ bool ElectronBrowserClient::WebPreferencesNeedUpdateForColorRelatedStateChanges(
   ui::NativeTheme* native_theme = ui::NativeTheme::GetInstanceForNativeUi();
   bool in_forced_colors = native_theme->forced_colors() !=
                           ui::ColorProviderKey::ForcedColors::kNone;
-  blink::mojom::PreferredColorScheme preferred_color_scheme =
-      native_theme->preferred_color_scheme() ==
-              ui::NativeTheme::PreferredColorScheme::kDark
-          ? blink::mojom::PreferredColorScheme::kDark
-          : blink::mojom::PreferredColorScheme::kLight;
-  return prefs.in_forced_colors != in_forced_colors ||
+  auto preferred_color_scheme = GetPreferredColorScheme(&web_contents);
+  return prefs.preferred_contrast != GetPreferredContrast(*native_theme) ||
+         prefs.in_forced_colors != in_forced_colors ||
          prefs.preferred_color_scheme != preferred_color_scheme;
 }
 
@@ -777,7 +800,7 @@ bool ElectronBrowserClient::CanCreateWindow(
     const GURL& target_url,
     const content::Referrer& referrer,
     const std::string& frame_name,
-    WindowOpenDisposition disposition,
+    ui::mojom::WindowOpenDisposition disposition,
     const blink::mojom::WindowFeatures& features,
     const std::string& raw_features,
     const scoped_refptr<network::ResourceRequestBody>& body,
@@ -1652,13 +1675,13 @@ bool ElectronBrowserClient::HasWebRequestAPIProxy(
 }
 
 bool ElectronBrowserClient::WillInterceptWebSocket(
-    content::RenderFrameHost* frame) {
+    content::RenderFrameHost* frame,
+    content::BrowserContext* browser_context) {
   if (!frame)
     return false;
 
   v8::Isolate* isolate = JavascriptEnvironment::GetIsolate();
   v8::HandleScope scope(isolate);
-  auto* browser_context = frame->GetProcess()->GetBrowserContext();
   auto* web_request = api::WebRequest::FromOrCreate(isolate, browser_context);
 
   // NOTE: Some unit test environments do not initialize
@@ -2062,7 +2085,7 @@ bool ElectronBrowserClient::ShouldEnableStrictSiteIsolation() {
 
 bool ElectronBrowserClient::ShouldEnableSubframeZoom() {
 #if BUILDFLAG(ENABLE_PDF_VIEWER)
-  return chrome_pdf::features::IsOopifPdfEnabled();
+  return true;
 #else
   return false;
 #endif
@@ -2072,8 +2095,7 @@ bool ElectronBrowserClient::ShouldEnableSubframeZoom() {
 std::optional<network::CrossOriginEmbedderPolicy>
 ElectronBrowserClient::MaybeOverrideLocalURLCrossOriginEmbedderPolicy(
     content::NavigationHandle* navigation_handle) {
-  if (!chrome_pdf::features::IsOopifPdfEnabled() ||
-      !navigation_handle->IsPdf()) {
+  if (!navigation_handle->IsPdf()) {
     return std::nullopt;
   }
 
@@ -2141,8 +2163,8 @@ void ElectronBrowserClient::BindHostReceiverForRenderer(
 #if BUILDFLAG(ENABLE_BUILTIN_SPELLCHECKER)
   if (auto host_receiver =
           receiver.As<spellcheck::mojom::SpellCheckInitializationHost>()) {
-    SpellCheckInitializationHostImpl::Create(
-        render_process_host->GetDeprecatedID(), std::move(host_receiver));
+    SpellCheckInitializationHostImpl::Create(render_process_host->GetID(),
+                                             std::move(host_receiver));
     return;
   }
 #endif

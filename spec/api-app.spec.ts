@@ -16,7 +16,16 @@ import { setTimeout } from 'node:timers/promises';
 import { promisify } from 'node:util';
 
 import { collectStreamBody, getResponse } from './lib/net-helpers.ts';
-import { defer, ifdescribe, ifit, isWayland, listen, spawnAndWait, waitUntil } from './lib/spec-helpers.ts';
+import {
+  defer,
+  getSpecTimeout,
+  ifdescribe,
+  ifit,
+  isWayland,
+  listen,
+  spawnAndWait,
+  waitUntil
+} from './lib/spec-helpers.ts';
 import { runInUtilityProcess } from './lib/utility-process-helpers.ts';
 import { closeWindow, closeAllWindows } from './lib/window-helpers.ts';
 import {
@@ -856,10 +865,9 @@ describe('app module', () => {
   describe('BrowserWindow events', () => {
     let w: BrowserWindow = null as any;
 
-    afterEach(() => {
-      closeWindow(w).then(() => {
-        w = null as any;
-      });
+    afterEach(async () => {
+      await closeWindow(w);
+      w = null as any;
     });
 
     it('should emit browser-window-focus event when window is focused', async () => {
@@ -908,7 +916,7 @@ describe('app module', () => {
         const emitted = once(app, 'render-process-gone') as Promise<
           [any, WebContents, Electron.RenderProcessGoneDetails]
         >;
-        w.webContents.executeJavaScript('process.crash()');
+        w.webContents.executeJavaScript('process.crash()').catch(() => {});
 
         const [, webContents, details] = await emitted;
         expect(webContents).toBe(w.webContents);
@@ -1662,11 +1670,10 @@ describe('app module', () => {
       });
     });
 
-    afterEach(() =>
-      closeWindow(w).then(() => {
-        w = null as any;
-      })
-    );
+    afterEach(async () => {
+      await closeWindow(w);
+      w = null as any;
+    });
 
     afterAll(() => session.fromPartition('empty-certificate').setCertificateVerifyProc(null));
 
@@ -2199,7 +2206,7 @@ describe('app module', () => {
     const run = async (env: NodeJS.ProcessEnv) => {
       // Starting Electron is slow on sanitizer builds, so stay within the
       // per-test timeout (raised there) rather than a fixed short poll.
-      const timeout = (Number(process.env.ELECTRON_SPEC_TIMEOUT) || 30_000) - 5_000;
+      const timeout = getSpecTimeout() - 5_000;
       const { code, signal, stdout, stderr } = await spawnAndWait(process.execPath, [fixture], { env, timeout });
       const match = /GDK_BACKEND in child: (.*)/.exec(stdout);
       expect(match, `exited with ${code}/${signal}\nstdout:\n${stdout}\nstderr:\n${stderr}`).not.toBeNull();

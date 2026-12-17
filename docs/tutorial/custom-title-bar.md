@@ -18,7 +18,7 @@ You can follow along with this tutorial by opening Fiddle with the following sta
 ### Remove the default title bar
 
 Let’s start by configuring a window with native window controls and a hidden title bar.
-To remove the default title bar, set the [`BaseWindowContructorOptions`][] `titleBarStyle`
+To remove the default title bar, set the [`BaseWindowConstructorOptions`][] `titleBarStyle`
 param in the `BrowserWindow` constructor to `'hidden'`.
 
 ```fiddle docs/fiddles/features/window-customization/custom-title-bar/remove-title-bar
@@ -30,7 +30,7 @@ param in the `BrowserWindow` constructor to `'hidden'`.
 On macOS, setting `titleBarStyle: 'hidden'` removes the title bar while keeping the window’s
 traffic light controls available in the upper left hand corner. However on Windows and Linux,
 you’ll need to add window controls back into your `BrowserWindow` by setting the
-[`BaseWindowContructorOptions`][] `titleBarOverlay` param in the `BrowserWindow` constructor.
+[`BaseWindowConstructorOptions`][] `titleBarOverlay` param in the `BrowserWindow` constructor.
 
 ```fiddle docs/fiddles/features/window-customization/custom-title-bar/native-window-controls
 
@@ -130,11 +130,10 @@ const win = new BrowserWindow()
 win.setWindowButtonVisibility(false)
 ```
 
-:::note
-Given the number of APIs available, there are many ways of achieving this. For instance,
-combining `frame: false` with `win.setWindowButtonVisibility(true)` will yield the same
-layout outcome as setting `titleBarStyle: 'hidden'`.
-:::
+> [!NOTE]
+> Given the number of APIs available, there are many ways of achieving this. For instance,
+> combining `frame: false` with `win.setWindowButtonVisibility(true)` will yield the same
+> layout outcome as setting `titleBarStyle: 'hidden'`.
 
 #### Custom window controls
 
@@ -144,10 +143,9 @@ through the `titleBarOverlay` option in the `BrowserWindow` constructor. When `t
 is enabled, the window controls become exposed in their default position, and DOM elements
 cannot use the area underneath this region.
 
-:::note
-`titleBarOverlay` requires the `titleBarStyle` param in the `BrowserWindow` constructor
-to have a value other than `default`.
-:::
+> [!NOTE]
+> `titleBarOverlay` requires the `titleBarStyle` param in the `BrowserWindow` constructor
+> to have a value other than `default`.
 
 The custom title bar tutorial covers a [basic example][Add native window controls] of exposing
 window controls by setting `titleBarOverlay: true`. The height, color (_Windows_ _Linux_), and
@@ -173,14 +171,13 @@ const win = new BrowserWindow({
 })
 ```
 
-:::note
-Once your title bar overlay is enabled from the main process, you can access the overlay's
-color and dimension values from a renderer using a set of readonly
-[JavaScript APIs][overlay-javascript-apis] and [CSS Environment Variables][overlay-css-env-vars].
-:::
+> [!NOTE]
+> Once your title bar overlay is enabled from the main process, you can access the overlay's
+> color and dimension values from a renderer using a set of readonly
+> [JavaScript APIs][overlay-javascript-apis] and [CSS Environment Variables][overlay-css-env-vars].
 
 [Add native window controls]: #add-native-window-controls-windows-linux
-[`BaseWindowContructorOptions`]: ../api/structures/base-window-options.md
+[`BaseWindowConstructorOptions`]: ../api/structures/base-window-options.md
 [chrome]: https://developer.mozilla.org/en-US/docs/Glossary/Chrome
 [Custom draggable regions]: ./custom-window-interactions.md#custom-draggable-regions
 [Custom traffic lights]: #custom-traffic-lights-macos

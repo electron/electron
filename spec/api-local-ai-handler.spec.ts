@@ -40,6 +40,10 @@ async function waitForMessage(aiHandler: Electron.UtilityProcess, messageType: s
 
   await listenForMessage(aiHandler, messageType, () => {
     promise = fn();
+    // Mark the promise handled immediately so a rejection arriving while an
+    // intermediate step (e.g. `once(aiHandler, 'exit')`) is awaited does not
+    // trip `unhandledRejection` before `expect(promise).rejects` attaches.
+    promise.catch(() => {});
   });
 
   return { promise: promise! };
@@ -197,17 +201,17 @@ ifdescribe(features.isPromptAPIEnabled())('localAIHandler module', () => {
     it('rejects if invalid value returned', async () => {
       await forkAndRegisterHandler('buggy-language-model.js');
 
-      await expectRejectedWithError(/unable to create/);
+      await expectRejectedWithError(/model is not available/);
     });
 
     it('rejects if null returned', async () => {
       await forkAndRegisterHandler('return-null-handler.js');
 
-      await expectRejectedWithError(/unable to create/);
+      await expectRejectedWithError(/model is not available/);
     });
 
     it('rejects when no handler is registered', async () => {
-      await expectRejectedWithError(/unable to create/);
+      await expectRejectedWithError(/model is not available/);
     });
 
     it('rejects when handler promise rejects', async () => {
@@ -243,7 +247,7 @@ ifdescribe(features.isPromptAPIEnabled())('localAIHandler module', () => {
       aiHandler.kill();
       await once(aiHandler, 'exit');
 
-      await expect(w.webContents.executeJavaScript('pending')).rejects.toThrow(/unable? to create/);
+      await expect(w.webContents.executeJavaScript('pending')).rejects.toThrow(/model is not available/);
     });
 
     it('rejects if the handler gets unregistered during creation', async () => {
@@ -308,7 +312,7 @@ ifdescribe(features.isPromptAPIEnabled())('localAIHandler module', () => {
       }
 
       // The first window's create() should have been rejected (evicted from queue).
-      await expect(windows[0].webContents.executeJavaScript('success')).rejects.toThrow(/unable to create/);
+      await expect(windows[0].webContents.executeJavaScript('success')).rejects.toThrow(/model is not available/);
 
       // Set the handler so remaining pending bindings get flushed.
       await sendControllableMessage(aiHandler, { command: 'set-handler' });
@@ -1096,11 +1100,12 @@ ifdescribe(features.isPromptAPIEnabled())('localAIHandler module', () => {
       const { promise } = await waitForMessage(aiHandler, 'prompt-called', () => {
         return w.webContents.executeJavaScript('window._model.prompt("Test").catch(err => { throw err.message; })');
       });
+      const promptRejected = expect(promise).rejects.toThrow(/has been destroyed/);
       const message = await listenForMessage(aiHandler, 'prompt-aborted', async () => {
         await w.webContents.executeJavaScript('window._model.destroy()');
       });
 
-      await expect(promise).rejects.toThrow(/has been destroyed/);
+      await promptRejected;
       expect(message).not.toBeNull();
     });
 
@@ -1113,13 +1118,12 @@ ifdescribe(features.isPromptAPIEnabled())('localAIHandler module', () => {
       const { promise } = await waitForMessage(aiHandler, 'append-called', () => {
         return w.webContents.executeJavaScript('window._model.append("Test").catch(err => { throw err.message; })');
       });
+      const appendRejected = expect(promise).rejects.toThrow(/has been destroyed/);
       const message = await listenForMessage(aiHandler, 'append-aborted', async () => {
         await w.webContents.executeJavaScript('window._model.destroy()');
       });
 
-      await w.webContents.executeJavaScript('window._model.destroy()');
-
-      await expect(promise).rejects.toThrow(/has been destroyed/);
+      await appendRejected;
       expect(message).not.toBeNull();
     });
 

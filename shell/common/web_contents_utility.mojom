@@ -1,13 +1,8 @@
 module electron.mojom;
 
 import "mojo/public/mojom/base/big_buffer.mojom";
-import "third_party/blink/public/mojom/permissions/permission_status.mojom";
 import "third_party/blink/public/mojom/tokens/tokens.mojom";
 import "url/mojom/origin.mojom";
-
-enum PermissionName {
-  DEPRECATED_SYNC_CLIPBOARD_READ,
-};
 
 interface ElectronWebContentsUtility {
   // Informs underlying WebContents that first non-empty layout was performed
@@ -32,11 +27,6 @@ interface ElectronWebContentsUtility {
   [Sync]
   GetFrameTokenDeprecated(int32 routing_id)
       => (blink.mojom.LocalFrameToken? frame_token);
-
-  [Sync]
-  CanAccessClipboardDeprecated(
-      PermissionName name,
-      blink.mojom.LocalFrameToken frame_token) => (blink.mojom.PermissionStatus status);
 
   // Reports a V8 code cache produced by compiling a preload script, plus the
   // sha256 of the source that was compiled. The browser only accepts the

@@ -214,8 +214,9 @@ describe('ipc module', () => {
             v8Util.requestGarbageCollectionForTesting({ execution: 'async' });
           })
       );
-      w.webContents.executeJavaScript(`(${rendererInvoke})()`);
-      const [, { error }] = await once(ipcMain, 'result');
+      const result = once(ipcMain, 'result');
+      await w.webContents.executeJavaScript(`(${rendererInvoke})()`);
+      const [, { error }] = await result;
       expect(error).toMatch(/reply was never sent/);
     });
   });
@@ -324,8 +325,7 @@ describe('ipc module', () => {
         ipcRenderer.send('done');
       }
       try {
-        w.webContents.executeJavaScript(`(${rendererStressTest})()`);
-        await done;
+        await Promise.all([w.webContents.executeJavaScript(`(${rendererStressTest})()`), done]);
       } finally {
         ipcMain.removeAllListeners('test-async');
         ipcMain.removeAllListeners('test-sync');
@@ -369,8 +369,7 @@ describe('ipc module', () => {
         ipcRenderer.send('done');
       }
       try {
-        w.webContents.executeJavaScript(`(${rendererStressTest})()`);
-        await done;
+        await Promise.all([w.webContents.executeJavaScript(`(${rendererStressTest})()`), done]);
       } finally {
         ipcMain.removeHandler('test-invoke');
         ipcMain.removeAllListeners('test-async');
@@ -386,7 +385,7 @@ describe('ipc module', () => {
 
     it('can send a port to the main process', async () => {
       const w = new BrowserWindow({ show: false, webPreferences: { nodeIntegration: true, contextIsolation: false } });
-      w.loadURL('about:blank');
+      await w.loadURL('about:blank');
       const p = once(ipcMain, 'port');
       await w.webContents.executeJavaScript(
         `(${function () {
@@ -405,7 +404,7 @@ describe('ipc module', () => {
 
     it('can sent a message without a transfer', async () => {
       const w = new BrowserWindow({ show: false, webPreferences: { nodeIntegration: true, contextIsolation: false } });
-      w.loadURL('about:blank');
+      await w.loadURL('about:blank');
       const p = once(ipcMain, 'port');
       await w.webContents.executeJavaScript(
         `(${function () {
@@ -420,7 +419,7 @@ describe('ipc module', () => {
 
     it('throws when the transferable is invalid', async () => {
       const w = new BrowserWindow({ show: false, webPreferences: { nodeIntegration: true, contextIsolation: false } });
-      w.loadURL('about:blank');
+      await w.loadURL('about:blank');
       const p = once(ipcMain, 'port');
       await w.webContents.executeJavaScript(
         `(${function () {
@@ -438,7 +437,7 @@ describe('ipc module', () => {
 
     it('can communicate between main and renderer', async () => {
       const w = new BrowserWindow({ show: false, webPreferences: { nodeIntegration: true, contextIsolation: false } });
-      w.loadURL('about:blank');
+      await w.loadURL('about:blank');
       const p = once(ipcMain, 'port');
       await w.webContents.executeJavaScript(
         `(${function () {
@@ -461,7 +460,7 @@ describe('ipc module', () => {
 
     it('can receive a port from a renderer over a MessagePort connection', async () => {
       const w = new BrowserWindow({ show: false, webPreferences: { nodeIntegration: true, contextIsolation: false } });
-      w.loadURL('about:blank');
+      await w.loadURL('about:blank');
       function fn() {
         const channel1 = new MessageChannel();
         const channel2 = new MessageChannel();
@@ -469,12 +468,13 @@ describe('ipc module', () => {
         channel2.port2.postMessage('matryoshka');
         require('electron').ipcRenderer.postMessage('port', '', [channel1.port1]);
       }
-      w.webContents.executeJavaScript(`(${fn})()`);
+      const receivedPort = once(ipcMain, 'port');
+      await w.webContents.executeJavaScript(`(${fn})()`);
       const [
         {
           ports: [port1]
         }
-      ] = await once(ipcMain, 'port');
+      ] = await receivedPort;
       port1.start();
       const [
         {
@@ -489,9 +489,9 @@ describe('ipc module', () => {
     it('can forward a port from one renderer to another renderer', async () => {
       const w1 = new BrowserWindow({ show: false, webPreferences: { nodeIntegration: true, contextIsolation: false } });
       const w2 = new BrowserWindow({ show: false, webPreferences: { nodeIntegration: true, contextIsolation: false } });
-      w1.loadURL('about:blank');
-      w2.loadURL('about:blank');
-      w1.webContents.executeJavaScript(
+      await Promise.all([w1.loadURL('about:blank'), w2.loadURL('about:blank')]);
+      const receivedPort = once(ipcMain, 'port');
+      await w1.webContents.executeJavaScript(
         `(${function () {
           const channel = new MessageChannel();
           channel.port2.onmessage = (ev: any) => {
@@ -504,7 +504,7 @@ describe('ipc module', () => {
         {
           ports: [port]
         }
-      ] = await once(ipcMain, 'port');
+      ] = await receivedPort;
       await w2.webContents.executeJavaScript(
         `(${function () {
           require('electron').ipcRenderer.on('port', ({ ports: [port] }: any) => {
@@ -524,7 +524,7 @@ describe('ipc module', () => {
             show: false,
             webPreferences: { nodeIntegration: true, contextIsolation: false }
           });
-          w.loadURL('about:blank');
+          await w.loadURL('about:blank');
           await w.webContents.executeJavaScript(
             `(${function () {
               const { ipcRenderer } = require('electron');
@@ -548,7 +548,7 @@ describe('ipc module', () => {
             show: false,
             webPreferences: { nodeIntegration: true, contextIsolation: false }
           });
-          w.loadURL('about:blank');
+          await w.loadURL('about:blank');
           await w.webContents.executeJavaScript(
             `(${async function () {
               const { port2 } = new MessageChannel();
@@ -567,7 +567,7 @@ describe('ipc module', () => {
             show: false,
             webPreferences: { nodeIntegration: true, contextIsolation: false }
           });
-          w.loadURL('about:blank');
+          await w.loadURL('about:blank');
           // The orphaned MessagePortMain must actually be reclaimed for port2 to
           // see 'close'. A synchronous GC from inside this IPC handler scans the
           // native stack conservatively, and the frames that entangled the port a
@@ -730,7 +730,7 @@ describe('ipc module', () => {
           show: false,
           webPreferences: { nodeIntegration: true, contextIsolation: false }
         });
-        w.loadURL('about:blank');
+        await w.loadURL('about:blank');
         await w.webContents.executeJavaScript(
           `(${function () {
             const { ipcRenderer } = require('electron');
@@ -753,7 +753,7 @@ describe('ipc module', () => {
           show: false,
           webPreferences: { nodeIntegration: true, contextIsolation: false }
         });
-        w.loadURL('about:blank');
+        await w.loadURL('about:blank');
         await w.webContents.executeJavaScript(
           `(${function () {
             const { ipcRenderer } = require('electron');
@@ -855,7 +855,7 @@ describe('ipc module', () => {
             show: false,
             webPreferences: { nodeIntegration: true, contextIsolation: false }
           });
-          w.loadURL('about:blank');
+          await w.loadURL('about:blank');
           await w.webContents.executeJavaScript(
             `(${function () {
               const { ipcRenderer } = require('electron');
@@ -957,15 +957,16 @@ describe('ipc module', () => {
 
     it('receives ipc messages sent from the WebContents', async () => {
       const w = new BrowserWindow({ show: false, webPreferences: { nodeIntegration: true, contextIsolation: false } });
-      w.loadURL('about:blank');
-      w.webContents.executeJavaScript("require('electron').ipcRenderer.send('test', 42)");
-      const [, num] = await once(w.webContents.ipc, 'test');
+      await w.loadURL('about:blank');
+      const received = once(w.webContents.ipc, 'test');
+      await w.webContents.executeJavaScript("require('electron').ipcRenderer.send('test', 42)");
+      const [, num] = await received;
       expect(num).toBe(42);
     });
 
     it('receives sync-ipc messages sent from the WebContents', async () => {
       const w = new BrowserWindow({ show: false, webPreferences: { nodeIntegration: true, contextIsolation: false } });
-      w.loadURL('about:blank');
+      await w.loadURL('about:blank');
       w.webContents.ipc.on('test', (event, arg) => {
         event.returnValue = arg * 2;
       });
@@ -975,17 +976,18 @@ describe('ipc module', () => {
 
     it('receives postMessage messages sent from the WebContents, w/ MessagePorts', async () => {
       const w = new BrowserWindow({ show: false, webPreferences: { nodeIntegration: true, contextIsolation: false } });
-      w.loadURL('about:blank');
-      w.webContents.executeJavaScript(
+      await w.loadURL('about:blank');
+      const received = once(w.webContents.ipc, 'test');
+      await w.webContents.executeJavaScript(
         "require('electron').ipcRenderer.postMessage('test', null, [(new MessageChannel).port1])"
       );
-      const [event] = await once(w.webContents.ipc, 'test');
+      const [event] = await received;
       expect(event.ports.length).toBe(1);
     });
 
     it('handles invoke messages sent from the WebContents', async () => {
       const w = new BrowserWindow({ show: false, webPreferences: { nodeIntegration: true, contextIsolation: false } });
-      w.loadURL('about:blank');
+      await w.loadURL('about:blank');
       w.webContents.ipc.handle('test', (_event, arg) => arg * 2);
       const result = await w.webContents.executeJavaScript("require('electron').ipcRenderer.invoke('test', 42)");
       expect(result).toBe(42 * 2);
@@ -993,7 +995,7 @@ describe('ipc module', () => {
 
     it('cascades to ipcMain', async () => {
       const w = new BrowserWindow({ show: false, webPreferences: { nodeIntegration: true, contextIsolation: false } });
-      w.loadURL('about:blank');
+      await w.loadURL('about:blank');
       let gotFromIpcMain = false;
       const ipcMainReceived = new Promise<void>((resolve) =>
         ipcMain.on('test', () => {
@@ -1007,7 +1009,7 @@ describe('ipc module', () => {
         })
       );
       defer(() => ipcMain.removeAllListeners('test'));
-      w.webContents.executeJavaScript("require('electron').ipcRenderer.send('test', 42)");
+      await w.webContents.executeJavaScript("require('electron').ipcRenderer.send('test', 42)");
 
       // assert that they are delivered in the correct order
       expect(await ipcReceived).toBe(false);
@@ -1016,7 +1018,7 @@ describe('ipc module', () => {
 
     it('overrides ipcMain handlers', async () => {
       const w = new BrowserWindow({ show: false, webPreferences: { nodeIntegration: true, contextIsolation: false } });
-      w.loadURL('about:blank');
+      await w.loadURL('about:blank');
       w.webContents.ipc.handle('test', (_event, arg) => arg * 2);
       ipcMain.handle('test', () => {
         throw new Error('should not be called');
@@ -1028,7 +1030,7 @@ describe('ipc module', () => {
 
     it('falls back to ipcMain handlers', async () => {
       const w = new BrowserWindow({ show: false, webPreferences: { nodeIntegration: true, contextIsolation: false } });
-      w.loadURL('about:blank');
+      await w.loadURL('about:blank');
       ipcMain.handle('test', (_event, arg) => {
         return arg * 2;
       });
@@ -1055,8 +1057,9 @@ describe('ipc module', () => {
       });
       // Preloads don't run in about:blank windows, and file:// urls can't be loaded in iframes, so use a blank http page.
       await w.loadURL(`data:text/html,<iframe src="http://localhost:${port}"></iframe>`);
-      w.webContents.mainFrame.frames[0].executeJavaScript("ipc.send('test', 42)");
-      const [, arg] = await once(w.webContents.ipc, 'test');
+      const received = once(w.webContents.ipc, 'test');
+      await w.webContents.mainFrame.frames[0].executeJavaScript("ipc.send('test', 42)");
+      const [, arg] = await received;
       expect(arg).toBe(42);
     });
   });
@@ -1065,15 +1068,16 @@ describe('ipc module', () => {
     afterEach(closeAllWindows);
     it('responds to ipc messages in the main frame', async () => {
       const w = new BrowserWindow({ show: false, webPreferences: { nodeIntegration: true, contextIsolation: false } });
-      w.loadURL('about:blank');
-      w.webContents.executeJavaScript("require('electron').ipcRenderer.send('test', 42)");
-      const [, arg] = await once(w.webContents.mainFrame.ipc, 'test');
+      await w.loadURL('about:blank');
+      const received = once(w.webContents.mainFrame.ipc, 'test');
+      await w.webContents.executeJavaScript("require('electron').ipcRenderer.send('test', 42)");
+      const [, arg] = await received;
       expect(arg).toBe(42);
     });
 
     it('responds to sync ipc messages in the main frame', async () => {
       const w = new BrowserWindow({ show: false, webPreferences: { nodeIntegration: true, contextIsolation: false } });
-      w.loadURL('about:blank');
+      await w.loadURL('about:blank');
       w.webContents.mainFrame.ipc.on('test', (event, arg) => {
         event.returnValue = arg * 2;
       });
@@ -1083,17 +1087,18 @@ describe('ipc module', () => {
 
     it('receives postMessage messages sent from the WebContents, w/ MessagePorts', async () => {
       const w = new BrowserWindow({ show: false, webPreferences: { nodeIntegration: true, contextIsolation: false } });
-      w.loadURL('about:blank');
-      w.webContents.executeJavaScript(
+      await w.loadURL('about:blank');
+      const received = once(w.webContents.mainFrame.ipc, 'test');
+      await w.webContents.executeJavaScript(
         "require('electron').ipcRenderer.postMessage('test', null, [(new MessageChannel).port1])"
       );
-      const [event] = await once(w.webContents.mainFrame.ipc, 'test');
+      const [event] = await received;
       expect(event.ports.length).toBe(1);
     });
 
     it('handles invoke messages sent from the WebContents', async () => {
       const w = new BrowserWindow({ show: false, webPreferences: { nodeIntegration: true, contextIsolation: false } });
-      w.loadURL('about:blank');
+      await w.loadURL('about:blank');
       w.webContents.mainFrame.ipc.handle('test', (_event, arg) => arg * 2);
       const result = await w.webContents.executeJavaScript("require('electron').ipcRenderer.invoke('test', 42)");
       expect(result).toBe(42 * 2);
@@ -1101,7 +1106,7 @@ describe('ipc module', () => {
 
     it('cascades to WebContents and ipcMain', async () => {
       const w = new BrowserWindow({ show: false, webPreferences: { nodeIntegration: true, contextIsolation: false } });
-      w.loadURL('about:blank');
+      await w.loadURL('about:blank');
       let gotFromIpcMain = false;
       let gotFromWebContents = false;
       const ipcMainReceived = new Promise<void>((resolve) =>
@@ -1122,7 +1127,7 @@ describe('ipc module', () => {
         })
       );
       defer(() => ipcMain.removeAllListeners('test'));
-      w.webContents.executeJavaScript("require('electron').ipcRenderer.send('test', 42)");
+      await w.webContents.executeJavaScript("require('electron').ipcRenderer.send('test', 42)");
 
       // assert that they are delivered in the correct order
       expect(await ipcReceived).toBe(false);
@@ -1132,7 +1137,7 @@ describe('ipc module', () => {
 
     it('overrides ipcMain handlers', async () => {
       const w = new BrowserWindow({ show: false, webPreferences: { nodeIntegration: true, contextIsolation: false } });
-      w.loadURL('about:blank');
+      await w.loadURL('about:blank');
       w.webContents.mainFrame.ipc.handle('test', (_event, arg) => arg * 2);
       ipcMain.handle('test', () => {
         throw new Error('should not be called');
@@ -1144,7 +1149,7 @@ describe('ipc module', () => {
 
     it('overrides WebContents handlers', async () => {
       const w = new BrowserWindow({ show: false, webPreferences: { nodeIntegration: true, contextIsolation: false } });
-      w.loadURL('about:blank');
+      await w.loadURL('about:blank');
       w.webContents.ipc.handle('test', () => {
         throw new Error('should not be called');
       });
@@ -1159,7 +1164,7 @@ describe('ipc module', () => {
 
     it('falls back to WebContents handlers', async () => {
       const w = new BrowserWindow({ show: false, webPreferences: { nodeIntegration: true, contextIsolation: false } });
-      w.loadURL('about:blank');
+      await w.loadURL('about:blank');
       w.webContents.ipc.handle('test', (_event, arg) => {
         return arg * 2;
       });
@@ -1185,11 +1190,12 @@ describe('ipc module', () => {
       });
       // Preloads don't run in about:blank windows, and file:// urls can't be loaded in iframes, so use a blank http page.
       await w.loadURL(`data:text/html,<iframe src="http://localhost:${port}"></iframe>`);
-      w.webContents.mainFrame.frames[0].executeJavaScript("ipc.send('test', 42)");
       w.webContents.mainFrame.ipc.on('test', () => {
         throw new Error('should not be called');
       });
-      const [, arg] = await once(w.webContents.mainFrame.frames[0].ipc, 'test');
+      const received = once(w.webContents.mainFrame.frames[0].ipc, 'test');
+      await w.webContents.mainFrame.frames[0].executeJavaScript("ipc.send('test', 42)");
+      const [, arg] = await received;
       expect(arg).toBe(42);
     });
 
@@ -1222,9 +1228,10 @@ describe('ipc module', () => {
         "window.onunload = () => require('electron').ipcRenderer.send('unload'); void 0"
       );
       const onUnloadIpc = once(w.webContents.mainFrame.ipc, 'unload');
-      w.loadURL(`http://127.0.0.1:${port}`); // cross-origin navigation
+      const navigated = w.loadURL(`http://127.0.0.1:${port}`); // cross-origin navigation
       const [{ senderFrame }] = await onUnloadIpc;
       expect(senderFrame.detached).toBe(true);
+      await navigated;
     });
   });
 

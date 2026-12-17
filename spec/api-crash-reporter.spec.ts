@@ -35,6 +35,7 @@ type CrashInfo = {
   globalParam: 'globalValue' | undefined;
   addedThenRemoved: 'to-be-removed' | undefined;
   longParam: string | undefined;
+  wasmTrapsCaught: string | undefined;
   'electron.v8-fatal.location': string | undefined;
   'electron.v8-fatal.message': string | undefined;
   'electron.v8-oom.stack': string | undefined;
@@ -111,6 +112,9 @@ const startServer = async () => {
 
 function runApp(appPath: string, args: Array<string> = []) {
   const appProcess = childProcess.spawn(process.execPath, [appPath, ...args]);
+  defer(() => {
+    if (appProcess.pid && appProcess.exitCode === null && appProcess.signalCode === null) appProcess.kill();
+  });
   return new Promise((resolve) => {
     appProcess.once('exit', resolve);
   });
@@ -198,6 +202,20 @@ ifdescribe(!process.mas && !process.env.DISABLE_CRASH_REPORTER_TESTS)('crashRepo
       checkCrash('node', crash);
       expect(crash.mainProcessSpecific).toBeUndefined();
       expect(crash.rendererSpecific).toBeUndefined();
+    });
+
+    // V8 handles WebAssembly out-of-bounds accesses as SIGSEGV traps.
+    // Crashpad's handler sits in front of Node's in a Linux node child,
+    // so a caught trap must neither be reported
+    // nor stop later crashes from being reported.
+    ifit(process.platform === 'linux')('when a node process crashes after catching WebAssembly traps', async () => {
+      const { port, waitForCrash } = await startServer();
+      runCrashApp('node-wasm-trap', port);
+      // Without the first-chance handler, crashpad dumps the first caught trap
+      // and then stops reporting, so the only upload lacks the parameter.
+      const crash = await waitForCrash();
+      checkCrash('node', crash);
+      expect(crash.wasmTrapsCaught, 'the first upload should be the crash after the caught traps').toBe('2');
     });
 
     // Ensures that passing in crashpadHandlerPID flag for Linx child processes
@@ -326,7 +344,7 @@ ifdescribe(!process.mas && !process.env.DISABLE_CRASH_REPORTER_TESTS)('crashRepo
           bw.webContents.executeJavaScript(
             "process._linkedBinding('electron_common_v8_util').triggerFatalErrorForTesting()"
           );
-        });
+        }).catch(() => {});
 
         const crash = await waitForCrash();
         expect(crash.prod).toBe('Electron');
@@ -399,7 +417,7 @@ ifdescribe(!process.mas && !process.env.DISABLE_CRASH_REPORTER_TESTS)('crashRepo
           extra: { longParam: 'a'.repeat(100000) }
         });
         global.setTimeout(() => process.crash());
-      }, port);
+      }, port).catch(() => {});
       const crash = await waitForCrash();
       expect(stitchLongCrashParam(crash, 'longParam'), 'crash should have truncated longParam').toHaveLength(160 * 127);
     });
@@ -425,7 +443,7 @@ ifdescribe(!process.mas && !process.env.DISABLE_CRASH_REPORTER_TESTS)('crashRepo
         },
         port,
         kKeyLengthMax
-      );
+      ).catch(() => {});
       const crash = await waitForCrash();
       expect(crash).not.toHaveProperty(['a'.repeat(kKeyLengthMax + 10)]);
       expect(crash).not.toHaveProperty(['a'.repeat(kKeyLengthMax)]);
@@ -475,8 +493,7 @@ ifdescribe(!process.mas && !process.env.DISABLE_CRASH_REPORTER_TESTS)('crashRepo
 
   // TODO(nornagon): also test crashing main / sandboxed renderers.
   ifit(!isWindowsOnArm)('should not send a minidump when uploadToServer is false', async () => {
-    const { port, waitForCrash, getCrashes } = await startServer();
-    waitForCrash().then(() => expect.fail('expected not to receive a dump'));
+    const { port, getCrashes } = await startServer();
     await runCrashApp('renderer', port, ['--no-upload']);
     // wait a sec in case the crash reporter is about to upload a crash
     await setTimeout(1000);
@@ -543,7 +560,7 @@ ifdescribe(!process.mas && !process.env.DISABLE_CRASH_REPORTER_TESTS)('crashRepo
         });
         bw.loadURL('about:blank');
         bw.webContents.executeJavaScript('process.crash()');
-      });
+      }).catch(() => {});
       await waitForCrash();
       // 3. get the crash from getLastCrashReport.
       const firstReport = await repeatedly(() =>
@@ -701,7 +718,7 @@ ifdescribe(!process.mas && !process.env.DISABLE_CRASH_REPORTER_TESTS)('crashRepo
             reportsDir = path.join(crashesDir, 'reports');
           }
           const newFileAppeared = waitForNewFileInDir(reportsDir);
-          crash(crashingProcess, remotely);
+          crash(crashingProcess, remotely)?.catch(() => {});
           const newFiles = await newFileAppeared;
           expect(newFiles.length).toBeGreaterThan(0);
           expect(newFiles[0]).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.dmp$/);
@@ -729,7 +746,7 @@ ifdescribe(!process.mas && !process.env.DISABLE_CRASH_REPORTER_TESTS)('crashRepo
             reportsDir = path.join(crashesDir, 'reports');
           }
           const newFileAppeared = waitForNewFileInDir(reportsDir);
-          crash(crashingProcess, remotely);
+          crash(crashingProcess, remotely)?.catch(() => {});
           const newFiles = await newFileAppeared;
           expect(newFiles.length).toBeGreaterThan(0);
           expect(newFiles[0]).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.dmp$/);

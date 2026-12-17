@@ -197,6 +197,7 @@
 #include "ui/base/cursor/cursor.h"
 #include "ui/base/cursor/mojom/cursor_type.mojom-shared.h"
 #include "ui/base/mojom/menu_source_type.mojom.h"
+#include "ui/base/mojom/window_open_disposition.mojom-shared.h"
 #include "ui/events/base_event_utils.h"
 #include "ui/gfx/image/image_skia.h"
 #include "ui/views/widget/widget.h"
@@ -289,25 +290,25 @@ struct Converter<printing::mojom::DuplexMode> {
 #endif
 
 template <>
-struct Converter<WindowOpenDisposition> {
+struct Converter<ui::mojom::WindowOpenDisposition> {
   static v8::Local<v8::Value> ToV8(v8::Isolate* isolate,
-                                   WindowOpenDisposition val) {
+                                   ui::mojom::WindowOpenDisposition val) {
     std::string_view disposition = "other";
     switch (val) {
-      case WindowOpenDisposition::kCurrentTab:
+      case ui::mojom::WindowOpenDisposition::kCurrentTab:
         disposition = "default";
         break;
-      case WindowOpenDisposition::kNewForegroundTab:
+      case ui::mojom::WindowOpenDisposition::kNewForegroundTab:
         disposition = "foreground-tab";
         break;
-      case WindowOpenDisposition::kNewBackgroundTab:
+      case ui::mojom::WindowOpenDisposition::kNewBackgroundTab:
         disposition = "background-tab";
         break;
-      case WindowOpenDisposition::kNewPopup:
-      case WindowOpenDisposition::kNewWindow:
+      case ui::mojom::WindowOpenDisposition::kNewPopup:
+      case ui::mojom::WindowOpenDisposition::kNewWindow:
         disposition = "new-window";
         break;
-      case WindowOpenDisposition::kSaveToDisk:
+      case ui::mojom::WindowOpenDisposition::kSaveToDisk:
         disposition = "save-to-disk";
         break;
       default:
@@ -361,9 +362,6 @@ struct Converter<electron::api::WebContents::Type> {
       case Type::kBrowserWindow:
         type = "window";
         break;
-      case Type::kBrowserView:
-        type = "browserView";
-        break;
       case Type::kRemote:
         type = "remote";
         break;
@@ -386,7 +384,6 @@ struct Converter<electron::api::WebContents::Type> {
     static constexpr auto Lookup =
         base::MakeFixedFlatMap<std::string_view, Val>({
             {"backgroundPage", Val::kBackgroundPage},
-            {"browserView", Val::kBrowserView},
             {"offscreen", Val::kOffScreen},
             {"webview", Val::kWebView},
         });
@@ -1007,7 +1004,7 @@ class WebContents::NativeLifecycle final
       content::WebContents* source,
       std::unique_ptr<content::WebContents> new_contents,
       const GURL& url,
-      WindowOpenDisposition disposition,
+      ui::mojom::WindowOpenDisposition disposition,
       const blink::mojom::WindowFeatures& features,
       bool user_gesture,
       bool* was_blocked) override {
@@ -2243,7 +2240,7 @@ bool WebContents::OnWillCreateWindow(
     const GURL& target_url,
     const std::string& frame_name,
     const std::string& raw_features,
-    WindowOpenDisposition disposition,
+    ui::mojom::WindowOpenDisposition disposition,
     const content::Referrer& referrer,
     const scoped_refptr<network::ResourceRequestBody>& body,
     bool opener_suppressed,
@@ -2343,7 +2340,7 @@ content::WebContents* WebContents::AddNewContents(
     content::WebContents* source,
     std::unique_ptr<content::WebContents> new_contents,
     const GURL& target_url,
-    WindowOpenDisposition disposition,
+    ui::mojom::WindowOpenDisposition disposition,
     const blink::mojom::WindowFeatures& window_features,
     bool user_gesture,
     bool* was_blocked) {
@@ -2416,7 +2413,7 @@ content::WebContents* WebContents::OpenURLFromTab(
     base::OnceCallback<void(content::NavigationHandle&)>
         navigation_handle_callback) {
   auto weak_this = WeakRef();
-  if (params.disposition != WindowOpenDisposition::kCurrentTab) {
+  if (params.disposition != ui::mojom::WindowOpenDisposition::kCurrentTab) {
     // A link opened into a new window (modifier-click, middle-click,
     // target=_blank form post routed here, ...) is a popup like window.open()
     // and is subject to the same embedder policy; see
@@ -2548,9 +2545,8 @@ void WebContents::BeforeUnloadFired(content::WebContents* tab,
   // Only the types a user may be looking at get to veto the unload; every
   // other type unloads regardless of |proceed|. The event is internal (specs
   // watch it); preventing it vetoes too.
-  const bool interactive = type_ == Type::kBrowserWindow ||
-                           type_ == Type::kOffScreen ||
-                           type_ == Type::kBrowserView;
+  const bool interactive =
+      type_ == Type::kBrowserWindow || type_ == Type::kOffScreen;
   const bool prevented = Emit("-before-unload-fired", proceed);
   *proceed_to_fire_unload = !prevented && (proceed || !interactive);
 }
@@ -2864,8 +2860,10 @@ void WebContents::OnReadAvailableTypes(
   // nothing reports the renderer's context menu closed the way Chrome's
   // RenderViewContextMenu does. Until it is, Blink's ContextMenuController
   // keeps the right-clicked node and its ancestors alive, even after the page
-  // removes them.
-  web_contents()->NotifyContextMenuClosed(GURL());
+  // removes them. Report no followed link, as no menu item was chosen here.
+  content::ContextMenuParams closed_params = params;
+  closed_params.link_followed = GURL();
+  web_contents()->NotifyContextMenuClosed(closed_params);
 }
 
 void WebContents::DidReceiveFindReply(int request_id,
@@ -3796,11 +3794,6 @@ void WebContents::SetOwnerWindow(NativeWindow* owner_window) {
   SetOwnerWindow(GetWebContents(), owner_window);
 }
 
-void WebContents::SetOwnerBaseWindow(std::optional<BaseWindow*> owner_window) {
-  SetOwnerWindow(GetWebContents(),
-                 owner_window ? (*owner_window)->window() : nullptr);
-}
-
 void WebContents::SetOwnerWindow(content::WebContents* web_contents,
                                  NativeWindow* owner_window) {
   native_lifecycle_->background_throttling_registration_.RunAndReset();
@@ -4012,6 +4005,40 @@ void WebContents::SetBackgroundThrottling(bool allowed) {
       rfh_impl->SetVisibilityForChildViews(false);
     }
   }
+}
+
+std::string WebContents::GetColorScheme() const {
+  if (!preferred_color_scheme_)
+    return "inherit";
+
+  return *preferred_color_scheme_ == blink::mojom::PreferredColorScheme::kDark
+             ? "dark"
+             : "light";
+}
+
+void WebContents::SetColorScheme(gin::Arguments* args) {
+  std::string color_scheme = "inherit";
+  if (args->Length() > 0 && !args->PeekNext()->IsUndefined()) {
+    if (!args->GetNext(&color_scheme))
+      color_scheme.clear();
+  }
+
+  std::optional<blink::mojom::PreferredColorScheme> preferred_color_scheme;
+  if (color_scheme == "light") {
+    preferred_color_scheme = blink::mojom::PreferredColorScheme::kLight;
+  } else if (color_scheme == "dark") {
+    preferred_color_scheme = blink::mojom::PreferredColorScheme::kDark;
+  } else if (color_scheme != "inherit") {
+    args->ThrowTypeError(
+        "colorScheme must be one of 'inherit', 'light', or 'dark'");
+    return;
+  }
+
+  if (preferred_color_scheme_ == preferred_color_scheme)
+    return;
+
+  preferred_color_scheme_ = preferred_color_scheme;
+  web_contents()->NotifyPreferencesChanged();
 }
 
 int32_t WebContents::GetProcessID() const {
@@ -5811,10 +5838,8 @@ void WebContents::SetImageAnimationPolicy(const std::string& new_policy) {
 }
 
 void WebContents::SetBackgroundColor(std::optional<SkColor> maybe_color) {
-  SkColor color = maybe_color.value_or((is_guest() && guest_transparent_) ||
-                                               type_ == Type::kBrowserView
-                                           ? SK_ColorTRANSPARENT
-                                           : SK_ColorWHITE);
+  SkColor color = maybe_color.value_or(
+      (is_guest() && guest_transparent_) ? SK_ColorTRANSPARENT : SK_ColorWHITE);
   bool is_opaque = SkColorGetA(color) == SK_AlphaOPAQUE;
   web_contents()->SetPageBaseBackgroundColor(color);
 
@@ -6644,6 +6669,8 @@ void WebContents::FillObjectTemplate(v8::Isolate* isolate,
       .SetProperty<&WebContents::GetBackgroundThrottling,
                    &WebContents::SetBackgroundThrottling>(
           "backgroundThrottling")
+      .SetMethod<&WebContents::GetColorScheme>("getColorScheme")
+      .SetMethod<&WebContents::SetColorScheme>("setColorScheme")
       .SetMethod<&WebContents::GetProcessID>("getProcessId")
       .SetMethod<&WebContents::GetOSProcessID>("getOSProcessId")
       .SetMethod<&WebContents::Clone>("clone")
@@ -6805,7 +6832,6 @@ void WebContents::FillObjectTemplate(v8::Isolate* isolate,
       .SetMethod<&WebContents::Send>("send")
       .SetMethod<&WebContents::SendInternal>("_sendInternal")
       .SetMethod<&WebContents::PostMessage>("postMessage")
-      .SetMethod<&WebContents::SetOwnerBaseWindow>("_setOwnerWindow")
       .Build();
 }
 

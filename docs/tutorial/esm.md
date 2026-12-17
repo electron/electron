@@ -17,11 +17,8 @@ chooses which module loader to use depending on the context.
 This document serves to outline the limitations of ESM in Electron and the differences between
 ESM in Electron and ESM in Node.js and Chromium.
 
-:::info
-
-This feature was added in `electron@28.0.0`.
-
-:::
+> [!NOTE]
+> This feature was added in `electron@28.0.0`.
 
 ## Summary: ESM support matrix
 
@@ -72,42 +69,39 @@ app.whenReady().then(() => {
 })
 ```
 
-:::caution Transpiler translations
-
-JavaScript transpilers (e.g. Babel, TypeScript) have historically supported ES Module
-syntax before Node.js supported ESM imports by turning these calls to CommonJS
-`require` calls.
-
-<details>
-<summary>Example: @babel/plugin-transform-modules-commonjs</summary>
-
-The `@babel/plugin-transform-modules-commonjs` plugin will transform
-ESM imports down to `require` calls. The exact syntax will depend on the
-[`importInterop` setting](https://babeljs.io/docs/babel-plugin-transform-modules-commonjs#importinterop).
-
-```js @nolint @noformat @ts-nocheck title='@babel/plugin-transform-modules-commonjs'
-import foo from "foo";
-import { bar } from "bar";
-foo;
-bar;
-
-// with "importInterop: node", compiles to ...
-
-"use strict";
-
-var _foo = require("foo");
-var _bar = require("bar");
-
-_foo;
-_bar.bar;
-```
-
-</details>
-
-These CommonJS calls load module code synchronously. If you are migrating transpiled CJS code
-to native ESM, be careful about the timing differences between CJS and ESM.
-
-:::
+> [!WARNING]
+> JavaScript transpilers (e.g. Babel, TypeScript) have historically supported ES Module
+> syntax before Node.js supported ESM imports by turning these calls to CommonJS
+> `require` calls.
+>
+> <details>
+> <summary>Example: @babel/plugin-transform-modules-commonjs</summary>
+>
+> The `@babel/plugin-transform-modules-commonjs` plugin will transform
+> ESM imports down to `require` calls. The exact syntax will depend on the
+> [`importInterop` setting](https://babeljs.io/docs/babel-plugin-transform-modules-commonjs#importinterop).
+>
+> ```js @nolint @noformat @ts-nocheck title='@babel/plugin-transform-modules-commonjs'
+> import foo from "foo";
+> import { bar } from "bar";
+> foo;
+> bar;
+>
+> // with "importInterop: node", compiles to ...
+>
+> "use strict";
+>
+> var _foo = require("foo");
+> var _bar = require("bar");
+>
+> _foo;
+> _bar.bar;
+> ```
+>
+> </details>
+>
+> These CommonJS calls load module code synchronously. If you are migrating transpiled CJS code
+> to native ESM, be careful about the timing differences between CJS and ESM.
 
 ## Renderer process
 

@@ -85,11 +85,11 @@
       "npm run lint:chromium-roller"
     ],
     "*.{js,ts,mjs,mts,cjs}": [
-      "oxfmt --write"
+      "oxfmt --write --no-error-on-unmatched-pattern"
     ],
     "*.{js,ts,mjs,mts}": [
       "node script/lint.js --js --fix --only --",
-      "oxfmt --write"
+      "oxfmt --write --no-error-on-unmatched-pattern"
     ],
     "*.{js,mjs,ts,mts,d.ts}": [
       "node script/gen-filenames.mts"

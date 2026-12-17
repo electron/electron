@@ -5,18 +5,15 @@ slug: tutorial-first-app
 hide_title: false
 ---
 
-:::info Follow along the tutorial
-
-This is **part 2** of the Electron tutorial.
-
-1. [Prerequisites][prerequisites]
-1. **[Building your First App][building your first app]**
-1. [Using Preload Scripts][preload]
-1. [Adding Features][features]
-1. [Packaging Your Application][packaging]
-1. [Publishing and Updating][updates]
-
-:::
+> [!NOTE]
+> This is **part 2** of the Electron tutorial.
+>
+> 1. [Prerequisites][prerequisites]
+> 1. **[Building your First App][building your first app]**
+> 1. [Using Preload Scripts][preload]
+> 1. [Adding Features][features]
+> 1. [Packaging Your Application][packaging]
+> 1. [Publishing and Updating][updates]
 
 ## Learning goals
 
@@ -27,15 +24,12 @@ your terminal.
 
 ## Setting up your project
 
-:::caution Avoid WSL
-
-If you are on a Windows machine, please do not use [Windows Subsystem for Linux][wsl] (WSL)
-when following this tutorial as you will run into issues when trying to execute the
-application.
-
-<!--https://www.electronforge.io/guides/developing-with-wsl-->
-
-:::
+> [!WARNING]
+> If you are on a Windows machine, please do not use [Windows Subsystem for Linux][wsl] (WSL)
+> when following this tutorial as you will run into issues when trying to execute the
+> application.
+>
+> <!--https://www.electronforge.io/guides/developing-with-wsl-->
 
 ### Initializing your npm project
 
@@ -55,29 +49,24 @@ There are a few rules to follow for the purposes of this tutorial:
 - _author_, _license_, and _description_ can be any value, but will be necessary for
   [packaging][packaging] later on.
 
-:::caution Install dependencies with a regular `node_modules` folder
-
-Electron's packaging toolchain requires the `node_modules` folder to be physically on disk in the
-way that npm installs Node dependencies. By default, [Yarn Berry](https://yarnpkg.com/) and
-[pnpm](http://pnpm.io/) both use alternative installation strategies.
-
-Therefore, you must set [`nodeLinker: node-modules`](https://yarnpkg.com/configuration/yarnrc#nodeLinker)
-in Yarn or [`nodeLinker: hoisted`](https://pnpm.io/settings#nodelinker) in pnpm if you are using
-those package managers.
-
-:::
+> [!WARNING]
+> Electron's packaging toolchain requires the `node_modules` folder to be physically on disk in the
+> way that npm installs Node dependencies. By default, [Yarn Berry](https://yarnpkg.com/) and
+> [pnpm](http://pnpm.io/) both use alternative installation strategies.
+>
+> Therefore, you must set [`nodeLinker: node-modules`](https://yarnpkg.com/configuration/yarnrc#nodeLinker)
+> in Yarn or [`nodeLinker: hoisted`](https://pnpm.io/settings#nodelinker) in pnpm if you are using
+> those package managers.
 
 Then, install Electron into your app's **devDependencies**, which is the list of external
 development-only package dependencies not required in production.
 
-:::info Why is Electron a dev dependency?
-
-This may seem counter-intuitive since your production code is running Electron APIs. Under the hood,
-Electron's JavaScript API binds to a binary that contains its implementations. The packaging step for
-Electron handles the bundling of this binary, eliminating the need to specify it as a production
-dependency.
-
-:::
+> [!NOTE]
+> **Why is Electron a dev dependency?**
+> This may seem counter-intuitive since your production code is running Electron APIs. Under the hood,
+> Electron's JavaScript API binds to a binary that contains its implementations. The packaging step for
+> Electron handles the bundling of this binary, eliminating the need to specify it as a production
+> dependency.
 
 ```sh npm2yarn
 npm install electron --save-dev
@@ -105,12 +94,9 @@ the exact dependency versions to install.
 }
 ```
 
-:::info Advanced Electron installation steps
-
-If installing Electron directly fails, please refer to our [Advanced Installation][installation]
-documentation for instructions on download mirrors, proxies, and troubleshooting steps.
-
-:::
+> [!NOTE]
+> If installing Electron directly fails, please refer to our [Advanced Installation][installation]
+> documentation for instructions on download mirrors, proxies, and troubleshooting steps.
 
 ### Adding a .gitignore
 
@@ -120,12 +106,9 @@ into your project's root folder to avoid committing your project's `node_modules
 
 ## Running an Electron app
 
-:::tip Further reading
-
-Read [Electron's process model][process-model] documentation to better
-understand how Electron's multiple processes work together.
-
-:::
+> [!TIP]
+> Read [Electron's process model][process-model] documentation to better
+> understand how Electron's multiple processes work together.
 
 The [`main`][package-json-main] script you defined in package.json is the entry point of any
 Electron application. This script controls the **main process**, which runs in a Node.js
@@ -258,13 +241,10 @@ const { app, BrowserWindow } = require('electron/main')
 For more information, see the [Process Model docs](../tutorial/process-model.md#process-specific-module-aliases-typescript).
 </details>
 
-:::info ES Modules in Electron
-
-[ECMAScript modules](https://nodejs.org/api/esm.html) (i.e. using `import` to load a module)
-are supported in Electron as of Electron 28. You can find more information about the
-state of ESM in Electron and how to use them in our app in [our ESM guide](../tutorial/esm.md).
-
-:::
+> [!NOTE]
+> [ECMAScript modules](https://nodejs.org/api/esm.html) (i.e. using `import` to load a module)
+> are supported in Electron as of Electron 28. You can find more information about the
+> state of ESM in Electron and how to use them in our app in [our ESM guide](../tutorial/esm.md).
 
 ### Writing a reusable function to instantiate windows
 
@@ -296,22 +276,19 @@ In Electron, BrowserWindows can only be created after the app module's [`ready`]
 is fired. You can wait for this event by using the [`app.whenReady()`][app-when-ready] API and
 calling `createWindow()` once its promise is fulfilled.
 
-:::info
-
-You typically listen to Node.js events by using an emitter's `.on` function.
-
-```diff
-+ app.on('ready', () => {
-- app.whenReady().then(() => {
-  createWindow()
-})
-```
-
-However, Electron exposes `app.whenReady()` as a helper specifically for the `ready` event to
-avoid subtle pitfalls with directly listening to that event in particular.
-See [electron/electron#21972](https://github.com/electron/electron/pull/21972) for details.
-
-:::
+> [!NOTE]
+> You typically listen to Node.js events by using an emitter's `.on` function.
+>
+> ```diff
+> + app.on('ready', () => {
+> - app.whenReady().then(() => {
+>   createWindow()
+> })
+> ```
+>
+> However, Electron exposes `app.whenReady()` as a helper specifically for the `ready` event to
+> avoid subtle pitfalls with directly listening to that event in particular.
+> See [electron/electron#21972](https://github.com/electron/electron/pull/21972) for details.
 
 At this point, running your Electron application's `start` command should successfully
 open a window that displays your web page!
@@ -329,14 +306,11 @@ enforce these conventions by default, Electron gives you the choice to implement
 them in your app code if you wish to follow them. You can implement basic window
 conventions by listening for events emitted by the app and BrowserWindow modules.
 
-:::tip Process-specific control flow
-
-Checking against Node's [`process.platform`][node-platform] variable can help you
-to run code conditionally on certain platforms. Note that there are only three
-possible platforms that Electron can run in: `win32` (Windows), `linux` (Linux),
-and `darwin` (macOS).
-
-:::
+> [!TIP]
+> Checking against Node's [`process.platform`][node-platform] variable can help you
+> to run code conditionally on certain platforms. Note that there are only three
+> possible platforms that Electron can run in: `win32` (Windows), `linux` (Linux),
+> and `darwin` (macOS).
 
 ### Quit the app when all windows are closed (Windows & Linux)
 
@@ -436,24 +410,18 @@ What we have done in the `launch.json` file is to create 3 configurations:
   The renderer process is a web one, so the debugger we have to use is `chrome`.
 - `Main + renderer` is a [compound task][] that executes the previous ones simultaneously.
 
-:::caution
+> [!WARNING]
+> Because we are attaching to a process in `Renderer`, it is possible that the first lines of
+> your code will be skipped as the debugger will not have had enough time to connect before they are
+> being executed.
+> You can work around this by refreshing the page or setting a timeout before executing the code
+> in development mode.
 
-Because we are attaching to a process in `Renderer`, it is possible that the first lines of
-your code will be skipped as the debugger will not have had enough time to connect before they are
-being executed.
-You can work around this by refreshing the page or setting a timeout before executing the code
-in development mode.
-
-:::
-
-:::info Further reading
-
-If you want to dig deeper in the debugging area, the following guides provide more information:
-
-- [Application Debugging][]
-- [DevTools Extensions][devtools extension]
-
-:::
+> [!NOTE]
+> If you want to dig deeper in the debugging area, the following guides provide more information:
+>
+> - [Application Debugging][]
+> - [DevTools Extensions][devtools extension]
 
 ## Summary
 

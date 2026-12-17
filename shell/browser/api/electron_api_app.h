@@ -29,6 +29,7 @@
 #include "shell/browser/electron_browser_client.h"
 #include "shell/browser/event_emitter_mixin.h"
 #include "shell/common/gin_helper/cached_string.h"
+#include "ui/base/mojom/window_open_disposition.mojom-forward.h"
 #include "v8/include/cppgc/member.h"
 #include "v8/include/cppgc/persistent.h"
 #include "v8/include/v8-traced-handle.h"
@@ -161,7 +162,7 @@ class App final : public gin::Wrappable<App>,
                        const GURL& target_url,
                        const content::Referrer& referrer,
                        const std::string& frame_name,
-                       WindowOpenDisposition disposition,
+                       ui::mojom::WindowOpenDisposition disposition,
                        const blink::mojom::WindowFeatures& features,
                        const std::string& raw_features,
                        const scoped_refptr<network::ResourceRequestBody>& body,

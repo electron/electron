@@ -6,11 +6,11 @@ import {
   webContents,
   session,
   app,
-  BrowserView,
   type WebContents,
   BaseWindow,
   WebContentsView,
-  Menu
+  Menu,
+  nativeTheme
 } from 'electron/main';
 
 import * as dbus from 'dbus-native';
@@ -27,12 +27,14 @@ import * as url from 'node:url';
 import { promisify } from 'node:util';
 import * as vm from 'node:vm';
 
+import { collectGarbage } from './lib/heapsnapshot-helpers.js';
 import { captureWithTabSourceId } from './lib/media-helpers.ts';
 import { containsText, readPDF } from './lib/pdf-helpers.ts';
 import {
   ifdescribe,
   defer,
   focusWebContents,
+  getSpecTimeout,
   waitUntil,
   listen,
   ifit,
@@ -175,38 +177,11 @@ describe('webContents module', { retry: 0 }, () => {
       await wait;
     });
 
-    it('does not emit if beforeunload returns undefined in a BrowserView', async () => {
-      const w = new BrowserWindow({ show: false });
-      const view = new BrowserView();
-      w.setBrowserView(view);
-      view.setBounds(w.getBounds());
-
-      view.webContents.once('will-prevent-unload', () => {
-        expect.fail('should not have fired');
-      });
-
-      await view.webContents.loadFile(path.join(import.meta.dirname, 'fixtures', 'api', 'beforeunload-undefined.html'));
-      const wait = once(w, 'closed');
-      w.close();
-      await wait;
-    });
-
     it('emits if beforeunload returns false in a BrowserWindow', async () => {
       const w = new BrowserWindow({ show: false });
       await w.loadFile(path.join(import.meta.dirname, 'fixtures', 'api', 'beforeunload-false.html'));
       w.close();
       await once(w.webContents, 'will-prevent-unload');
-    });
-
-    it('emits if beforeunload returns false in a BrowserView', async () => {
-      const w = new BrowserWindow({ show: false });
-      const view = new BrowserView();
-      w.setBrowserView(view);
-      view.setBounds(w.getBounds());
-
-      await view.webContents.loadFile(path.join(import.meta.dirname, 'fixtures', 'api', 'beforeunload-false.html'));
-      w.close();
-      await once(view.webContents, 'will-prevent-unload');
     });
 
     // The beforeunload prompt blocks the renderer; a window that is
@@ -1481,11 +1456,11 @@ describe('webContents module', { retry: 0 }, () => {
         oscillator.start()
       `);
       let p = once(w.webContents, 'audio-state-changed');
-      w.webContents.executeJavaScript('context.resume()');
+      await w.webContents.executeJavaScript('context.resume()');
       await p;
       expect(w.webContents.isCurrentlyAudible()).toBe(true);
       p = once(w.webContents, 'audio-state-changed');
-      w.webContents.executeJavaScript('oscillator.stop()');
+      await w.webContents.executeJavaScript('oscillator.stop()');
       await p;
       expect(w.webContents.isCurrentlyAudible()).toBe(false);
     });
@@ -3486,7 +3461,7 @@ describe('webContents module', { retry: 0 }, () => {
     };
 
     it('animates images by default', async () => {
-      const w = new BrowserWindow({ show: true, width: 200, height: 200 });
+      const w = new BrowserWindow({ show: true, alwaysOnTop: true, width: 200, height: 200 });
       await loadAnimation(w);
       const seen = new Set<string>();
       await waitUntil(async () => {
@@ -3497,7 +3472,7 @@ describe('webContents module', { retry: 0 }, () => {
     });
 
     it('stops images from animating when set to "noAnimation"', async () => {
-      const w = new BrowserWindow({ show: true, width: 200, height: 200 });
+      const w = new BrowserWindow({ show: true, alwaysOnTop: true, width: 200, height: 200 });
       w.webContents.setImageAnimationPolicy('noAnimation');
       await loadAnimation(w);
       // Wait for the first (red) frame to be painted so the samples below are
@@ -4422,6 +4397,134 @@ describe('webContents module', { retry: 0 }, () => {
         expect(guest.getType()).toBe('webview');
         expect(guest.caretBrowsingEnabled).toBe(true);
       });
+    });
+  });
+
+  describe('color scheme', () => {
+    afterEach(async () => {
+      await closeAllWindows();
+      nativeTheme.themeSource = 'system';
+    });
+
+    const getEffectiveColorScheme = (contents: WebContents) => {
+      return contents.executeJavaScript(
+        "matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'"
+      ) as Promise<'dark' | 'light'>;
+    };
+
+    const waitForColorScheme = async (contents: WebContents, expected: 'dark' | 'light') => {
+      await waitUntil(async () => (await getEffectiveColorScheme(contents)) === expected);
+    };
+
+    it('gets the configured color scheme', () => {
+      const w = new BrowserWindow({ show: false });
+      expect(w.webContents.getColorScheme()).toEqual('inherit');
+
+      w.webContents.setColorScheme('dark');
+      expect(w.webContents.getColorScheme()).toEqual('dark');
+
+      w.webContents.setColorScheme('light');
+      expect(w.webContents.getColorScheme()).toEqual('light');
+
+      w.webContents.setColorScheme();
+      expect(w.webContents.getColorScheme()).toEqual('inherit');
+
+      w.webContents.setColorScheme('dark');
+      w.webContents.setColorScheme(undefined);
+      expect(w.webContents.getColorScheme()).toEqual('inherit');
+
+      w.webContents.setColorScheme('dark');
+      w.webContents.setColorScheme('inherit');
+      expect(w.webContents.getColorScheme()).toEqual('inherit');
+    });
+
+    it('overrides the color scheme for one WebContents', async () => {
+      const overridden = new BrowserWindow({ show: false });
+      const untouched = new BrowserWindow({ show: false });
+      await Promise.all([overridden.loadURL('about:blank'), untouched.loadURL('about:blank')]);
+
+      const systemColorScheme = await getEffectiveColorScheme(overridden.webContents);
+      expect(await getEffectiveColorScheme(untouched.webContents)).toEqual(systemColorScheme);
+
+      overridden.webContents.setColorScheme('dark');
+      await waitForColorScheme(overridden.webContents, 'dark');
+      expect(await getEffectiveColorScheme(untouched.webContents)).toEqual(systemColorScheme);
+
+      overridden.webContents.setColorScheme('light');
+      await waitForColorScheme(overridden.webContents, 'light');
+      expect(await getEffectiveColorScheme(untouched.webContents)).toEqual(systemColorScheme);
+
+      overridden.webContents.setColorScheme('inherit');
+      await waitForColorScheme(overridden.webContents, systemColorScheme);
+    });
+
+    it('takes precedence over nativeTheme.themeSource', async () => {
+      const overridden = new BrowserWindow({ show: false });
+      const followingGlobalTheme = new BrowserWindow({ show: false });
+      await Promise.all([overridden.loadURL('about:blank'), followingGlobalTheme.loadURL('about:blank')]);
+
+      nativeTheme.themeSource = 'light';
+      await Promise.all([
+        waitForColorScheme(overridden.webContents, 'light'),
+        waitForColorScheme(followingGlobalTheme.webContents, 'light')
+      ]);
+
+      overridden.webContents.setColorScheme('dark');
+      await waitForColorScheme(overridden.webContents, 'dark');
+
+      nativeTheme.themeSource = 'dark';
+      await waitForColorScheme(followingGlobalTheme.webContents, 'dark');
+
+      nativeTheme.themeSource = 'light';
+      await waitForColorScheme(followingGlobalTheme.webContents, 'light');
+      expect(await getEffectiveColorScheme(overridden.webContents)).toEqual('dark');
+
+      overridden.webContents.setColorScheme('inherit');
+      await waitForColorScheme(overridden.webContents, 'light');
+
+      nativeTheme.themeSource = 'dark';
+      await Promise.all([
+        waitForColorScheme(overridden.webContents, 'dark'),
+        waitForColorScheme(followingGlobalTheme.webContents, 'dark')
+      ]);
+    });
+
+    it('notifies media query listeners when the color scheme changes', async () => {
+      const w = new BrowserWindow({ show: false });
+      await w.loadURL('about:blank');
+
+      const initialColorScheme = await getEffectiveColorScheme(w.webContents);
+      const expectedColorScheme = initialColorScheme === 'dark' ? 'light' : 'dark';
+      await w.webContents.executeJavaScript(`
+        window.colorSchemeChanges = [];
+        matchMedia('(prefers-color-scheme: dark)').addEventListener('change', event => {
+          window.colorSchemeChanges.push(event.matches ? 'dark' : 'light');
+        });
+      `);
+
+      w.webContents.setColorScheme(expectedColorScheme);
+      await waitUntil(async () => {
+        const changes = await w.webContents.executeJavaScript('window.colorSchemeChanges');
+        return changes.includes(expectedColorScheme);
+      });
+    });
+
+    it('preserves the override across navigations', async () => {
+      const w = new BrowserWindow({ show: false });
+      w.webContents.setColorScheme('dark');
+
+      await w.loadURL('data:text/html,first');
+      expect(await getEffectiveColorScheme(w.webContents)).toEqual('dark');
+
+      await w.loadURL('data:text/html,second');
+      expect(await getEffectiveColorScheme(w.webContents)).toEqual('dark');
+    });
+
+    it('throws for an invalid color scheme', () => {
+      const w = new BrowserWindow({ show: false });
+      expect(() => w.webContents.setColorScheme('sepia' as any)).toThrow(
+        "colorScheme must be one of 'inherit', 'light', or 'dark'"
+      );
     });
   });
 
@@ -5368,7 +5471,7 @@ describe('webContents module', { retry: 0 }, () => {
       const childPromise = once(w.webContents, 'did-create-window') as Promise<
         [BrowserWindow, Electron.DidCreateWindowDetails]
       >;
-      w.webContents.executeJavaScript('window.open("about:blank")', true);
+      await w.webContents.executeJavaScript('window.open("about:blank"); null', true);
       const [childWindow] = await childPromise;
       expect(childWindow.webContents.opener).toBe(w.webContents.mainFrame);
     });
@@ -5378,7 +5481,7 @@ describe('webContents module', { retry: 0 }, () => {
       const childPromise = once(w.webContents, 'did-create-window') as Promise<
         [BrowserWindow, Electron.DidCreateWindowDetails]
       >;
-      w.webContents.executeJavaScript('window.open("about:blank", undefined, "noopener")', true);
+      await w.webContents.executeJavaScript('window.open("about:blank", undefined, "noopener"); null', true);
       const [childWindow] = await childPromise;
       expect(childWindow.webContents.opener).toBeNull();
     });
@@ -5388,7 +5491,7 @@ describe('webContents module', { retry: 0 }, () => {
       const childPromise = once(w.webContents, 'did-create-window') as Promise<
         [BrowserWindow, Electron.DidCreateWindowDetails]
       >;
-      w.webContents.executeJavaScript(
+      await w.webContents.executeJavaScript(
         `(function() {
         const a = document.createElement('a');
         a.target = '_blank';
@@ -5407,7 +5510,7 @@ describe('webContents module', { retry: 0 }, () => {
       const childPromise = once(w.webContents, 'did-create-window') as Promise<
         [BrowserWindow, Electron.DidCreateWindowDetails]
       >;
-      w.webContents.executeJavaScript(
+      await w.webContents.executeJavaScript(
         `(function() {
         const a = document.createElement('a');
         a.target = '_blank';
@@ -6051,11 +6154,12 @@ describe('webContents module', { retry: 0 }, () => {
     it('emits when the renderer process sends an asynchronous message', async () => {
       const w = new BrowserWindow({ show: true, webPreferences: { nodeIntegration: true, contextIsolation: false } });
       await w.webContents.loadURL('about:blank');
-      w.webContents.executeJavaScript(`
+      const received = once(w.webContents, 'ipc-message');
+      await w.webContents.executeJavaScript(`
         require('electron').ipcRenderer.send('message', 'Hello World!')
       `);
 
-      const [, channel, message] = await once(w.webContents, 'ipc-message');
+      const [, channel, message] = await received;
       expect(channel).toBe('message');
       expect(message).toBe('Hello World!');
     });
@@ -6085,67 +6189,67 @@ describe('webContents module', { retry: 0 }, () => {
 
   describe('referrer', () => {
     afterEach(closeAllWindows);
-    it('propagates referrer information to new target=_blank windows', () =>
-      new Promise<void>((resolve, reject) => {
-        const done = (error?: unknown) => (error ? reject(error) : resolve());
-        const w = new BrowserWindow({ show: false });
-        const server = http.createServer((req, res) => {
-          if (req.url === '/should_have_referrer') {
-            try {
-              expect(req.headers.referer).toBe(`http://127.0.0.1:${(server.address() as AddressInfo).port}/`);
-              return done();
-            } catch (e) {
-              return done(e);
-            }
-          }
-          res.end('<a id="a" href="/should_have_referrer" target="_blank">link</a>');
-        });
-        defer(() => {
-          server.close();
-        });
-        listen(server).then(({ url }) => {
-          w.webContents.once('did-finish-load', () => {
-            w.webContents.setWindowOpenHandler((details) => {
-              expect(details.referrer.url).toBe(url + '/');
-              expect(details.referrer.policy).toBe('strict-origin-when-cross-origin');
-              return { action: 'allow' };
-            });
-            w.webContents.executeJavaScript('a.click()');
-          });
-          w.loadURL(url);
-        });
-      }));
-
-    it('propagates referrer information to windows opened with window.open', () =>
-      new Promise<void>((resolve, reject) => {
-        const done = (error?: unknown) => (error ? reject(error) : resolve());
-        const w = new BrowserWindow({ show: false });
-        const server = http.createServer((req, res) => {
-          if (req.url === '/should_have_referrer') {
-            try {
-              expect(req.headers.referer).toBe(`http://127.0.0.1:${(server.address() as AddressInfo).port}/`);
-              return done();
-            } catch (e) {
-              return done(e);
-            }
-          }
+    it('propagates referrer information to new target=_blank windows', async () => {
+      const w = new BrowserWindow({ show: false });
+      let resolveReferer!: (referer: string | undefined) => void;
+      const refererPromise = new Promise<string | undefined>((resolve) => {
+        resolveReferer = resolve;
+      });
+      const server = http.createServer((req, res) => {
+        if (req.url === '/should_have_referrer') {
+          resolveReferer(req.headers.referer);
           res.end('');
-        });
-        defer(() => {
-          server.close();
-        });
-        listen(server).then(({ url }) => {
-          w.webContents.once('did-finish-load', () => {
-            w.webContents.setWindowOpenHandler((details) => {
-              expect(details.referrer.url).toBe(url + '/');
-              expect(details.referrer.policy).toBe('strict-origin-when-cross-origin');
-              return { action: 'allow' };
-            });
-            w.webContents.executeJavaScript('window.open(location.href + "should_have_referrer")');
-          });
-          w.loadURL(url);
-        });
-      }));
+          return;
+        }
+        res.end('<a id="a" href="/should_have_referrer" target="_blank">link</a>');
+      });
+      defer(() => {
+        server.close();
+      });
+      const { url } = await listen(server);
+      await w.loadURL(url);
+      let windowOpenDetails: Electron.HandlerDetails | undefined;
+      w.webContents.setWindowOpenHandler((details) => {
+        windowOpenDetails = details;
+        return { action: 'allow' };
+      });
+      await w.webContents.executeJavaScript('a.click()');
+      const referer = await refererPromise;
+      expect(windowOpenDetails?.referrer.url).toBe(url + '/');
+      expect(windowOpenDetails?.referrer.policy).toBe('strict-origin-when-cross-origin');
+      expect(referer).toBe(`http://127.0.0.1:${(server.address() as AddressInfo).port}/`);
+    });
+
+    it('propagates referrer information to windows opened with window.open', async () => {
+      const w = new BrowserWindow({ show: false });
+      let resolveReferer!: (referer: string | undefined) => void;
+      const refererPromise = new Promise<string | undefined>((resolve) => {
+        resolveReferer = resolve;
+      });
+      const server = http.createServer((req, res) => {
+        if (req.url === '/should_have_referrer') {
+          resolveReferer(req.headers.referer);
+          res.end('');
+          return;
+        }
+        res.end('');
+      });
+      defer(() => {
+        server.close();
+      });
+      const { url } = await listen(server);
+      await w.loadURL(url);
+      let windowOpenDetails: Electron.HandlerDetails | undefined;
+      w.webContents.setWindowOpenHandler((details) => {
+        windowOpenDetails = details;
+        return { action: 'allow' };
+      });
+      await w.webContents.executeJavaScript('window.open(location.href + "should_have_referrer"); null');
+      const referer = await refererPromise;
+      expect(windowOpenDetails?.referrer.url).toBe(url + '/');
+      expect(windowOpenDetails?.referrer.policy).toBe('strict-origin-when-cross-origin');
+      expect(referer).toBe(`http://127.0.0.1:${(server.address() as AddressInfo).port}/`);
+    });
   });
 
   describe('webframe messages in sandboxed contents', () => {
@@ -6667,6 +6771,22 @@ describe('webContents module', { retry: 0 }, () => {
         A6: { width: 4.13, height: 5.83 }
       };
 
+      // Warm up with one print and parse so that the first size test does not
+      // also pay for loading pdf.js and the first print of the fixture, which
+      // has pushed it past the per-test timeout on slow Windows CI hosts.
+      beforeAll(
+        async () => {
+          const warmup = new BrowserWindow({ show: false, webPreferences: { sandbox: true } });
+          try {
+            await warmup.loadFile(path.join(fixturesPath, 'api', 'print-to-pdf-small.html'));
+            await readPDF(await warmup.webContents.printToPDF({ pageSize: 'Letter' }));
+          } finally {
+            warmup.destroy();
+          }
+        },
+        Math.max(120_000, getSpecTimeout())
+      );
+
       for (const [format, size] of Object.entries(paperFormats) as [PageSizeString, ElectronInternal.PageSize][]) {
         it(format, async () => {
           await w.loadFile(path.join(fixturesPath, 'api', 'print-to-pdf-small.html'));
@@ -6845,6 +6965,42 @@ describe('webContents module', { retry: 0 }, () => {
       const result = await w.webContents.executeJavaScript('runTest(true)', true);
       expect(result).toBe(true);
     });
+
+    ifit(isTestingBindingAvailable())(
+      'places the mute button at the trailing edge of the bottom controls',
+      async () => {
+        const w = new BrowserWindow({ show: false });
+        await w.loadFile(path.join(fixturesPath, 'api', 'picture-in-picture.html'));
+        await w.webContents.executeJavaScript(
+          `(async () => {
+          if (video.readyState < HTMLMediaElement.HAVE_METADATA) {
+            await new Promise((resolve) => video.addEventListener('loadedmetadata', resolve, { once: true }));
+          }
+          await video.requestPictureInPicture();
+          return true;
+        })()`,
+          true
+        );
+
+        const testing = process._linkedBinding('electron_common_testing');
+        let layout: any = null;
+        await waitUntil(() => {
+          layout = testing.getVideoPictureInPictureLayoutForTesting(w.webContents);
+          return layout !== null;
+        });
+
+        const { windowSize, originBounds, muteButtonBounds: mute } = layout;
+        expect(mute).toBeDefined();
+        // The bounds are logical (unmirrored), so in every locale the mute button
+        // belongs on the bottom row at the trailing edge, not over the source
+        // title at the leading edge of the top row.
+        expect(mute.x).toBeGreaterThan(windowSize.width / 2);
+        expect(mute.y).toBeGreaterThan(windowSize.height / 2);
+        expect(mute.x + mute.width).toBeLessThanOrEqual(windowSize.width);
+        expect(mute.y + mute.height).toBeLessThanOrEqual(windowSize.height);
+        expect(mute.y).toBeGreaterThanOrEqual(originBounds.y + originBounds.height);
+      }
+    );
   });
 
   describe('Shared Workers', () => {
@@ -7019,10 +7175,12 @@ describe('webContents module', { retry: 0 }, () => {
     it('is emitted with a full title for pages with no navigation', async () => {
       const bw = new BrowserWindow({ show: false });
       await bw.loadURL('about:blank');
-      bw.webContents.executeJavaScript('child = window.open("", "", "show=no"); null');
-      const [, child] = (await once(app, 'web-contents-created')) as [any, WebContents];
-      bw.webContents.executeJavaScript('child.document.title = "new title"');
-      const [, title] = (await once(child, 'page-title-updated')) as [any, string];
+      const created = once(app, 'web-contents-created') as Promise<[any, WebContents]>;
+      await bw.webContents.executeJavaScript('child = window.open("", "", "show=no"); null');
+      const [, child] = await created;
+      const updated = once(child, 'page-title-updated') as Promise<[any, string]>;
+      await bw.webContents.executeJavaScript('child.document.title = "new title"');
+      const [, title] = await updated;
       expect(title).toBe('new title');
     });
   });
@@ -7127,7 +7285,7 @@ describe('webContents module', { retry: 0 }, () => {
     });
 
     it('emits when right clicked in a WebContentsView', async () => {
-      const w = new BaseWindow({ show: false });
+      const w = new BaseWindow({ show: true });
 
       const mainView = new WebContentsView({
         webPreferences: {
@@ -7203,18 +7361,9 @@ describe('webContents module', { retry: 0 }, () => {
     });
 
     it('can be GCed before loading a page', async () => {
-      const v8Util = process._linkedBinding('electron_common_v8_util');
-      let registry: FinalizationRegistry<unknown> | null = null;
-      const cleanedUp = new Promise<number>((resolve) => {
-        registry = new FinalizationRegistry(resolve as any);
-      });
-      (() => {
-        const w = (webContents as typeof ElectronInternal.WebContents).create();
-        registry!.register(w, 42);
-      })();
-      const i = setInterval(() => v8Util.requestGarbageCollectionForTesting(), 100);
-      defer(() => clearInterval(i));
-      expect(await cleanedUp).toBe(42);
+      const wr = (() => new WeakRef((webContents as typeof ElectronInternal.WebContents).create()))();
+      const collected = await collectGarbage(() => wr.deref() === undefined);
+      expect(collected, 'webContents should be garbage collected').toBe(true);
     });
 
     it('causes its parent browserwindow to be closed', async () => {
@@ -7265,9 +7414,10 @@ describe('webContents module', { retry: 0 }, () => {
     afterEach(closeAllWindows);
     it('emits when moveTo is called', async () => {
       const w = new BrowserWindow({ show: false });
-      w.loadURL('about:blank');
-      w.webContents.executeJavaScript('window.moveTo(50, 50)', true);
-      const [, rect] = (await once(w.webContents, 'content-bounds-updated')) as [any, Electron.Rectangle];
+      await w.loadURL('about:blank');
+      const boundsUpdated = once(w.webContents, 'content-bounds-updated') as Promise<[any, Electron.Rectangle]>;
+      await w.webContents.executeJavaScript('window.moveTo(50, 50)', true);
+      const [, rect] = await boundsUpdated;
       const { width, height } = w.getBounds();
       expect(rect).toEqual({
         x: 50,
@@ -7282,9 +7432,10 @@ describe('webContents module', { retry: 0 }, () => {
 
     it('emits when resizeTo is called', async () => {
       const w = new BrowserWindow({ show: false });
-      w.loadURL('about:blank');
-      w.webContents.executeJavaScript('window.resizeTo(100, 100)', true);
-      const [, rect] = (await once(w.webContents, 'content-bounds-updated')) as [any, Electron.Rectangle];
+      await w.loadURL('about:blank');
+      const boundsUpdated = once(w.webContents, 'content-bounds-updated') as Promise<[any, Electron.Rectangle]>;
+      await w.webContents.executeJavaScript('window.resizeTo(100, 100)', true);
+      const [, rect] = await boundsUpdated;
       const { x, y } = w.getBounds();
       expect(rect).toEqual({
         x,

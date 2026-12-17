@@ -14,6 +14,7 @@ import { Worker } from 'node:worker_threads';
 import {
   defer,
   getRemoteContext,
+  getSpecTimeout,
   ifdescribe,
   ifit,
   itremote,
@@ -885,6 +886,93 @@ describe('asar package', () => {
             }
           });
         });
+      });
+    });
+
+    describe('ESM importing CJS packages (legacyMainResolve)', () => {
+      let esmArchive: string;
+
+      beforeAll(() => {
+        esmArchive = j(tmp, 'esm-cjs.asar');
+        writeAsar(esmArchive, {
+          'package.json': JSON.stringify({ type: 'module' }),
+          'entry.mjs': [
+            "import pkgMainFile from 'pkg-main-file';",
+            "import pkgMainDir from 'pkg-main-dir';",
+            "import pkgIndexFallback from 'pkg-index-fallback';",
+            'export { pkgMainFile, pkgMainDir, pkgIndexFallback };'
+          ].join('\n'),
+          'main-file-only.mjs': "import v from 'pkg-main-file'; export default v;\n",
+          'missing-entry.mjs': "import 'pkg-missing';\n",
+          node_modules: {
+            'pkg-main-file': {
+              'package.json': JSON.stringify({ name: 'pkg-main-file', main: './lib/custom' }),
+              lib: { 'custom.js': 'module.exports = "from-main-file";' }
+            },
+            'pkg-main-dir': {
+              'package.json': JSON.stringify({ name: 'pkg-main-dir', main: './lib' }),
+              lib: { 'index.js': 'module.exports = "from-main-dir";' }
+            },
+            'pkg-index-fallback': {
+              'package.json': JSON.stringify({ name: 'pkg-index-fallback' }),
+              'index.js': 'module.exports = "from-index-fallback";'
+            },
+            'pkg-missing': {
+              'package.json': JSON.stringify({ name: 'pkg-missing', main: './does-not-exist' })
+            }
+          }
+        });
+      });
+
+      it('resolves CJS dependencies via main (file and directory) and index.js fallback', async () => {
+        const mod = await import(url.pathToFileURL(j(esmArchive, 'entry.mjs')).href);
+        expect(mod.pkgMainFile).toBe('from-main-file');
+        expect(mod.pkgMainDir).toBe('from-main-dir');
+        expect(mod.pkgIndexFallback).toBe('from-index-fallback');
+      });
+
+      it('throws ERR_MODULE_NOT_FOUND when a CJS package main cannot be resolved', async () => {
+        await expect(import(url.pathToFileURL(j(esmArchive, 'missing-entry.mjs')).href)).rejects.toMatchObject({
+          code: 'ERR_MODULE_NOT_FOUND'
+        });
+      });
+
+      it('respects --permission and --permission-audit modes', async () => {
+        const env = { ...process.env, ELECTRON_RUN_AS_NODE: '1' };
+        const timeout = getSpecTimeout();
+
+        // Allow reading the entry script and package.json, but not lib/custom.js,
+        // so legacyMainResolve itself enforces the fs.read permission check.
+        const mainFileOnlyUrl = url.pathToFileURL(j(esmArchive, 'main-file-only.mjs')).href;
+        const denied = await spawnAndWait(
+          process.execPath,
+          [
+            '--permission',
+            `--allow-fs-read=${j(esmArchive, 'package.json')}`,
+            `--allow-fs-read=${j(esmArchive, 'main-file-only.mjs')}`,
+            `--allow-fs-read=${j(esmArchive, 'node_modules', 'pkg-main-file', 'package.json')}`,
+            '-e',
+            `import(${JSON.stringify(mainFileOnlyUrl)}).catch((e) => { console.error(e.code, e.message); process.exit(2); })`
+          ],
+          { env, timeout }
+        );
+        expect(denied.code).toBe(2);
+        expect(denied.stderr).toContain('ERR_ACCESS_DENIED');
+        expect(denied.stderr).toContain('Use --allow-fs-read to manage permissions.');
+
+        // Under --permission-audit, Node warns instead of throwing ERR_ACCESS_DENIED.
+        const entryUrl = url.pathToFileURL(j(esmArchive, 'entry.mjs')).href;
+        const audited = await spawnAndWait(
+          process.execPath,
+          [
+            '--permission-audit',
+            '-e',
+            `import(${JSON.stringify(entryUrl)}).then((m) => console.log(JSON.stringify([m.pkgMainFile, m.pkgMainDir, m.pkgIndexFallback])))`
+          ],
+          { env, timeout }
+        );
+        expect(audited.code, audited.stderr).toBe(0);
+        expect(audited.stdout).toBe(JSON.stringify(['from-main-file', 'from-main-dir', 'from-index-fallback']));
       });
     });
   });

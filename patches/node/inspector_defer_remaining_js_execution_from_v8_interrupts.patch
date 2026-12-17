@@ -16,7 +16,7 @@ call into JS from an interrupt.
 Upstreamed at https://github.com/nodejs/node/pull/65397.
 
 diff --git a/src/inspector_agent.cc b/src/inspector_agent.cc
-index 42ca96ffbf1c56a5f5050c929393873373bbd0db..113ad1e9ad57f926f271b84ddfd3d07ef17c1f14 100644
+index b3157dfb6af6d1bff8375a9106be91d8bf84cf1a..3472f84c6929c5c61a5c228f1c6b67527283d567 100644
 --- a/src/inspector_agent.cc
 +++ b/src/inspector_agent.cc
 @@ -57,6 +57,7 @@ using crdtp::UberDispatcher;
@@ -97,7 +97,7 @@ index 42ca96ffbf1c56a5f5050c929393873373bbd0db..113ad1e9ad57f926f271b84ddfd3d07e
    HandleScope handle_scope(isolate);
  
    // Send message to enable debug in cluster workers
-@@ -988,54 +1045,40 @@ void Agent::SetupNetworkTracking(Local<Function> enable_function,
+@@ -998,54 +1055,40 @@ void Agent::SetupNetworkTracking(Local<Function> enable_function,
                                   Local<Function> disable_function) {
    parent_env_->set_inspector_enable_network_tracking(enable_function);
    parent_env_->set_inspector_disable_network_tracking(disable_function);
@@ -177,7 +177,7 @@ index 42ca96ffbf1c56a5f5050c929393873373bbd0db..113ad1e9ad57f926f271b84ddfd3d07e
  }
  
  void Agent::WaitForDisconnect() {
-@@ -1086,7 +1129,7 @@ void Agent::RegisterAsyncHook(Isolate* isolate,
+@@ -1096,7 +1139,7 @@ void Agent::RegisterAsyncHook(Isolate* isolate,
  }
  
  void Agent::SetAsyncHookTrackingEnabled(bool enabled) {
@@ -186,7 +186,7 @@ index 42ca96ffbf1c56a5f5050c929393873373bbd0db..113ad1e9ad57f926f271b84ddfd3d07e
    SyncAsyncHookState();
  }
  
-@@ -1100,52 +1143,25 @@ void Agent::SetAsyncHookTrackingEnabled(bool enabled) {
+@@ -1110,52 +1153,25 @@ void Agent::SetAsyncHookTrackingEnabled(bool enabled) {
  // When it's not safe to call into JS, this is a no-op and we'll try again in
  // RegisterAsyncHook() (for 1) or from a scheduled immediate (for 2).
  void Agent::SyncAsyncHookState() {

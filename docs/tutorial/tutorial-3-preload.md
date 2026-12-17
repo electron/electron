@@ -5,18 +5,15 @@ slug: tutorial-preload
 hide_title: false
 ---
 
-:::info Follow along the tutorial
-
-This is **part 3** of the Electron tutorial.
-
-1. [Prerequisites][prerequisites]
-1. [Building your First App][building your first app]
-1. **[Using Preload Scripts][preload]**
-1. [Adding Features][features]
-1. [Packaging Your Application][packaging]
-1. [Publishing and Updating][updates]
-
-:::
+> [!NOTE]
+> This is **part 3** of the Electron tutorial.
+>
+> 1. [Prerequisites][prerequisites]
+> 1. [Building your First App][building your first app]
+> 1. **[Using Preload Scripts][preload]**
+> 1. [Adding Features][features]
+> 1. [Packaging Your Application][packaging]
+> 1. [Publishing and Updating][updates]
 
 ## Learning goals
 
@@ -40,17 +37,14 @@ called a **preload**.
 A BrowserWindow's preload script runs in a context that has access to both the HTML DOM
 and a limited subset of Node.js and Electron APIs.
 
-:::info Preload script sandboxing
-
-From Electron 20 onwards, preload scripts are **sandboxed** by default and no longer have access
-to a full Node.js environment. Practically, this means that you have a `require` function
-that can only load the `electron` module (the renderer process modules), plus a reduced
-[`process`](../api/process.md) object and a `global` alias for `globalThis`. No Node.js
-built-in modules or Node.js globals are available.
-
-For more information, check out the [Process Sandboxing](./sandbox.md) guide.
-
-:::
+> [!NOTE]
+> From Electron 20 onwards, preload scripts are **sandboxed** by default and no longer have access
+> to a full Node.js environment. Practically, this means that you have a `require` function
+> that can only load the `electron` module (the renderer process modules), plus a reduced
+> [`process`](../api/process.md) object and a `global` alias for `globalThis`. No Node.js
+> built-in modules or Node.js globals are available.
+>
+> For more information, check out the [Process Sandboxing](./sandbox.md) guide.
 
 Preload scripts are injected before a web page loads in the renderer,
 similar to a Chrome extension's [content scripts][content-script]. To add features to your renderer
@@ -99,16 +93,13 @@ app.whenReady().then(() => {
 })
 ```
 
-:::info
-
-There are two Node.js concepts that are used here:
-
-- The [`__dirname`][dirname] string points to the path of the currently executing script
-  (in this case, your project's root folder).
-- The [`path.join`][path-join] API joins multiple path segments together, creating a
-  combined path string that works across all platforms.
-
-:::
+> [!NOTE]
+> There are two Node.js concepts that are used here:
+>
+> - The [`__dirname`][dirname] string points to the path of the currently executing script
+>   (in this case, your project's root folder).
+> - The [`path.join`][path-join] API joins multiple path segments together, creating a
+>   combined path string that works across all platforms.
 
 At this point, the renderer has access to the `versions` global, so let's display that
 information in the window. This variable can be accessed via `window.versions` or simply
@@ -185,15 +176,12 @@ contextBridge.exposeInMainWorld('versions', {
 })
 ```
 
-:::caution IPC security
-
-Notice how we wrap the `ipcRenderer.invoke('ping')` call in a helper function rather
-than expose the `ipcRenderer` module directly via context bridge. You **never** want to
-directly expose the entire `ipcRenderer` module via preload. This would give your renderer
-the ability to send arbitrary IPC messages to the main process, which becomes a powerful
-attack vector for malicious code.
-
-:::
+> [!WARNING]
+> Notice how we wrap the `ipcRenderer.invoke('ping')` call in a helper function rather
+> than expose the `ipcRenderer` module directly via context bridge. You **never** want to
+> directly expose the entire `ipcRenderer` module via preload. This would give your renderer
+> the ability to send arbitrary IPC messages to the main process, which becomes a powerful
+> attack vector for malicious code.
 
 Then, set up your `handle` listener in the main process. We do this _before_
 loading the HTML file so that the handler is guaranteed to be ready before
@@ -232,12 +220,9 @@ const func = async () => {
 func()
 ```
 
-:::info
-
-For more in-depth explanations on using the `ipcRenderer` and `ipcMain` modules,
-check out the full [Inter-Process Communication][ipc] guide.
-
-:::
+> [!NOTE]
+> For more in-depth explanations on using the `ipcRenderer` and `ipcMain` modules,
+> check out the full [Inter-Process Communication][ipc] guide.
 
 ## Summary
 

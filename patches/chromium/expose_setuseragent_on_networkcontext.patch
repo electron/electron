@@ -33,10 +33,10 @@ index 0ab8187b0db8ae6db46d81738f653a2bc4c566f6..de3d55e85c22317f7f9375eb94d0d5d4
  
  }  // namespace net
 diff --git a/services/network/network_context.cc b/services/network/network_context.cc
-index b6a8b33d67bd9d1937b4f27e39ff97799e6f889e..209c94ef52ba561dff1feaedbc2fe58e6a97178a 100644
+index 394a1ebb3d9e60cddab3fe0febd0864c332623da..68e70abbcf209f41294a45c08262226af5c414f8 100644
 --- a/services/network/network_context.cc
 +++ b/services/network/network_context.cc
-@@ -2624,6 +2624,13 @@ NetworkContext::GetIsolatedTransactionFactory(
+@@ -2664,6 +2664,13 @@ NetworkContext::GetIsolatedTransactionFactory(
    return session ? session->factory_handle : nullptr;
  }
  
@@ -51,10 +51,10 @@ index b6a8b33d67bd9d1937b4f27e39ff97799e6f889e..209c94ef52ba561dff1feaedbc2fe58e
    // This may only be called on NetworkContexts created with the constructor
    // that calls MakeURLRequestContext().
 diff --git a/services/network/network_context.h b/services/network/network_context.h
-index 83700a41ec92b043c50257f37cbdf63207e065ac..acde2e31bc9670069792e0085e001a22f2ffb5f6 100644
+index 3fd6f81d86ec4659a08d652e53e15155769c440e..fc1bd7a5d9be84a27ea3bca432dc3a7dea7b8074 100644
 --- a/services/network/network_context.h
 +++ b/services/network/network_context.h
-@@ -387,6 +387,7 @@ class COMPONENT_EXPORT(NETWORK_SERVICE) NetworkContext
+@@ -401,6 +401,7 @@ class COMPONENT_EXPORT(NETWORK_SERVICE) NetworkContext
    GetIsolatedTransactionFactory(
        const base::UnguessableToken& throttling_profile_id,
        const GURL& url);
@@ -63,10 +63,10 @@ index 83700a41ec92b043c50257f37cbdf63207e065ac..acde2e31bc9670069792e0085e001a22
    void SetEnableReferrers(bool enable_referrers) override;
  #if BUILDFLAG(IS_CT_SUPPORTED)
 diff --git a/services/network/public/mojom/network_context.mojom b/services/network/public/mojom/network_context.mojom
-index b6396a5cef54448d2e864dd3a640b6f9b68cbffc..f667b0ba01b9a266f9d060fb20b7bcfe9c60c1f1 100644
+index 259a3f60e4aadc9a559272cf91e92a804d45da4c..2b84d69cd7b479d3a1dbffa7447751a2f0fdc416 100644
 --- a/services/network/public/mojom/network_context.mojom
 +++ b/services/network/public/mojom/network_context.mojom
-@@ -1516,6 +1516,9 @@ interface NetworkContext {
+@@ -1569,6 +1569,9 @@ interface NetworkContext {
        mojo_base.mojom.UnguessableToken throttling_profile_id,
        mojo_base.mojom.UnguessableToken throttling_client_id);
  
@@ -77,10 +77,10 @@ index b6396a5cef54448d2e864dd3a640b6f9b68cbffc..f667b0ba01b9a266f9d060fb20b7bcfe
    SetAcceptLanguage(string new_accept_language);
  
 diff --git a/services/network/test/test_network_context.h b/services/network/test/test_network_context.h
-index ee27d843acaddbae9435822ef790d13e182b1aa4..c1983b45d29760fb380494e59eb24a0aac6cf18a 100644
+index ae1f032d6779317548d06489c3b23499518ae951..d69bf1cd8df128e1e3a43a8804323eea2e99576a 100644
 --- a/services/network/test/test_network_context.h
 +++ b/services/network/test/test_network_context.h
-@@ -185,6 +185,7 @@ class TestNetworkContext : public mojom::NetworkContext {
+@@ -189,6 +189,7 @@ class TestNetworkContext : public mojom::NetworkContext {
    void ClearSocketLayerNetworkConditions(
        const base::UnguessableToken& throttling_profile_id,
        const base::UnguessableToken& throttling_client_id) override {}

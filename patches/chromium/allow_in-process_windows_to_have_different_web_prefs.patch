@@ -8,10 +8,10 @@ WebPreferences of in-process child windows, rather than relying on
 process-level command line switches, as before.
 
 diff --git a/third_party/blink/common/web_preferences/web_preferences_mojom_traits.cc b/third_party/blink/common/web_preferences/web_preferences_mojom_traits.cc
-index b8b95e4304173fe0f037e91c8f023de6f2f44fa9..6d84444cd91c133577d7646dcf20ffe858352e7d 100644
+index a66a6ff7176981bbd2b369412be0bc0ea50091b8..b0e9ebe08f937797b8436e280bc18292e7cabe5c 100644
 --- a/third_party/blink/common/web_preferences/web_preferences_mojom_traits.cc
 +++ b/third_party/blink/common/web_preferences/web_preferences_mojom_traits.cc
-@@ -152,6 +152,17 @@ bool StructTraits<blink::mojom::WebPreferencesDataView,
+@@ -153,6 +153,17 @@ bool StructTraits<blink::mojom::WebPreferencesDataView,
    out->v8_cache_options = data.v8_cache_options();
    out->record_whole_document = data.record_whole_document();
    out->stylus_handwriting_enabled = data.stylus_handwriting_enabled();
@@ -30,10 +30,10 @@ index b8b95e4304173fe0f037e91c8f023de6f2f44fa9..6d84444cd91c133577d7646dcf20ffe8
    out->accelerated_video_decode_enabled =
        data.accelerated_video_decode_enabled();
 diff --git a/third_party/blink/public/common/web_preferences/web_preferences.h b/third_party/blink/public/common/web_preferences/web_preferences.h
-index d9295801cdcafa1115525e7940288b9784f7a868..c0cf193c4520e88750c26d83d1c15d9a22458db7 100644
+index 2b5a4f415bcc296fcd13b5bf1a4df186a240a387..8a5215456c721630e677c68fd059efd1f4b7cbb0 100644
 --- a/third_party/blink/public/common/web_preferences/web_preferences.h
 +++ b/third_party/blink/public/common/web_preferences/web_preferences.h
-@@ -505,6 +505,17 @@ struct BLINK_COMMON_EXPORT WebPreferences {
+@@ -506,6 +506,17 @@ struct BLINK_COMMON_EXPORT WebPreferences {
    // trials and enterprise policy).
    bool is_xslt_deprecation_banner_suppressed = false;
  
@@ -52,10 +52,10 @@ index d9295801cdcafa1115525e7940288b9784f7a868..c0cf193c4520e88750c26d83d1c15d9a
    // chrome, except for the cases where it would require lots of extra work for
    // the embedder to use the same default value.
 diff --git a/third_party/blink/public/common/web_preferences/web_preferences_mojom_traits.h b/third_party/blink/public/common/web_preferences/web_preferences_mojom_traits.h
-index c0a6444bf26578716e5c1b5682c8d8bd5c16ea03..11d886bd20cfc574cbe4549cd75f296e32579b54 100644
+index 6b03e35d97c8f4391a57624a57666c5fbaad8ff5..16f437a94caca1943415dd66f94675f97a98c15d 100644
 --- a/third_party/blink/public/common/web_preferences/web_preferences_mojom_traits.h
 +++ b/third_party/blink/public/common/web_preferences/web_preferences_mojom_traits.h
-@@ -455,6 +455,44 @@ struct BLINK_COMMON_EXPORT StructTraits<blink::mojom::WebPreferencesDataView,
+@@ -459,6 +459,44 @@ struct BLINK_COMMON_EXPORT StructTraits<blink::mojom::WebPreferencesDataView,
      return r.stylus_handwriting_enabled;
    }
  
@@ -101,10 +101,10 @@ index c0a6444bf26578716e5c1b5682c8d8bd5c16ea03..11d886bd20cfc574cbe4549cd75f296e
      return r.cookie_enabled;
    }
 diff --git a/third_party/blink/public/mojom/webpreferences/web_preferences.mojom b/third_party/blink/public/mojom/webpreferences/web_preferences.mojom
-index 245140e72610335964ae0e9240d7e5cb717bed48..abd4db32b36f9cc2c0f02620531556bd13d9864a 100644
+index 6669c323fe4ba6db59e6bc1dce13a89de5bce3f0..5df3ff1075cca83a874eb794dd7ca32370571279 100644
 --- a/third_party/blink/public/mojom/webpreferences/web_preferences.mojom
 +++ b/third_party/blink/public/mojom/webpreferences/web_preferences.mojom
-@@ -226,6 +226,17 @@ struct WebPreferences {
+@@ -227,6 +227,17 @@ struct WebPreferences {
    // If true, stylus handwriting recognition to text input will be available in
    // editable input fields which are non-password type.
    bool stylus_handwriting_enabled;

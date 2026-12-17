@@ -5,18 +5,15 @@ slug: tutorial-adding-features
 hide_title: false
 ---
 
-:::info Follow along the tutorial
-
-This is **part 4** of the Electron tutorial.
-
-1. [Prerequisites][prerequisites]
-1. [Building your First App][building your first app]
-1. [Using Preload Scripts][preload]
-1. **[Adding Features][features]**
-1. [Packaging Your Application][packaging]
-1. [Publishing and Updating][updates]
-
-:::
+> [!NOTE]
+> This is **part 4** of the Electron tutorial.
+>
+> 1. [Prerequisites][prerequisites]
+> 1. [Building your First App][building your first app]
+> 1. [Using Preload Scripts][preload]
+> 1. **[Adding Features][features]**
+> 1. [Packaging Your Application][packaging]
+> 1. [Publishing and Updating][updates]
 
 ## Adding application complexity
 
@@ -47,11 +44,8 @@ Electron's documentation has many tutorials to help you with more advanced topic
 and deeper operating system integrations. To get started, check out the
 [How-To Examples][how-to] doc.
 
-:::note Let us know if something is missing!
-
-If you can't find what you are looking for, please let us know on [GitHub][]!
-
-:::
+> [!NOTE]
+> If you can't find what you are looking for, please let us know on [GitHub][]!
 
 ## What's next?
 

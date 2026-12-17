@@ -14,6 +14,7 @@
 #include "components/value_store/value_store_factory.h"
 #include "components/value_store/value_store_factory_impl.h"
 #include "extensions/browser/extension_system.h"
+#include "extensions/common/extension.h"
 
 namespace base {
 class FilePath;

@@ -157,6 +157,13 @@ Pops up this menu as a context menu in the [`BaseWindow`](base-window.md).
 
 #### `menu.closePopup([window])`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/8702
+```
+-->
+
 - `window` [BaseWindow](base-window.md) (optional) - Default is the focused window.
 
 Closes the context menu in the `window`.
@@ -168,6 +175,13 @@ Closes the context menu in the `window`.
 Appends the `menuItem` to the menu.
 
 #### `menu.getMenuItemById(id)`
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/10618
+```
+-->
 
 - `id` string
 
@@ -190,6 +204,13 @@ Objects created with `new Menu` or returned by `Menu.buildFromTemplate` emit the
 
 #### Event: 'menu-will-show'
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/11754
+```
+-->
+
 Returns:
 
 - `event` Event
@@ -197,6 +218,13 @@ Returns:
 Emitted when `menu.popup()` is called.
 
 #### Event: 'menu-will-close'
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/11754
+```
+-->
 
 Returns:
 

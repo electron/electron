@@ -177,8 +177,7 @@ class Dictionary : public gin::Dictionary {
                const v8::PropertyCallbackInfo<v8::Value>& info) {
               AccessorValue<V> acc_value;
               if (!gin::ConvertFromV8(info.GetIsolate(),
-                                      info.DataV2().As<v8::Value>(),
-                                      &acc_value))
+                                      info.Data().As<v8::Value>(), &acc_value))
                 return;
 
               v8::Local<v8::Value> v8_value;
