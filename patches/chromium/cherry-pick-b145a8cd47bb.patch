@@ -47,7 +47,7 @@ index 1c3376ff87b8f3b714f32a4e5203725d3bceeba9..499fa3432b846145903b7bb0e98fe75c
        To<CompositorKeyframeFilterOperations>(value)->Operations(),
        is_backdrop_filter);
 diff --git a/third_party/blink/renderer/core/dom/element.cc b/third_party/blink/renderer/core/dom/element.cc
-index ddc7363edc947c4eb1f3f3ed253779564bee3770..b70a4f3fb77c526522662c9d61975a9ed1cf428e 100644
+index bfa2447fefa21e7afde5924e3e803776700c2db1..d7915ec81b0f36b72726fc1cd4d6c9138b30f90b 100644
 --- a/third_party/blink/renderer/core/dom/element.cc
 +++ b/third_party/blink/renderer/core/dom/element.cc
 @@ -4552,9 +4552,9 @@ void Element::DidChangeIsInCanvasSubtree() {
@@ -90,7 +90,7 @@ index de26f7ef0123992f586a435cac724909452c5b9f..347e7fc8c509487a4b2ecc65910bfed7
        // then the rendering of the element should be disabled.
        if (filter_data_->HasEffects()) {
 diff --git a/third_party/blink/renderer/core/paint/filter_effect_builder.cc b/third_party/blink/renderer/core/paint/filter_effect_builder.cc
-index 63393eb397b50ea8ac5ba6d93460133a25c6c585..4eaa811b4acb49bff0bd8775b54a102253efbf57 100644
+index eec91c5b2bc8ca4e7904cc65a75d9a02049cae1e..11c5efdfb86f4a16d670bff68a21feb61aa17733 100644
 --- a/third_party/blink/renderer/core/paint/filter_effect_builder.cc
 +++ b/third_party/blink/renderer/core/paint/filter_effect_builder.cc
 @@ -130,6 +130,7 @@ FilterEffectBuilder::FilterEffectBuilder(const gfx::RectF& reference_box,
@@ -109,7 +109,7 @@ index 63393eb397b50ea8ac5ba6d93460133a25c6c585..4eaa811b4acb49bff0bd8775b54a1022
        fill_flags_(fill_flags),
        stroke_flags_(stroke_flags) {}
  
-@@ -530,6 +532,9 @@ Filter* FilterEffectBuilder::BuildReferenceFilter(
+@@ -536,6 +538,9 @@ Filter* FilterEffectBuilder::BuildReferenceFilter(
        DynamicTo<SVGFilterElement>(resource ? resource->Target() : nullptr);
    if (!filter_element)
      return nullptr;
@@ -140,10 +140,10 @@ index 4fdc6df06bf0a16646a647759d32d3232a766cdb..d32a2a5ea012702a0abe106ebe57d4d0
    const cc::PaintFlags* stroke_flags_;
  };
 diff --git a/third_party/blink/renderer/core/paint/paint_layer.cc b/third_party/blink/renderer/core/paint/paint_layer.cc
-index 8d31c36dd6ec3c2cffb141b875d4518d8f6e5d03..afffc9ec8cd4cd3cbd7629049d2d09698dc352a2 100644
+index 804dc553916debb899e81dc53842ca827ff8a00d..6667376ff0bea6f61cc2037ec7dc6e5d4a16e017 100644
 --- a/third_party/blink/renderer/core/paint/paint_layer.cc
 +++ b/third_party/blink/renderer/core/paint/paint_layer.cc
-@@ -2592,7 +2592,8 @@ void PaintLayer::UpdateCompositorFilterOperationsForFilter(
+@@ -2585,7 +2585,8 @@ void PaintLayer::UpdateCompositorFilterOperationsForFilter(
    operations =
        FilterEffectBuilder(reference_box, FilterViewport(), zoom,
                            style.VisitedDependentColor(GetCSSPropertyColor()),
@@ -153,7 +153,7 @@ index 8d31c36dd6ec3c2cffb141b875d4518d8f6e5d03..afffc9ec8cd4cd3cbd7629049d2d0969
            .BuildFilterOperations(filter);
    filter_on_effect_node_dirty_ = false;
  }
-@@ -2636,7 +2637,8 @@ void PaintLayer::UpdateCompositorFilterOperationsForBackdropFilter(
+@@ -2629,7 +2630,8 @@ void PaintLayer::UpdateCompositorFilterOperationsForBackdropFilter(
    operations =
        FilterEffectBuilder(reference_box, FilterViewport(), zoom,
                            style.VisitedDependentColor(GetCSSPropertyColor()),

@@ -60,10 +60,10 @@ with fuzz. Build fix: the merged AssignedSlotWithoutRecalc() lost the
 closing brace of its 'if (!root)' early return; restored.
 
 diff --git a/third_party/blink/renderer/core/dom/container_node.cc b/third_party/blink/renderer/core/dom/container_node.cc
-index 17cd020ed3267b1ef7ffb7efac3e3e627be3f4c5..4dd39d7fd25130594da2d61562262a0a4cbbe07a 100644
+index b6193e05659e9d7068fbf1af3a80f9a8124721aa..4195ea680a67a161e616a72e8ff1b8d286f08973 100644
 --- a/third_party/blink/renderer/core/dom/container_node.cc
 +++ b/third_party/blink/renderer/core/dom/container_node.cc
-@@ -1127,6 +1127,10 @@ void ContainerNode::RemoveBetween(Node* previous_child,
+@@ -1137,6 +1137,10 @@ void ContainerNode::RemoveBetween(Node* previous_child,
    old_child.SetNextSibling(nullptr);
    old_child.SetParentNode(nullptr);
  
@@ -396,10 +396,10 @@ index 1ab2db875d2f84ac6aba0fbbb94ba824263b8441..b541b9062e1b0f2fcf401a23638cc7a4
 +
  }  // namespace blink
 diff --git a/third_party/blink/renderer/core/html/canvas/html_canvas_element_test.cc b/third_party/blink/renderer/core/html/canvas/html_canvas_element_test.cc
-index 42994f948743996b391893fac67f6bc5e94c4dc6..078069075b30c40685350ecc547a65080d278031 100644
+index 4323993b1adb813b24681638bb929ef7ad4dbaa1..6f2b452f635c02dac3f017f8f567f65c9a698af7 100644
 --- a/third_party/blink/renderer/core/html/canvas/html_canvas_element_test.cc
 +++ b/third_party/blink/renderer/core/html/canvas/html_canvas_element_test.cc
-@@ -1310,20 +1310,22 @@ TEST_P(HTMLCanvasElementTest, RemoveAndReinsertSlottedElementToSameHost) {
+@@ -1544,20 +1544,22 @@ TEST_P(HTMLCanvasElementTest, RemoveAndReinsertSlottedElementToSameHost) {
    EXPECT_TRUE(child2->IsInCanvasSubtree());
  
    // Remove and reinsert into the same shadow host without an intermediate
@@ -427,7 +427,7 @@ index 42994f948743996b391893fac67f6bc5e94c4dc6..078069075b30c40685350ecc547a6508
  
    UpdateAllLifecyclePhasesForTest();
    EXPECT_TRUE(slotted1->IsInCanvasSubtree());
-@@ -1335,11 +1337,11 @@ TEST_P(HTMLCanvasElementTest, RemoveAndReinsertSlottedElementToSameHost) {
+@@ -1569,11 +1571,11 @@ TEST_P(HTMLCanvasElementTest, RemoveAndReinsertSlottedElementToSameHost) {
    // (`host->appendChild(slotted)`), which internally removes and re-inserts
    // in the same task.
    host1->appendChild(slotted1);
@@ -443,7 +443,7 @@ index 42994f948743996b391893fac67f6bc5e94c4dc6..078069075b30c40685350ecc547a6508
  
    UpdateAllLifecyclePhasesForTest();
    EXPECT_TRUE(slotted1->IsInCanvasSubtree());
-@@ -1348,6 +1350,180 @@ TEST_P(HTMLCanvasElementTest, RemoveAndReinsertSlottedElementToSameHost) {
+@@ -1582,6 +1584,180 @@ TEST_P(HTMLCanvasElementTest, RemoveAndReinsertSlottedElementToSameHost) {
    EXPECT_TRUE(child2->IsInCanvasSubtree());
  }
  
@@ -625,7 +625,7 @@ index 42994f948743996b391893fac67f6bc5e94c4dc6..078069075b30c40685350ecc547a6508
    ScopedCanvasDrawElementForTest forced_canvas_draw_element_feature(true);
    GetDocument().body()->SetHTMLUnsafeWithoutTrustedTypes(R"HTML(
 diff --git a/third_party/blink/renderer/core/html/html_slot_element.cc b/third_party/blink/renderer/core/html/html_slot_element.cc
-index db188fda6e7eb5e41622c6a72cd3930386f56a5f..b2e169cb2afbc4af90ea52345efa114004ba57f0 100644
+index fb45f6b6dfbd90e9a1a667be126ff8699cecaf7a..6256b0d26af438a54f37b699e284f12a33b4ba9b 100644
 --- a/third_party/blink/renderer/core/html/html_slot_element.cc
 +++ b/third_party/blink/renderer/core/html/html_slot_element.cc
 @@ -34,6 +34,7 @@
@@ -701,7 +701,7 @@ index db188fda6e7eb5e41622c6a72cd3930386f56a5f..b2e169cb2afbc4af90ea52345efa1140
  }
  
  void HTMLSlotElement::UpdateFlatTreeNodeDataForAssignedNodes() {
-@@ -436,6 +477,39 @@ void HTMLSlotElement::DetachLayoutTree(bool performing_reattach) {
+@@ -438,6 +479,39 @@ void HTMLSlotElement::DetachLayoutTree(bool performing_reattach) {
        if (host == node->parentNode())
          node->DetachLayoutTree(performing_reattach);
      }

@@ -1506,10 +1506,10 @@ index 66f4893db11254bcd0497ac72f0c21dafb0dc739..0a32f4787d56e33cdfaeaf4e7fb1af4a
                              mojom::ConsoleMessageLevel,
                              const String& message,
 diff --git a/third_party/blink/renderer/platform/runtime_enabled_features.json5 b/third_party/blink/renderer/platform/runtime_enabled_features.json5
-index e75859b61de76d849781cf86236fb416dd8b7c89..09feee419e9cd1d63b30d795e0e8d909f61c0e02 100644
+index 9ddb41452a884b9a0d5ebc38b8a91d4621af7d1e..5f0709afbeabf7544e6b11857693f21e0eb0a4a8 100644
 --- a/third_party/blink/renderer/platform/runtime_enabled_features.json5
 +++ b/third_party/blink/renderer/platform/runtime_enabled_features.json5
-@@ -5566,6 +5566,10 @@
+@@ -5598,6 +5598,10 @@
        name: "SanitizerAPI",
        status: "stable",
      },

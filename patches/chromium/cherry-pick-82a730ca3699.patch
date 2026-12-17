@@ -23,10 +23,10 @@ Reviewed-by: Joey Arhar <jarhar@chromium.org>
 Cr-Commit-Position: refs/heads/main@{#1715673}
 
 diff --git a/third_party/blink/renderer/core/dom/element.cc b/third_party/blink/renderer/core/dom/element.cc
-index 10ea3db4c8986e523d27c2f1ec8dd066bbd1d4f7..94bfd014ed20f65d0e60a993b42acf975853771f 100644
+index cd16b8357595efadc3140e31676256ecd9353913..6033b1bc9febccca275d96121145cef9a419c26a 100644
 --- a/third_party/blink/renderer/core/dom/element.cc
 +++ b/third_party/blink/renderer/core/dom/element.cc
-@@ -8354,8 +8354,7 @@ void Element::setAttributeNS(const AtomicString& namespace_uri,
+@@ -8355,8 +8355,7 @@ void Element::setAttributeNS(const AtomicString& namespace_uri,
  
  void Element::RemoveAttributeInternal(wtf_size_t index,
                                        AttributeModificationReason reason) {
@@ -36,7 +36,7 @@ index 10ea3db4c8986e523d27c2f1ec8dd066bbd1d4f7..94bfd014ed20f65d0e60a993b42acf97
    SECURITY_DCHECK(index < attributes.size());
  
    QualifiedName name = attributes[index].GetName();
-@@ -8372,11 +8371,21 @@ void Element::RemoveAttributeInternal(wtf_size_t index,
+@@ -8373,11 +8372,21 @@ void Element::RemoveAttributeInternal(wtf_size_t index,
      }
    }
  
@@ -60,7 +60,7 @@ index 10ea3db4c8986e523d27c2f1ec8dd066bbd1d4f7..94bfd014ed20f65d0e60a993b42acf97
  
    if (reason !=
        AttributeModificationReason::kBySynchronizationOfLazyAttribute) {
-@@ -13926,14 +13935,25 @@ ALWAYS_INLINE void Element::SetAttributeInternal(
+@@ -13927,14 +13936,25 @@ ALWAYS_INLINE void Element::SetAttributeInternal(
        DidModifyAttribute(existing_attribute_name, new_value, new_value, reason);
      }
    } else {

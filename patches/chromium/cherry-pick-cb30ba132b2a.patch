@@ -27,10 +27,10 @@ Cr-Commit-Position: refs/heads/main@{#1726725}
 Electron adaptation notes (45-x-y): paint_layer.cc conflicted on one line because the branch's UpdateCompositorFilterOperationsForBackdropFilter() reads GetLayoutObject().StyleRef() where upstream reads Style(); the branch accessor is kept and the fix's const qualifier and dirty-bit removals are applied as upstream. paint_layer.h and paint_property_tree_builder.cc applied cleanly.
 
 diff --git a/third_party/blink/renderer/core/paint/paint_layer.cc b/third_party/blink/renderer/core/paint/paint_layer.cc
-index afffc9ec8cd4cd3cbd7629049d2d09698dc352a2..9cb9242f8590734e06429e0361b4fd1c9d9a5b91 100644
+index 6667376ff0bea6f61cc2037ec7dc6e5d4a16e017..2872ae45b35a4fb0039011ad82d44cceb3753c08 100644
 --- a/third_party/blink/renderer/core/paint/paint_layer.cc
 +++ b/third_party/blink/renderer/core/paint/paint_layer.cc
-@@ -2574,7 +2574,7 @@ FilterOperations PaintLayer::FilterOperationsIncludingReflection() const {
+@@ -2567,7 +2567,7 @@ FilterOperations PaintLayer::FilterOperationsIncludingReflection() const {
  }
  
  void PaintLayer::UpdateCompositorFilterOperationsForFilter(
@@ -39,7 +39,7 @@ index afffc9ec8cd4cd3cbd7629049d2d09698dc352a2..9cb9242f8590734e06429e0361b4fd1c
    auto filter = FilterOperationsIncludingReflection();
    gfx::RectF reference_box = FilterReferenceBox();
  
-@@ -2595,16 +2595,14 @@ void PaintLayer::UpdateCompositorFilterOperationsForFilter(
+@@ -2588,16 +2588,14 @@ void PaintLayer::UpdateCompositorFilterOperationsForFilter(
                            style.UsedColorScheme(),
                            GetLayoutObject().IsInCanvasSubtree())
            .BuildFilterOperations(filter);
@@ -57,7 +57,7 @@ index afffc9ec8cd4cd3cbd7629049d2d09698dc352a2..9cb9242f8590734e06429e0361b4fd1c
      return;
    }
  
-@@ -2643,7 +2641,6 @@ void PaintLayer::UpdateCompositorFilterOperationsForBackdropFilter(
+@@ -2636,7 +2634,6 @@ void PaintLayer::UpdateCompositorFilterOperationsForBackdropFilter(
    // Note that |operations| may be empty here, if the |filter_operations| list
    // contains only invalid filters (e.g. invalid reference filters). See
    // https://crbug.com/983157 for details.

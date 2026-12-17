@@ -185,10 +185,10 @@ index 5b99f11aeef35b30a90ef3deba417ea7481d2d6b..091b9f7488c3921bbd6616d242d70ef7
    }
  
 diff --git a/test/mjsunit/mjsunit.status b/test/mjsunit/mjsunit.status
-index bdd275010691e5cd57d279839a1cad807254c6a7..a303f96c99ff0526e52f2caf55d8787d8026d342 100644
+index 797cb99e884eee4b8269d12be3923a03826dab0c..f269b7aee4a815e51121db143ddd1aace1d0561a 100644
 --- a/test/mjsunit/mjsunit.status
 +++ b/test/mjsunit/mjsunit.status
-@@ -3507,6 +3507,7 @@
+@@ -3509,6 +3509,7 @@
    # Requires test-only sync points
    'compiler/concurrent-string-ext-seq': [SKIP],
    'regress/regress-511263221': [SKIP],

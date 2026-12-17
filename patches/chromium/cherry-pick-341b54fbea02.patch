@@ -156,10 +156,10 @@ index 254dbc36dc9e00ba965a063fb5999bf8b4ee609d..eb214b4bddd265e04dfeb460d6175c0f
  
    // Propagate the need to notify ancestors down into any
 diff --git a/third_party/blink/renderer/platform/runtime_enabled_features.json5 b/third_party/blink/renderer/platform/runtime_enabled_features.json5
-index 1d9d53587ea4b0705a8e5a321eb610843359cc31..5e1a0456d9e6d841b2d2c06b87cd9d7fd15437cb 100644
+index ff69ec7a9352147886fc81ed9af18229f31793c3..03bd7e384647329768f54af2bc21a5d86a1c5c71 100644
 --- a/third_party/blink/renderer/platform/runtime_enabled_features.json5
 +++ b/third_party/blink/renderer/platform/runtime_enabled_features.json5
-@@ -3969,6 +3969,13 @@
+@@ -3980,6 +3980,13 @@
      {
        name: "LayoutIgnoreMarginsForSticky",
      },

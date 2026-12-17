@@ -39,7 +39,7 @@ Reviewed-by: Maggie Chen <magchen@chromium.org>
 Cr-Commit-Position: refs/heads/main@{#1744902}
 
 diff --git a/gpu/BUILD.gn b/gpu/BUILD.gn
-index 356628d7976e59898b008c713f0c788eaf52862c..922659787a10e5afc7aee98f698d0de31483128a 100644
+index 45fd0971bf91c68546cb3391455232f485161ff1..fa8c90583387f3530eb87d82bc0e0da68359155d 100644
 --- a/gpu/BUILD.gn
 +++ b/gpu/BUILD.gn
 @@ -431,8 +431,6 @@ test("gpu_unittests") {
@@ -60,7 +60,7 @@ index 356628d7976e59898b008c713f0c788eaf52862c..922659787a10e5afc7aee98f698d0de3
        "command_buffer/service/dawn_caching_interface_unittest.cc",
        "command_buffer/service/dawn_platform_unittest.cc",
        "command_buffer/service/gpu_persistent_cache_unittest.cc",
-@@ -685,6 +685,7 @@ test("gpu_unittests") {
+@@ -688,6 +688,7 @@ test("gpu_unittests") {
        "//third_party/dawn/src/dawn:cpp",
        "//third_party/dawn/src/dawn:proc",
        "//third_party/dawn/src/dawn/native",

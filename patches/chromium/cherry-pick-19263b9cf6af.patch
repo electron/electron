@@ -997,10 +997,10 @@ index 43d002822ea51c3ae4b2543897970eaecc837381..806b16a936acc974b991f1c2d6eeb8c1
  
    // Element overrides:
 diff --git a/third_party/blink/renderer/core/html/html_slot_element.cc b/third_party/blink/renderer/core/html/html_slot_element.cc
-index b2e169cb2afbc4af90ea52345efa114004ba57f0..5721e4faab4a4b87a9993943541f29d2b67683da 100644
+index 6256b0d26af438a54f37b699e284f12a33b4ba9b..0cc85b403fc86a273923711180a64eb32465aa59 100644
 --- a/third_party/blink/renderer/core/html/html_slot_element.cc
 +++ b/third_party/blink/renderer/core/html/html_slot_element.cc
-@@ -458,7 +458,7 @@ void HTMLSlotElement::AttachLayoutTreeForSlotChildren(AttachContext& context) {
+@@ -460,7 +460,7 @@ void HTMLSlotElement::AttachLayoutTreeForSlotChildren(AttachContext& context) {
    }
  }
  
@@ -1009,7 +1009,7 @@ index b2e169cb2afbc4af90ea52345efa114004ba57f0..5721e4faab4a4b87a9993943541f29d2
    if (SupportsAssignment()) {
      auto* host = OwnerShadowHost();
      // Defensive copy to prevent UAF from sync recalc. See crbug.com/497830330.
-@@ -475,7 +475,7 @@ void HTMLSlotElement::DetachLayoutTree(bool performing_reattach) {
+@@ -477,7 +477,7 @@ void HTMLSlotElement::DetachLayoutTree(bool performing_reattach) {
        //    calling DetachLayoutTree here would have incorrectly cleared those
        //    dirty bits.
        if (host == node->parentNode())
@@ -1018,7 +1018,7 @@ index b2e169cb2afbc4af90ea52345efa114004ba57f0..5721e4faab4a4b87a9993943541f29d2
      }
      // If `assigned_nodes_` was cleared during a state-preserving move (for
      // example, moving the host while slot assignment was dirty, or moving this
-@@ -485,8 +485,8 @@ void HTMLSlotElement::DetachLayoutTree(bool performing_reattach) {
+@@ -487,8 +487,8 @@ void HTMLSlotElement::DetachLayoutTree(bool performing_reattach) {
      // ancestor). Check that layout-tree parenting relationship explicitly
      // before detaching so unrelated children under other slots/wrappers are
      // left untouched. For display:contents children (which have no
@@ -1029,7 +1029,7 @@ index b2e169cb2afbc4af90ea52345efa114004ba57f0..5721e4faab4a4b87a9993943541f29d2
      // walking their descendants. Note that if two display:contents slots share
      // the same layout container and both lost their `assigned_nodes_`, this
      // can also detach unassigned children from the sibling slot, which is safe.
-@@ -505,13 +505,13 @@ void HTMLSlotElement::DetachLayoutTree(bool performing_reattach) {
+@@ -507,13 +507,13 @@ void HTMLSlotElement::DetachLayoutTree(bool performing_reattach) {
            if (has_display_contents ||
                (child_layout_object &&
                 child_layout_object->IsDescendantOf(slot_layout_container))) {
@@ -1046,7 +1046,7 @@ index b2e169cb2afbc4af90ea52345efa114004ba57f0..5721e4faab4a4b87a9993943541f29d2
  
  void HTMLSlotElement::RebuildDistributedChildrenLayoutTrees(
 diff --git a/third_party/blink/renderer/core/html/html_slot_element.h b/third_party/blink/renderer/core/html/html_slot_element.h
-index 8c05c46d3cf481b0d319b340862f778d28004318..1cb783c288b94257a901b0403ba4e093dcf67406 100644
+index 95ac72b5494db7ca839ac81b763fbee1bcc81eb3..58b0f8e6ba731fdd41170e43acff9f59825397b9 100644
 --- a/third_party/blink/renderer/core/html/html_slot_element.h
 +++ b/third_party/blink/renderer/core/html/html_slot_element.h
 @@ -95,7 +95,7 @@ class CORE_EXPORT HTMLSlotElement final : public HTMLElement {

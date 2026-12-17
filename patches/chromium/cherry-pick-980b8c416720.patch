@@ -183,10 +183,10 @@ index 41927278f8d47a01d3e3feb495def0dde432f638..210357f0f5355d62b76693dc9205fbc5
    unsigned being_destroyed_ : 1 = false;
  
 diff --git a/third_party/blink/renderer/platform/runtime_enabled_features.json5 b/third_party/blink/renderer/platform/runtime_enabled_features.json5
-index 304684b6832d76c5bd3068566a7c002c2f61b362..488de41568051da494b974a13ba3efbd85afa79f 100644
+index 66e15b8e2e867bd62cef474e52ccb7dfdfad5a09..97cabe72c0c77a979bd86fca0111c59bca3905ed 100644
 --- a/third_party/blink/renderer/platform/runtime_enabled_features.json5
 +++ b/third_party/blink/renderer/platform/runtime_enabled_features.json5
-@@ -5257,6 +5257,12 @@
+@@ -5277,6 +5277,12 @@
        name: "ReduceUserAgentMinorVersion",
        status: "stable",
      },

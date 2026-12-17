@@ -24,10 +24,10 @@ Commit-Queue: Mike West <mkwst@chromium.org>
 Cr-Commit-Position: refs/heads/main@{#1730122}
 
 diff --git a/content/browser/renderer_host/render_frame_host_impl.cc b/content/browser/renderer_host/render_frame_host_impl.cc
-index fd0a06d6e3c59556115aab9a99b7e4d4f1eefcc6..7f94f95068f108347ec8812462326312f41c72f9 100644
+index 0ab78a10989fef2ba932416476ff998e63672d1e..9dda6630167e9f3eeb5c39b891e38fb2aca5c670 100644
 --- a/content/browser/renderer_host/render_frame_host_impl.cc
 +++ b/content/browser/renderer_host/render_frame_host_impl.cc
-@@ -8916,8 +8916,10 @@ void RenderFrameHostImpl::SetVirtualKeyboardMode(
+@@ -8974,8 +8974,10 @@ void RenderFrameHostImpl::SetVirtualKeyboardMode(
  #if BUILDFLAG(IS_ANDROID)
  void RenderFrameHostImpl::UpdateUserGestureCarryoverInfo() {
    // This should not occur for prerenders but may occur for pages in
@@ -41,10 +41,10 @@ index fd0a06d6e3c59556115aab9a99b7e4d4f1eefcc6..7f94f95068f108347ec8812462326312
    }
    delegate_->UpdateUserGestureCarryoverInfo();
 diff --git a/content/browser/renderer_host/render_frame_host_impl_unittest.cc b/content/browser/renderer_host/render_frame_host_impl_unittest.cc
-index 30097fac06e1c13c11895c5dc6bcbda10a84fda7..75aecf7f10492726aaff9576549024ac4a309c20 100644
+index 51d6b1fe42224724f7c04d4c830aa632d85aa01f..72c0eed257b118456d6af8364adbd4796306f7e2 100644
 --- a/content/browser/renderer_host/render_frame_host_impl_unittest.cc
 +++ b/content/browser/renderer_host/render_frame_host_impl_unittest.cc
-@@ -1444,6 +1444,9 @@ class MockWebContentsDelegate : public WebContentsDelegate {
+@@ -1446,6 +1446,9 @@ class MockWebContentsDelegate : public WebContentsDelegate {
    MOCK_METHOD(void,
                OnTextCopiedToClipboard,
                (RenderFrameHost*, std::u16string));
@@ -54,8 +54,8 @@ index 30097fac06e1c13c11895c5dc6bcbda10a84fda7..75aecf7f10492726aaff9576549024ac
  };
  
  }  // namespace
-@@ -2056,4 +2059,38 @@ TEST_F(RenderFrameHostImplTest,
-   EXPECT_EQ(kDefaultPolicies, policies);
+@@ -2141,4 +2144,38 @@ TEST_F(RenderFrameHostImplTest,
+               testing::ElementsAre(url::kDataScheme));
  }
  
 +#if BUILDFLAG(IS_ANDROID)

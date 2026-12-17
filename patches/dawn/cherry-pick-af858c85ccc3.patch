@@ -131,7 +131,7 @@ index 10732bf35ca60ffec42de72ac04efb4b87207630..2e93894ddfd1355b42e13cb22bf4e288
                                                          blockInfo);
                  return {};
 diff --git a/src/dawn/native/Toggles.cpp b/src/dawn/native/Toggles.cpp
-index b10a3053af4831fe570aaa8d141bfc8df5996496..00b35a33b68db101955c5207d6af2bb09353b1c7 100644
+index bfac877438aa6159b9d8df97b2a02dad653c1fdf..5794c6d8d2b74c6601c4e3e3ba805825ba8898c4 100644
 --- a/src/dawn/native/Toggles.cpp
 +++ b/src/dawn/native/Toggles.cpp
 @@ -527,13 +527,6 @@ static constexpr ToggleEnumAndInfoList kToggleNameAndInfoList = {{
@@ -149,7 +149,7 @@ index b10a3053af4831fe570aaa8d141bfc8df5996496..00b35a33b68db101955c5207d6af2bb0
       {"gl_use_array_length_from_immediate",
        "Use immediate data to replace arrayLength() function calls of dynamic storage buffers. "
 diff --git a/src/dawn/native/Toggles.h b/src/dawn/native/Toggles.h
-index c5da2317e60543c5fb18289464a30dca3ce10531..2253b1242751d0cf83264f02ac0c83d2e40dd6a7 100644
+index 8645f6b398313c1dab3d7020ccc169a7c0d7dca4..c90648a631b6e14d7a0e35c6851f1f52a3c3e305 100644
 --- a/src/dawn/native/Toggles.h
 +++ b/src/dawn/native/Toggles.h
 @@ -131,7 +131,6 @@ enum class Toggle {
@@ -204,11 +204,11 @@ index 518b79560298572ea6bcc72ab2c1fdc5fc17fde0..490ab2ad3a76581660c66b383438eba6
  
      // Enable the integer range analysis for shader robustness by default if the corresponding
 diff --git a/src/dawn/native/opengl/PhysicalDeviceGL.cpp b/src/dawn/native/opengl/PhysicalDeviceGL.cpp
-index 6af52899a934df2c5d56d5e04d7085c14850c2ba..228c4725a3bb7a5eb187e7599bdba04a679c358a 100644
+index 038292b993d9fc2ee9f7940a1d0346320e2f8e7c..96039a95e56c44d73ea26752c1329f299ddccc16 100644
 --- a/src/dawn/native/opengl/PhysicalDeviceGL.cpp
 +++ b/src/dawn/native/opengl/PhysicalDeviceGL.cpp
-@@ -525,15 +525,6 @@ void PhysicalDevice::SetupBackendDeviceToggles(dawn::platform::Platform* platfor
-     deviceToggles->Default(Toggle::Limit3DTexturePotFootprintTo4GB,
+@@ -530,15 +530,6 @@ void PhysicalDevice::SetupBackendDeviceToggles(dawn::platform::Platform* platfor
+     deviceToggles->Default(Toggle::GLLimitStorageBufferKeyLength,
                             mVendorId == gpu_info::kVendorID_ImgTec);
  
 -    // Workaround hardware/driver limitations on ARM Mali (crbug.com/569161611),
@@ -224,10 +224,10 @@ index 6af52899a934df2c5d56d5e04d7085c14850c2ba..228c4725a3bb7a5eb187e7599bdba04a
      // platform feature is enabled.
      deviceToggles->Default(
 diff --git a/src/dawn/native/vulkan/PhysicalDeviceVk.cpp b/src/dawn/native/vulkan/PhysicalDeviceVk.cpp
-index 36258729b76a4d7bac5cd9b0bc3277e0383b33d7..4a92cc3fc2147f316b878860bedf207679a65941 100644
+index c5b751800db3e1a9c1879cc5200ba403425a6897..58f0ad4e05f60a87091170097e5be1adc9acfc40 100644
 --- a/src/dawn/native/vulkan/PhysicalDeviceVk.cpp
 +++ b/src/dawn/native/vulkan/PhysicalDeviceVk.cpp
-@@ -1166,14 +1166,6 @@ void PhysicalDevice::SetupBackendDeviceToggles(dawn::platform::Platform* platfor
+@@ -1177,14 +1177,6 @@ void PhysicalDevice::SetupBackendDeviceToggles(dawn::platform::Platform* platfor
          deviceToggles->Default(Toggle::VulkanForceAlphaWriteForAlphaToCoverage, true);
      }
  

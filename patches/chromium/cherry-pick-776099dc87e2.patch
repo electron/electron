@@ -162,10 +162,10 @@ index 86c0846e7a1caf01b1a0eff5b13cc1840c033944..396d00dc14b2e178f7a894a6a31e1cd0
    std::unique_ptr<GPUTracer> gpu_tracer_;
    int gpu_trace_level_;
 diff --git a/gpu/command_buffer/service/gles2_cmd_decoder_passthrough_doers.cc b/gpu/command_buffer/service/gles2_cmd_decoder_passthrough_doers.cc
-index 815aaae492551a08535a1ed9608f4fda23a58b13..6d166c4743f052b6499015eaded0c57339a61132 100644
+index 30f7ed060e6f5bc6ea4c1334e7ffe5739aee7987..7efb1ee62345f44a7d3d6f0b695e680f25b78338 100644
 --- a/gpu/command_buffer/service/gles2_cmd_decoder_passthrough_doers.cc
 +++ b/gpu/command_buffer/service/gles2_cmd_decoder_passthrough_doers.cc
-@@ -2275,10 +2275,13 @@ error::Error GLES2DecoderPassthroughImpl::DoWritePixelsYUVINTERNAL(
+@@ -2307,10 +2307,13 @@ error::Error GLES2DecoderPassthroughImpl::DoWritePixelsYUVINTERNAL(
        return error::kNoError;
      }
    }
@@ -182,7 +182,7 @@ index 815aaae492551a08535a1ed9608f4fda23a58b13..6d166c4743f052b6499015eaded0c573
  
    if (src_yuv_plane_config > static_cast<int>(SkYUVAInfo::PlaneConfig::kLast)) {
      InsertError(GL_INVALID_ENUM,
-@@ -2481,9 +2484,13 @@ error::Error GLES2DecoderPassthroughImpl::DoReadbackARGBImagePixelsINTERNAL(
+@@ -2513,9 +2516,13 @@ error::Error GLES2DecoderPassthroughImpl::DoReadbackARGBImagePixelsINTERNAL(
        return error::kNoError;
      }
    }
@@ -199,7 +199,7 @@ index 815aaae492551a08535a1ed9608f4fda23a58b13..6d166c4743f052b6499015eaded0c573
  
    if (dst_sk_color_type > kLastEnum_SkColorType) {
      InsertError(GL_INVALID_ENUM,
-@@ -4840,9 +4847,13 @@ error::Error GLES2DecoderPassthroughImpl::DoCopySharedImageINTERNAL(
+@@ -4884,9 +4891,13 @@ error::Error GLES2DecoderPassthroughImpl::DoCopySharedImageINTERNAL(
        return error::kNoError;
      }
    }
@@ -216,7 +216,7 @@ index 815aaae492551a08535a1ed9608f4fda23a58b13..6d166c4743f052b6499015eaded0c573
    CopySharedImageHelper helper(group_->shared_image_representation_factory(),
                                 lazy_context_->shared_context_state());
    auto result = helper.CopySharedImage(xoffset, yoffset, x, y, width, height,
-@@ -4870,9 +4881,13 @@ error::Error GLES2DecoderPassthroughImpl::DoCopySharedImageToTextureINTERNAL(
+@@ -4914,9 +4925,13 @@ error::Error GLES2DecoderPassthroughImpl::DoCopySharedImageToTextureINTERNAL(
        return error::kNoError;
      }
    }

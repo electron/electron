@@ -35,7 +35,7 @@ bool-vector polyfill tests; the unrelated ConstantOOBIndex/NegativeIndex
 robustness tests from the upstream pre-image were not added.
 
 diff --git a/src/dawn/native/Toggles.cpp b/src/dawn/native/Toggles.cpp
-index 74e3da13e8a3383c03b71ce107436f2251acf9c5..ef0b8ee5175a29897ed083b6126391f7edf7e02f 100644
+index 7a7f3c76e57a9c153a9a4043f30f481ff8b42236..1a32f7df01a36bfdd146b4717dbdcf05e5dfe314 100644
 --- a/src/dawn/native/Toggles.cpp
 +++ b/src/dawn/native/Toggles.cpp
 @@ -956,6 +956,11 @@ static constexpr ToggleEnumAndInfoList kToggleNameAndInfoList = {{
@@ -51,7 +51,7 @@ index 74e3da13e8a3383c03b71ce107436f2251acf9c5..ef0b8ee5175a29897ed083b6126391f7
       {"polyfill_bool_vec_dynamic_store",
        "Workaround a driver bug on some Intel GPUs where dynamic component stores on "
 diff --git a/src/dawn/native/Toggles.h b/src/dawn/native/Toggles.h
-index 21c417e5dd9543c6d42f360c7a38817d8af36175..a4fdbd8ce7999d691f98aac11eae0896da864e3d 100644
+index b46ed92be0b16187cd6947370b200c46a13ab121..72f3020ff5198d162ab6317cde0006d8c351b26d 100644
 --- a/src/dawn/native/Toggles.h
 +++ b/src/dawn/native/Toggles.h
 @@ -231,6 +231,7 @@ enum class Toggle {
@@ -63,11 +63,11 @@ index 21c417e5dd9543c6d42f360c7a38817d8af36175..a4fdbd8ce7999d691f98aac11eae0896
      VulkanRelaxMaxInterStageShaderVariables,
      Limit3DTexturePotFootprintTo4GB,
 diff --git a/src/dawn/native/opengl/PhysicalDeviceGL.cpp b/src/dawn/native/opengl/PhysicalDeviceGL.cpp
-index 5824fed213ede7a1cf6725f385325149af5b840c..7b4fc2e739402745aa2bfe68a4f9faaacd329e8a 100644
+index 4056782bfd3b66e8239e3ee56e209f09fd35ebbb..230f0e6ecdc8ae8f47c934f5ebbcfa8cc05d8e66 100644
 --- a/src/dawn/native/opengl/PhysicalDeviceGL.cpp
 +++ b/src/dawn/native/opengl/PhysicalDeviceGL.cpp
-@@ -529,6 +529,11 @@ void PhysicalDevice::SetupBackendDeviceToggles(dawn::platform::Platform* platfor
-     deviceToggles->Default(Toggle::Limit3DTexturePotFootprintTo4GB,
+@@ -534,6 +534,11 @@ void PhysicalDevice::SetupBackendDeviceToggles(dawn::platform::Platform* platfor
+     deviceToggles->Default(Toggle::GLLimitStorageBufferKeyLength,
                             mVendorId == gpu_info::kVendorID_ImgTec);
  
 +    // crbug.com/587337006: Qualcomm's shader compiler fails on some dynamically indexed reads of
@@ -79,7 +79,7 @@ index 5824fed213ede7a1cf6725f385325149af5b840c..7b4fc2e739402745aa2bfe68a4f9faaa
      // platform feature is enabled.
      deviceToggles->Default(
 diff --git a/src/dawn/native/opengl/ShaderModuleGL.cpp b/src/dawn/native/opengl/ShaderModuleGL.cpp
-index 35608322009d8a6c2b9e588839af627cd45e2692..d58f84d8b0a89558fb94d3dca09337f719f55e6f 100644
+index d3d80ab8dedb38320dea22d2040315a8b9e8a508..ff079c4e310900c7fbcdb0823360b50d138db53f 100644
 --- a/src/dawn/native/opengl/ShaderModuleGL.cpp
 +++ b/src/dawn/native/opengl/ShaderModuleGL.cpp
 @@ -431,6 +431,9 @@ ResultOrError<GLuint> ShaderModule::CompileShader(
@@ -89,11 +89,11 @@ index 35608322009d8a6c2b9e588839af627cd45e2692..d58f84d8b0a89558fb94d3dca09337f7
 +    req.tintOptions.workarounds.polyfill_bool_vec_dynamic_load =
 +        GetDevice()->IsToggleEnabled(Toggle::PolyfillBoolVecDynamicLoad);
 +
-     // If the size or alignment of the vertex and fragment stage immediate variables differ (e.g.,
-     // the vertex shader immediates contain a vec4 and the fragment shader do not), the generated
-     // structs may have differing alignment or size, and GLSL will give an error at link time. Count
+     req.tintOptions.workarounds.limit_storage_buffer_key_length =
+         GetDevice()->IsToggleEnabled(Toggle::GLLimitStorageBufferKeyLength);
+ 
 diff --git a/src/dawn/native/vulkan/PhysicalDeviceVk.cpp b/src/dawn/native/vulkan/PhysicalDeviceVk.cpp
-index 4a92cc3fc2147f316b878860bedf207679a65941..9583cfa6fe6ca47dba1e3ae24c9db02bd417bc64 100644
+index 58f0ad4e05f60a87091170097e5be1adc9acfc40..6a5c83bb3a318dc90cda54d977c299ee0376265b 100644
 --- a/src/dawn/native/vulkan/PhysicalDeviceVk.cpp
 +++ b/src/dawn/native/vulkan/PhysicalDeviceVk.cpp
 @@ -1083,6 +1083,11 @@ void PhysicalDevice::SetupBackendDeviceToggles(dawn::platform::Platform* platfor
@@ -109,7 +109,7 @@ index 4a92cc3fc2147f316b878860bedf207679a65941..9583cfa6fe6ca47dba1e3ae24c9db02b
  
      if (IsPixel10() || IsAndroidSamsung()) {
 diff --git a/src/dawn/native/vulkan/ShaderModuleVk.cpp b/src/dawn/native/vulkan/ShaderModuleVk.cpp
-index f8b862387a77769f7209bb1a8c65b68add051c24..6ecde92caf3a8fd80157649169125b4e0028cd03 100644
+index ed111b92321e048341ce9a616cc143f343a54661..0ed0b395503b8aecfd50501531f908466d1e7895 100644
 --- a/src/dawn/native/vulkan/ShaderModuleVk.cpp
 +++ b/src/dawn/native/vulkan/ShaderModuleVk.cpp
 @@ -364,6 +364,8 @@ ResultOrError<ShaderModule::ModuleAndSpirv> ShaderModule::GetHandleAndSpirv(
@@ -120,7 +120,7 @@ index f8b862387a77769f7209bb1a8c65b68add051c24..6ecde92caf3a8fd80157649169125b4e
 +        GetDevice()->IsToggleEnabled(Toggle::PolyfillBoolVecDynamicLoad);
      req.tintOptions.workarounds.polyfill_bool_vec_dynamic_store =
          GetDevice()->IsToggleEnabled(Toggle::PolyfillBoolVecDynamicStore);
- 
+     req.tintOptions.workarounds.fork_explicit_layout_matrix_structs =
 diff --git a/src/dawn/tests/end2end/PolyfillBuiltinSimpleTests.cpp b/src/dawn/tests/end2end/PolyfillBuiltinSimpleTests.cpp
 index d83e09e5af76ce48f4468d4bd3370cc06b0a4f77..9c9e70750bc83442a2792f29ce9b25fa7c6ff6e1 100644
 --- a/src/dawn/tests/end2end/PolyfillBuiltinSimpleTests.cpp
@@ -711,52 +711,28 @@ index 088534082ab8e7eecc175b77ac0031a00eda7485..4639423f474603ba97a7711abe37ce07
  }  // namespace
  }  // namespace tint::glsl::writer
 diff --git a/src/tint/lang/glsl/writer/common/options.h b/src/tint/lang/glsl/writer/common/options.h
-index dd78b1b1fd733c599bfa67f5372f126c46aa87f6..5b5458f11d6f399d14322a8ac1cad02e6d0196c3 100644
+index f260ef68aabed1a61fb04b3a8545105a14cbb5c1..cf6a2cdaa4a97b5fd61cd23092ac82561b0e18bd 100644
 --- a/src/tint/lang/glsl/writer/common/options.h
 +++ b/src/tint/lang/glsl/writer/common/options.h
-@@ -139,6 +139,24 @@ struct Options {
-     /// Copy constructor
-     Options(const Options&);
+@@ -146,13 +146,17 @@ struct Options {
+         // structure in writer_fuzz.cc (if fuzzing is desired).                                  //
+         ///////////////////////////////////////////////////////////////////////////////////////////
  
-+    /// The set of options which control workarounds for driver issues.
-+    struct Workarounds {
-+        ///////////////////////////////////////////////////////////////////////////////////////////
-+        // NOTE: When adding a new option here, it should also be added to the FuzzedOptions     //
-+        // structure in writer_fuzz.cc (if fuzzing is desired).                                  //
-+        ///////////////////////////////////////////////////////////////////////////////////////////
-+
 +        /// Set to `true` to polyfill dynamic component loads on boolean vectors with constant
 +        /// element extractions and a branchless scalar select chain.
 +        bool polyfill_bool_vec_dynamic_load = false;
 +
-+        /// Reflect the fields of this class so that it can be used by tint::ForeachField()
-+        TINT_REFLECT(Workarounds, polyfill_bool_vec_dynamic_load);
-+        TINT_REFLECT_HASH_CODE(Workarounds);
-+
-+        bool operator==(const Workarounds&) const = default;
-+    };
-+
-     ///////////////////////////////////////////////////////////////////////////////////////////
-     // NOTE: When adding a new option here, it should also be added to the FuzzedOptions     //
-     // structure in writer_fuzz.cc (if fuzzing is desired).                                  //
-@@ -177,6 +195,9 @@ struct Options {
-     /// Set to `true` if the driver supports the GL_EXT_conservative_depth extension.
-     bool has_gl_ext_conservative_depth = false;
+         /// Set to `true` to reject storage buffers whose estimated serialized member key length
+         /// exceeds 31 bytes to work around buffer truncation and stack buffer overflow bugs in the
+         /// PowerVR GLSL compiler (crbug.com/588864303).
+         bool limit_storage_buffer_key_length = false;
  
-+    /// Options used to specify workarounds for driver issues.
-+    Workarounds workarounds;
-+
-     /// The entry point name to emit
-     std::string entry_point_name;
+         /// Reflect the fields of this class so that it can be used by tint::ForeachField()
+-        TINT_REFLECT(Workarounds, limit_storage_buffer_key_length);
++        TINT_REFLECT(Workarounds, polyfill_bool_vec_dynamic_load, limit_storage_buffer_key_length);
+         TINT_REFLECT_HASH_CODE(Workarounds);
  
-@@ -228,6 +249,7 @@ struct Options {
-                  disable_polyfill_integer_div_mod,
-                  use_uniform_buffers,
-                  has_gl_ext_conservative_depth,
-+                 workarounds,
-                  entry_point_name,
-                  version,
-                  minimum_immediate_size,
+         bool operator==(const Workarounds&) const = default;
 diff --git a/src/tint/lang/glsl/writer/raise/raise.cc b/src/tint/lang/glsl/writer/raise/raise.cc
 index 7acf314ae9ed0db0fe65220b9d085c7a927470ac..42252359c015d9997cb90c5d263ff83b5e872f05 100644
 --- a/src/tint/lang/glsl/writer/raise/raise.cc
@@ -783,7 +759,7 @@ index 7acf314ae9ed0db0fe65220b9d085c7a927470ac..42252359c015d9997cb90c5d263ff83b
      // Must come after zero-init as it will add builtins
      TINT_CHECK_RESULT(raise::BuiltinPolyfill(module));
 diff --git a/src/tint/lang/glsl/writer/writer_fuzz.cc b/src/tint/lang/glsl/writer/writer_fuzz.cc
-index fe6adf434b9195d2a12e2c3ef29bba09c747768e..4c51ecd4f55e5cc18a9e976b31ec87c65aedd019 100644
+index 03ea27792962b89b026026f41e8fe93ab39e23d5..7965cd2169bffa5b93010d85f75711d3115bf5a4 100644
 --- a/src/tint/lang/glsl/writer/writer_fuzz.cc
 +++ b/src/tint/lang/glsl/writer/writer_fuzz.cc
 @@ -52,6 +52,7 @@ struct FuzzedOptions {
@@ -791,27 +767,25 @@ index fe6adf434b9195d2a12e2c3ef29bba09c747768e..4c51ecd4f55e5cc18a9e976b31ec87c6
      SubstituteOverridesConfig substitute_overrides_config;
      bool has_gl_ext_conservative_depth;
 +    bool polyfill_bool_vec_dynamic_load;
+     bool limit_storage_buffer_key_length;
  
      /// Reflect the fields of this class so that it can be used by tint::ForeachField()
-     TINT_REFLECT(FuzzedOptions,
-@@ -63,7 +64,8 @@ struct FuzzedOptions {
-                  use_array_length_from_immediate,
+@@ -65,6 +66,7 @@ struct FuzzedOptions {
                   bgra_swizzle_locations,
                   substitute_overrides_config,
--                 has_gl_ext_conservative_depth);
-+                 has_gl_ext_conservative_depth,
-+                 polyfill_bool_vec_dynamic_load);
+                  has_gl_ext_conservative_depth,
++                 polyfill_bool_vec_dynamic_load,
+                  limit_storage_buffer_key_length);
      TINT_REFLECT_HASH_CODE(FuzzedOptions);
  };
- 
-@@ -107,6 +109,8 @@ Result<SuccessType> IRFuzzer(core::ir::Module& module,
+@@ -109,6 +111,8 @@ Result<SuccessType> IRFuzzer(core::ir::Module& module,
      options.bgra_swizzle_locations = fuzzed_options.bgra_swizzle_locations;
      options.substitute_overrides_config = fuzzed_options.substitute_overrides_config;
      options.has_gl_ext_conservative_depth = fuzzed_options.has_gl_ext_conservative_depth;
 +    options.workarounds.polyfill_bool_vec_dynamic_load =
 +        fuzzed_options.polyfill_bool_vec_dynamic_load;
- 
-     options.version = Version(Version::Standard::kES, 3, 1);
+     options.workarounds.limit_storage_buffer_key_length =
+         fuzzed_options.limit_storage_buffer_key_length;
  
 diff --git a/src/tint/lang/spirv/writer/access_test.cc b/src/tint/lang/spirv/writer/access_test.cc
 index 610de17ffc4b9fb1bdb9cfd8af893a31df1dce0e..432ee64899b17c6932e27bec2cfef652f793adf5 100644
@@ -855,7 +829,7 @@ index 610de17ffc4b9fb1bdb9cfd8af893a31df1dce0e..432ee64899b17c6932e27bec2cfef652
  }  // namespace
  }  // namespace tint::spirv::writer
 diff --git a/src/tint/lang/spirv/writer/common/options.h b/src/tint/lang/spirv/writer/common/options.h
-index d108fb4615db22fe260b6ef0caa9c9d84d4c73c7..32ba5fc1478a19d39429f94cf9f2869b9707ed5d 100644
+index 246e65cef64578625ba06674413748fa89839ae7..f0f660a1ab490743d316f0b40cdefb0515ae1e46 100644
 --- a/src/tint/lang/spirv/writer/common/options.h
 +++ b/src/tint/lang/spirv/writer/common/options.h
 @@ -150,6 +150,10 @@ struct Options {
@@ -869,16 +843,16 @@ index d108fb4615db22fe260b6ef0caa9c9d84d4c73c7..32ba5fc1478a19d39429f94cf9f2869b
          /// Set to `true` to polyfill dynamic component stores on boolean vectors with a branchless
          /// select-based whole vector write operation.
          bool polyfill_bool_vec_dynamic_store = false;
-@@ -176,6 +180,7 @@ struct Options {
+@@ -185,6 +189,7 @@ struct Options {
                       collapse_subgroup_min_max,
                       replace_workgroup_atomic_store_with_exchange,
                       replace_unsigned_compare_zero,
 +                     polyfill_bool_vec_dynamic_load,
                       polyfill_bool_vec_dynamic_store,
-                      guard_sample_rate_fragment_shaders);
-     };
+                      guard_sample_rate_fragment_shaders,
+                      fork_explicit_layout_matrix_structs,
 diff --git a/src/tint/lang/spirv/writer/raise/raise.cc b/src/tint/lang/spirv/writer/raise/raise.cc
-index 0742d0d4bd3ad71e596b2cbbfb24f520898ac731..96a8d96a88c41815d5c742d43ae40f47901547f6 100644
+index d80290be8a7f61b8a97c0a4742959235bffa9ba0..8e7a4227d1d56399c058445c402d208924e2af74 100644
 --- a/src/tint/lang/spirv/writer/raise/raise.cc
 +++ b/src/tint/lang/spirv/writer/raise/raise.cc
 @@ -41,6 +41,7 @@
@@ -889,7 +863,7 @@ index 0742d0d4bd3ad71e596b2cbbfb24f520898ac731..96a8d96a88c41815d5c742d43ae40f47
  #include "src/tint/lang/core/ir/transform/polyfill_bool_vector_dynamic_stores.h"
  #include "src/tint/lang/core/ir/transform/prepare_immediate_data.h"
  #include "src/tint/lang/core/ir/transform/preserve_padding.h"
-@@ -215,6 +216,12 @@ Result<SuccessType> Raise(core::ir::Module& module, const Options& options) {
+@@ -232,6 +233,12 @@ Result<SuccessType> Raise(core::ir::Module& module, const Options& options) {
          TINT_CHECK_RESULT(core::ir::transform::CollapseSubgroupMinMax(module));
      }
  
@@ -903,28 +877,26 @@ index 0742d0d4bd3ad71e596b2cbbfb24f520898ac731..96a8d96a88c41815d5c742d43ae40f47
          TINT_CHECK_RESULT(core::ir::transform::PolyfillBoolVectorDynamicStores(module));
      }
 diff --git a/src/tint/lang/spirv/writer/writer_fuzz.cc b/src/tint/lang/spirv/writer/writer_fuzz.cc
-index de77acdd7b0590215e7b7b7ce59aff4ea2c2f755..14aa0c843ff2499b9319cdf5520effea06af15d2 100644
+index 5b56af0cbac1d884fe72409b666e5906b6112dd9..7c05136236ffb7af0316b09addaf4d7c15080992 100644
 --- a/src/tint/lang/spirv/writer/writer_fuzz.cc
 +++ b/src/tint/lang/spirv/writer/writer_fuzz.cc
-@@ -91,6 +91,7 @@ struct FuzzedOptions {
+@@ -93,6 +93,7 @@ struct FuzzedOptions {
+     bool collapse_subgroup_min_max;
+     bool replace_workgroup_atomic_store_with_exchange;
      bool replace_unsigned_compare_zero;
++    bool polyfill_bool_vec_dynamic_load;
      bool polyfill_bool_vec_dynamic_store;
      bool guard_sample_rate_fragment_shaders;
-+    bool polyfill_bool_vec_dynamic_load;
- 
-     /// Reflect the fields of this class so that it can be used by tint::ForeachField()
-     TINT_REFLECT(FuzzedOptions,
-@@ -131,7 +132,8 @@ struct FuzzedOptions {
+     bool fork_explicit_layout_matrix_structs;
+@@ -136,6 +137,7 @@ struct FuzzedOptions {
+                  collapse_subgroup_min_max,
                   replace_workgroup_atomic_store_with_exchange,
                   replace_unsigned_compare_zero,
++                 polyfill_bool_vec_dynamic_load,
                   polyfill_bool_vec_dynamic_store,
--                 guard_sample_rate_fragment_shaders);
-+                 guard_sample_rate_fragment_shaders,
-+                 polyfill_bool_vec_dynamic_load);
-     TINT_REFLECT_HASH_CODE(FuzzedOptions);
- };
- 
-@@ -363,6 +365,8 @@ Result<SuccessType> IRFuzzer(core::ir::Module& module,
+                  guard_sample_rate_fragment_shaders,
+                  fork_explicit_layout_matrix_structs,
+@@ -371,6 +373,8 @@ Result<SuccessType> IRFuzzer(core::ir::Module& module,
          fuzzed_options.replace_workgroup_atomic_store_with_exchange;
      options.workarounds.replace_unsigned_compare_zero =
          fuzzed_options.replace_unsigned_compare_zero;

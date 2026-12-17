@@ -71,7 +71,7 @@ index 0bfb676b971b2bfce8d0bf05236eb6b182ae4f10..800ce320aa35eaf3063817523a05ad38
                                                  const BufferCopy& bufferCopy,
                                                  const TypedTexelBlockInfo& blockInfo);
 diff --git a/src/dawn/native/Toggles.cpp b/src/dawn/native/Toggles.cpp
-index f8aeaf1df9486caa9ebc1592886193b3329a20c7..b10a3053af4831fe570aaa8d141bfc8df5996496 100644
+index dacb4e0e5cc86152833828aef7258d99323d92ca..bfac877438aa6159b9d8df97b2a02dad653c1fdf 100644
 --- a/src/dawn/native/Toggles.cpp
 +++ b/src/dawn/native/Toggles.cpp
 @@ -530,8 +530,9 @@ static constexpr ToggleEnumAndInfoList kToggleNameAndInfoList = {{
@@ -119,11 +119,11 @@ index c5cf13fe1be68ae4eb5257850e9cbce153cbcca2..518b79560298572ea6bcc72ab2c1fdc5
  
      // Enable the integer range analysis for shader robustness by default if the corresponding
 diff --git a/src/dawn/native/opengl/PhysicalDeviceGL.cpp b/src/dawn/native/opengl/PhysicalDeviceGL.cpp
-index df3b8db241ef253bfe3c0a15eccfcfc2a84a3e44..9a360fb0414ddc9f79e587ffeb9f72930ca8951b 100644
+index ff97565a65d33dfeb7c56c1022ec2d5121180ef4..e0ec3105860c2911e9e4d0293559bc5bdfe019ec 100644
 --- a/src/dawn/native/opengl/PhysicalDeviceGL.cpp
 +++ b/src/dawn/native/opengl/PhysicalDeviceGL.cpp
-@@ -521,6 +521,15 @@ void PhysicalDevice::SetupBackendDeviceToggles(dawn::platform::Platform* platfor
-     deviceToggles->Default(Toggle::Limit3DTexturePotFootprintTo4GB,
+@@ -526,6 +526,15 @@ void PhysicalDevice::SetupBackendDeviceToggles(dawn::platform::Platform* platfor
+     deviceToggles->Default(Toggle::GLLimitStorageBufferKeyLength,
                             mVendorId == gpu_info::kVendorID_ImgTec);
  
 +    // Workaround hardware/driver limitations on ARM Mali (crbug.com/569161611),
@@ -139,10 +139,10 @@ index df3b8db241ef253bfe3c0a15eccfcfc2a84a3e44..9a360fb0414ddc9f79e587ffeb9f7293
      // platform feature is enabled.
      deviceToggles->Default(
 diff --git a/src/dawn/native/vulkan/PhysicalDeviceVk.cpp b/src/dawn/native/vulkan/PhysicalDeviceVk.cpp
-index 18fba1e4916ef16ac4a1c67982aaf128a6747cfd..5c141387679f61093f36f5fc87914e519f59b876 100644
+index 3ca6d463bc54ab639241fa8d72bbb0b6bafed6fe..97707c5940900d3de4932edff7a3455ac644d12c 100644
 --- a/src/dawn/native/vulkan/PhysicalDeviceVk.cpp
 +++ b/src/dawn/native/vulkan/PhysicalDeviceVk.cpp
-@@ -1166,9 +1166,11 @@ void PhysicalDevice::SetupBackendDeviceToggles(dawn::platform::Platform* platfor
+@@ -1177,9 +1177,11 @@ void PhysicalDevice::SetupBackendDeviceToggles(dawn::platform::Platform* platfor
          deviceToggles->Default(Toggle::VulkanForceAlphaWriteForAlphaToCoverage, true);
      }
  

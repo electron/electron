@@ -447,10 +447,10 @@ index df08043458dbf768619b0391a5b148845d7175c7..4e7073fe5f567902aa77fb9e2be2a89b
      }
      if (waiting_for_previous_frame_render_) {
 diff --git a/third_party/blink/renderer/platform/graphics/gpu/xr_webgl_drawing_buffer.cc b/third_party/blink/renderer/platform/graphics/gpu/xr_webgl_drawing_buffer.cc
-index bb1b63fa529fc28eb51853be93f57eefe76bca02..3ff7fefff5986f7de23e6ce9111a1481ab88ae0e 100644
+index 0390c4ed9dfc0a81902e2f14a30a897e5ce0ab42..1a73505aeb42db23d8eea1adcb2ab7cd69ab1ba6 100644
 --- a/third_party/blink/renderer/platform/graphics/gpu/xr_webgl_drawing_buffer.cc
 +++ b/third_party/blink/renderer/platform/graphics/gpu/xr_webgl_drawing_buffer.cc
-@@ -640,26 +640,14 @@ void XRWebGLDrawingBuffer::SwapColorBuffers() {
+@@ -669,26 +669,14 @@ void XRWebGLDrawingBuffer::SwapColorBuffers() {
  
  std::unique_ptr<SharedImageHolder>
  XRWebGLDrawingBuffer::TransferToSharedImageHolder() {

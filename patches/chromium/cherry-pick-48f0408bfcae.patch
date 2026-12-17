@@ -42,7 +42,7 @@ DCHECK(IsMainThread()) context line) were resolved with the upstream
 text; test hunks re-applied with fuzz.
 
 diff --git a/third_party/blink/renderer/core/frame/local_frame_view.cc b/third_party/blink/renderer/core/frame/local_frame_view.cc
-index 8875d9723b84e1eb3d46268db324b6f9bd390f7e..ca2a604ff933289a64b447707465d67dfa5e5bbd 100644
+index ce2f6435d2fdae21707d069d19bf84fceaf5e313..86511654443fda413c7abd365222fe7160d6a7ea 100644
 --- a/third_party/blink/renderer/core/frame/local_frame_view.cc
 +++ b/third_party/blink/renderer/core/frame/local_frame_view.cc
 @@ -399,6 +399,7 @@ void LocalFrameView::Trace(Visitor* visitor) const {
@@ -53,7 +53,7 @@ index 8875d9723b84e1eb3d46268db324b6f9bd390f7e..ca2a604ff933289a64b447707465d67d
    visitor->Trace(background_attachment_fixed_objects_);
    visitor->Trace(auto_size_info_);
    visitor->Trace(pagination_state_);
-@@ -1481,7 +1482,7 @@ void LocalFrameView::ViewportSizeChanged() {
+@@ -1488,7 +1489,7 @@ void LocalFrameView::ViewportSizeChanged() {
          if (auto_size_info_ &&
              RuntimeEnabledFeatures::
                  AutoSizeUsesScrollWidthForOverflowEnabled() &&
@@ -62,7 +62,7 @@ index 8875d9723b84e1eb3d46268db324b6f9bd390f7e..ca2a604ff933289a64b447707465d67d
            ClampScope::SetNeedsClamp(scrollable_area);
          } else {
            scrollable_area->ClampScrollOffsetAfterOverflowChange();
-@@ -3633,7 +3634,7 @@ void LocalFrameView::UpdateStyleAndLayout() {
+@@ -3640,7 +3641,7 @@ void LocalFrameView::UpdateStyleAndLayout() {
        delay_scroll_offset_clamp_scope;
    if (auto_size_info_ &&
        RuntimeEnabledFeatures::AutoSizeUsesScrollWidthForOverflowEnabled()) {
@@ -71,7 +71,7 @@ index 8875d9723b84e1eb3d46268db324b6f9bd390f7e..ca2a604ff933289a64b447707465d67d
    }
  
    gfx::Size visual_viewport_size =
-@@ -4165,6 +4166,30 @@ void LocalFrameView::RemoveScrollableAreaWithScrollNode(
+@@ -4172,6 +4173,30 @@ void LocalFrameView::RemoveScrollableAreaWithScrollNode(
    scrollable_areas_with_scroll_node_.erase(&scrollable_area);
  }
  

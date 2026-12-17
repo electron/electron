@@ -91,13 +91,13 @@ index 4f9f1d22ab2f3c9102a82e6b530003e2ae772a5c..f0c8d8fcbd40041a56b400ff85b4bcb5
  CombinedLimits ApplyLimitTiers(const CombinedLimits& limits);
  
 diff --git a/src/dawn/native/Toggles.cpp b/src/dawn/native/Toggles.cpp
-index 00b35a33b68db101955c5207d6af2bb09353b1c7..74e3da13e8a3383c03b71ce107436f2251acf9c5 100644
+index 5794c6d8d2b74c6601c4e3e3ba805825ba8898c4..7a7f3c76e57a9c153a9a4043f30f481ff8b42236 100644
 --- a/src/dawn/native/Toggles.cpp
 +++ b/src/dawn/native/Toggles.cpp
-@@ -982,6 +982,11 @@ static constexpr ToggleEnumAndInfoList kToggleNameAndInfoList = {{
-       "Wrap sample-rate fragment shader entry points in a sample_index branch to work around a "
-       "sample-rate splitting bug in Imagination/PowerVR drivers.",
-       "https://crbug.com/589728740", ToggleStage::Device}},
+@@ -999,6 +999,11 @@ static constexpr ToggleEnumAndInfoList kToggleNameAndInfoList = {{
+       "Guard dynamic control-flow conditions (If, BreakIf, Switch) with a non-constant zero "
+       "immediate to work around a Mali CodeGenPrepare bug.",
+       "https://crbug.com/589368929", ToggleStage::Device}},
 +    {Toggle::GLLimitTextureImageUnitsTo13,
 +     {"gl_limit_texture_image_units_to_13",
 +      "Limit maxSampledTexturesPerShaderStage and maxSamplersPerShaderStage to 13, and reject "
@@ -107,19 +107,19 @@ index 00b35a33b68db101955c5207d6af2bb09353b1c7..74e3da13e8a3383c03b71ce107436f22
      // Comment to separate the }} so it is clearer what to copy-paste to add a toggle.
  }};
 diff --git a/src/dawn/native/Toggles.h b/src/dawn/native/Toggles.h
-index 2253b1242751d0cf83264f02ac0c83d2e40dd6a7..21c417e5dd9543c6d42f360c7a38817d8af36175 100644
+index c90648a631b6e14d7a0e35c6851f1f52a3c3e305..b46ed92be0b16187cd6947370b200c46a13ab121 100644
 --- a/src/dawn/native/Toggles.h
 +++ b/src/dawn/native/Toggles.h
-@@ -236,6 +236,7 @@ enum class Toggle {
-     Limit3DTexturePotFootprintTo4GB,
-     MetalPolyfillExtractBits,
-     VulkanGuardSampleRateFragmentShaders,
+@@ -239,6 +239,7 @@ enum class Toggle {
+     GLLimitStorageBufferKeyLength,
+     VulkanForkExplicitLayoutMatrixStructs,
+     VulkanGuardControlFlowConditions,
 +    GLLimitTextureImageUnitsTo13,
  
      EnumCount,
      InvalidEnum = EnumCount,
 diff --git a/src/dawn/native/opengl/PhysicalDeviceGL.cpp b/src/dawn/native/opengl/PhysicalDeviceGL.cpp
-index 228c4725a3bb7a5eb187e7599bdba04a679c358a..5824fed213ede7a1cf6725f385325149af5b840c 100644
+index 96039a95e56c44d73ea26752c1329f299ddccc16..4056782bfd3b66e8239e3ee56e209f09fd35ebbb 100644
 --- a/src/dawn/native/opengl/PhysicalDeviceGL.cpp
 +++ b/src/dawn/native/opengl/PhysicalDeviceGL.cpp
 @@ -433,6 +433,10 @@ void PhysicalDevice::SetupBackendAdapterToggles(dawn::platform::Platform* platfo
@@ -134,7 +134,7 @@ index 228c4725a3bb7a5eb187e7599bdba04a679c358a..5824fed213ede7a1cf6725f385325149
  
  void PhysicalDevice::SetupBackendDeviceToggles(dawn::platform::Platform* platform,
 diff --git a/src/dawn/native/opengl/ShaderModuleGL.cpp b/src/dawn/native/opengl/ShaderModuleGL.cpp
-index e77329893a7e4179c58e9b5da7724d6fad05e512..35608322009d8a6c2b9e588839af627cd45e2692 100644
+index 9740b02368dd3bd2ae48c0097d393e15f51866d3..d3d80ab8dedb38320dea22d2040315a8b9e8a508 100644
 --- a/src/dawn/native/opengl/ShaderModuleGL.cpp
 +++ b/src/dawn/native/opengl/ShaderModuleGL.cpp
 @@ -376,6 +376,20 @@ ResultOrError<GLuint> ShaderModule::CompileShader(

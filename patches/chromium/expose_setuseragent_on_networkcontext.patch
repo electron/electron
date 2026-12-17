@@ -33,10 +33,10 @@ index 0ab8187b0db8ae6db46d81738f653a2bc4c566f6..de3d55e85c22317f7f9375eb94d0d5d4
  
  }  // namespace net
 diff --git a/services/network/network_context.cc b/services/network/network_context.cc
-index 97d669ee8a8ba6c212b1501fbb206d411a98c7ca..f6fc2b4b19ce916178d57fdb20336788877ef0d5 100644
+index 03b9243382852205ea5e32e01fee9036e475c7cf..2c9ce9222d1c9a527b1f710753ac3e0fd4710473 100644
 --- a/services/network/network_context.cc
 +++ b/services/network/network_context.cc
-@@ -2109,6 +2109,13 @@ void NetworkContext::SetNetworkConditions(
+@@ -2108,6 +2108,13 @@ void NetworkContext::SetNetworkConditions(
                                        std::move(network_conditions));
  }
  
@@ -51,7 +51,7 @@ index 97d669ee8a8ba6c212b1501fbb206d411a98c7ca..f6fc2b4b19ce916178d57fdb20336788
    // This may only be called on NetworkContexts created with the constructor
    // that calls MakeURLRequestContext().
 diff --git a/services/network/network_context.h b/services/network/network_context.h
-index 5679ca0e1626777ad7dfaec8ebbd5f72f62c1369..e31b904faad2b19d3d06307777d36ad89636255e 100644
+index a9b46cf9288a1a1f0e898c7f379a294b4690bcc3..adf809df7e97ae00fa07039f881b4fa8a2933265 100644
 --- a/services/network/network_context.h
 +++ b/services/network/network_context.h
 @@ -356,6 +356,7 @@ class COMPONENT_EXPORT(NETWORK_SERVICE) NetworkContext

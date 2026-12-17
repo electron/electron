@@ -60,7 +60,7 @@ index 97caa90e34288911b1a827e60c2569544d2b8f69..399ea914fbc2b28e0baf7288d50e490b
  
   public:
 diff --git a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc b/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc
-index b17f336f90c46575d6fc0668a9e85183cdd8c0e6..17db1b466e37fc4e01cf77a84e7bdaf515c91dc3 100644
+index 1708336be2fc575b12aef9c3e0ca218237519b88..e7f0030dfc169ae743437d84740a55ae1b34fbe3 100644
 --- a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc
 +++ b/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc
 @@ -335,7 +335,7 @@ base::Lock& WebGLContextLimitLock() {
@@ -296,7 +296,7 @@ index b17f336f90c46575d6fc0668a9e85183cdd8c0e6..17db1b466e37fc4e01cf77a84e7bdaf5
    base::trace_event::MemoryDumpManager::GetInstance()->UnregisterDumpProvider(
        this);
    resource_provider_.reset();
-@@ -7804,7 +7842,9 @@ void WebGLRenderingContextBase::ForceRestoreContext() {
+@@ -7792,7 +7830,9 @@ void WebGLRenderingContextBase::ForceRestoreContext() {
  }
  
  cc::Layer* WebGLRenderingContextBase::CcLayer() const {
@@ -308,10 +308,10 @@ index b17f336f90c46575d6fc0668a9e85183cdd8c0e6..17db1b466e37fc4e01cf77a84e7bdaf5
  
  void WebGLRenderingContextBase::SetHdrMetadata(
 diff --git a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.h b/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.h
-index 2e5ca582849e0af1ae0eb6e5cdfd18944a6ff290..a9d297c6711005052d95959693e4ab089845535b 100644
+index 289d934b76bd1b8c9b01eeffe7e1b88be2bcbe09..0d6cfe11c3ffa4c6be4f435d868021d3f62135ba 100644
 --- a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.h
 +++ b/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.h
-@@ -864,6 +864,10 @@ class MODULES_EXPORT WebGLRenderingContextBase
+@@ -868,6 +868,10 @@ class MODULES_EXPORT WebGLRenderingContextBase
    HeapTaskRunnerTimer<WebGLRenderingContextBase> restore_timer_;
  
    bool destruction_in_progress_ = false;

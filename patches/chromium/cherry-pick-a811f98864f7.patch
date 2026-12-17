@@ -241,10 +241,10 @@ index f2452fbd34cd9e49a168823ac9c8d30d32d594d2..fa7dc38a8e88b254bba6dbefa922f18d
  class GPUTracer;
  class MultiDrawManager;
 diff --git a/gpu/command_buffer/service/gles2_cmd_decoder_passthrough_doers.cc b/gpu/command_buffer/service/gles2_cmd_decoder_passthrough_doers.cc
-index dcccf76b0a79f4910b2d05f571ddbacad0e83820..1768313264ed59c8646ae2f02338692909d1c178 100644
+index 8f215fdd6ab6760a314df01832a99ff56523c0a1..4e21b6412edb919003f60aaf869123b7939286b8 100644
 --- a/gpu/command_buffer/service/gles2_cmd_decoder_passthrough_doers.cc
 +++ b/gpu/command_buffer/service/gles2_cmd_decoder_passthrough_doers.cc
-@@ -4839,17 +4839,28 @@ GLES2DecoderPassthroughImpl::DoCreateAndTexStorage2DSharedImageINTERNAL(
+@@ -4883,17 +4883,28 @@ GLES2DecoderPassthroughImpl::DoCreateAndTexStorage2DSharedImageINTERNAL(
      return error::kNoError;
    }
  

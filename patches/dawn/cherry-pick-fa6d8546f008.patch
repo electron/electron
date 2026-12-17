@@ -97,7 +97,7 @@ index f8f1bd8d580d60c062a454074ce9fdcec41e1737..29aad422400bdd054e615bdab6af4e32
  }
  
 diff --git a/src/dawn/native/opengl/PhysicalDeviceGL.cpp b/src/dawn/native/opengl/PhysicalDeviceGL.cpp
-index 9a360fb0414ddc9f79e587ffeb9f72930ca8951b..6af52899a934df2c5d56d5e04d7085c14850c2ba 100644
+index e0ec3105860c2911e9e4d0293559bc5bdfe019ec..038292b993d9fc2ee9f7940a1d0346320e2f8e7c 100644
 --- a/src/dawn/native/opengl/PhysicalDeviceGL.cpp
 +++ b/src/dawn/native/opengl/PhysicalDeviceGL.cpp
 @@ -169,6 +169,10 @@ MaybeError PhysicalDevice::InitializeImpl() {

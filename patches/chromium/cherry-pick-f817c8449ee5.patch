@@ -36,10 +36,10 @@ always present and is set at the start of Destroy(), so it is true
 whenever is_destroyed_ would be.
 
 diff --git a/third_party/blink/renderer/core/frame/local_frame_view.cc b/third_party/blink/renderer/core/frame/local_frame_view.cc
-index a14ccc5949f23a8d0f8ebfe6fb7ab5e7d53de5d5..8875d9723b84e1eb3d46268db324b6f9bd390f7e 100644
+index 53cf2abc9da9d95807cff5290cd7f1a3b1853109..ce2f6435d2fdae21707d069d19bf84fceaf5e313 100644
 --- a/third_party/blink/renderer/core/frame/local_frame_view.cc
 +++ b/third_party/blink/renderer/core/frame/local_frame_view.cc
-@@ -5726,28 +5726,52 @@ bool LocalFrameView::RemovePendingOpacityUpdate(const LayoutObject& object) {
+@@ -5733,28 +5733,52 @@ bool LocalFrameView::RemovePendingOpacityUpdate(const LayoutObject& object) {
  
  bool LocalFrameView::ExecuteAllPendingUpdates() {
    DCHECK(GetFrame().IsLocalRoot() || !IsAttached());
@@ -100,7 +100,7 @@ index a14ccc5949f23a8d0f8ebfe6fb7ab5e7d53de5d5..8875d9723b84e1eb3d46268db324b6f9
      }
    });
    return updated;
-@@ -5792,15 +5816,22 @@ bool LocalFrameView::HasPendingStickyUpdate(
+@@ -5799,15 +5823,22 @@ bool LocalFrameView::HasPendingStickyUpdate(
  }
  
  void LocalFrameView::ExecutePendingStickyUpdates() {
@@ -126,7 +126,7 @@ index a14ccc5949f23a8d0f8ebfe6fb7ab5e7d53de5d5..8875d9723b84e1eb3d46268db324b6f9
    }
  }
  
-@@ -5892,13 +5923,21 @@ void LocalFrameView::RemovePendingScrollMarkerSelectionUpdate(
+@@ -5899,13 +5930,21 @@ void LocalFrameView::RemovePendingScrollMarkerSelectionUpdate(
  }
  
  void LocalFrameView::ExecutePendingScrollMarkerSelectionUpdates() {

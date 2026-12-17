@@ -33,7 +33,7 @@ Commit-Queue: Mike Jackson <mjackson@microsoft.com>
 Cr-Commit-Position: refs/heads/main@{#1725204}
 
 diff --git a/third_party/blink/renderer/core/editing/commands/clipboard_commands.cc b/third_party/blink/renderer/core/editing/commands/clipboard_commands.cc
-index ab4f4841f370ef533e6adefd53011acffebabf0e..35c16d475b189ee777f7c0411764bacfcc698cab 100644
+index e72cfb628540e2d24e94075780fb3d26e24706ff..29e858c8fc0d629aebf5c6bd8171ff4be4472e99 100644
 --- a/third_party/blink/renderer/core/editing/commands/clipboard_commands.cc
 +++ b/third_party/blink/renderer/core/editing/commands/clipboard_commands.cc
 @@ -54,6 +54,7 @@
@@ -44,7 +44,7 @@ index ab4f4841f370ef533e6adefd53011acffebabf0e..35c16d475b189ee777f7c0411764bacf
  #include "third_party/blink/renderer/core/loader/resource/image_resource_content.h"
  #include "third_party/blink/renderer/core/loader/resource/image_resource_observer.h"
  #include "third_party/blink/renderer/platform/loader/fetch/fetch_parameters.h"
-@@ -408,6 +409,16 @@ bool ClipboardCommands::ExecuteCopy(LocalFrame& frame,
+@@ -424,6 +425,16 @@ bool ClipboardCommands::ExecuteCopy(LocalFrame& frame,
      // In an image document, normally there isn't anything to select, and we
      // only want to copy the image itself.
      if (frame.Selection().ComputeVisibleSelectionInDomTree().IsNone()) {

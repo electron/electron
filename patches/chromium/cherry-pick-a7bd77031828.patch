@@ -326,10 +326,10 @@ index 9ceb4d748baec429027f201bd43d165d97f9590a..f2452fbd34cd9e49a168823ac9c8d30d
  
    int commands_to_process_;
 diff --git a/gpu/command_buffer/service/gles2_cmd_decoder_passthrough_doers.cc b/gpu/command_buffer/service/gles2_cmd_decoder_passthrough_doers.cc
-index b1056a0ee32b5744d97327a576230e90bb68ea4a..dcccf76b0a79f4910b2d05f571ddbacad0e83820 100644
+index a764201c7d2c8502335382ab8b89a9c88d9afcc1..8f215fdd6ab6760a314df01832a99ff56523c0a1 100644
 --- a/gpu/command_buffer/service/gles2_cmd_decoder_passthrough_doers.cc
 +++ b/gpu/command_buffer/service/gles2_cmd_decoder_passthrough_doers.cc
-@@ -873,6 +873,11 @@ error::Error GLES2DecoderPassthroughImpl::DoCopyTexImage2D(
+@@ -905,6 +905,11 @@ error::Error GLES2DecoderPassthroughImpl::DoCopyTexImage2D(
      GLsizei width,
      GLsizei height,
      GLint border) {
@@ -341,7 +341,7 @@ index b1056a0ee32b5744d97327a576230e90bb68ea4a..dcccf76b0a79f4910b2d05f571ddbaca
    if (!CanRedefineBoundTexture(target)) {
      return error::kNoError;
    }
-@@ -901,6 +906,11 @@ error::Error GLES2DecoderPassthroughImpl::DoCopyTexSubImage2D(GLenum target,
+@@ -933,6 +938,11 @@ error::Error GLES2DecoderPassthroughImpl::DoCopyTexSubImage2D(GLenum target,
                                                                GLint y,
                                                                GLsizei width,
                                                                GLsizei height) {
@@ -353,7 +353,7 @@ index b1056a0ee32b5744d97327a576230e90bb68ea4a..dcccf76b0a79f4910b2d05f571ddbaca
    api()->glCopyTexSubImage2DFn(target, level, xoffset, yoffset, x, y, width,
                                 height);
  
-@@ -920,6 +930,11 @@ error::Error GLES2DecoderPassthroughImpl::DoCopyTexSubImage3D(GLenum target,
+@@ -952,6 +962,11 @@ error::Error GLES2DecoderPassthroughImpl::DoCopyTexSubImage3D(GLenum target,
                                                                GLint y,
                                                                GLsizei width,
                                                                GLsizei height) {
@@ -365,7 +365,7 @@ index b1056a0ee32b5744d97327a576230e90bb68ea4a..dcccf76b0a79f4910b2d05f571ddbaca
    api()->glCopyTexSubImage3DFn(target, level, xoffset, yoffset, zoffset, x, y,
                                 width, height);
  
-@@ -1097,7 +1112,7 @@ error::Error GLES2DecoderPassthroughImpl::DoDeleteTextures(
+@@ -1129,7 +1144,7 @@ error::Error GLES2DecoderPassthroughImpl::DoDeleteTextures(
        // Deleted when unreferenced
        resources_->texture_id_map.RemoveClientID(client_id);
        resources_->texture_object_map.RemoveClientID(client_id);
@@ -374,7 +374,7 @@ index b1056a0ee32b5744d97327a576230e90bb68ea4a..dcccf76b0a79f4910b2d05f571ddbaca
        UpdateTextureBinding(texture->target(), client_id, nullptr);
      }
    }
-@@ -2673,6 +2688,12 @@ error::Error GLES2DecoderPassthroughImpl::DoReadPixels(GLint x,
+@@ -2705,6 +2720,12 @@ error::Error GLES2DecoderPassthroughImpl::DoReadPixels(GLint x,
                                                         GLsizei* rows,
                                                         void* pixels,
                                                         int32_t* success) {
@@ -384,10 +384,10 @@ index b1056a0ee32b5744d97327a576230e90bb68ea4a..dcccf76b0a79f4910b2d05f571ddbaca
 +    return error::kNoError;
 +  }
 +
-   CheckErrorCallbackState();
-   ScopedPackStateButAlignmentReset reset_pack(
-       api(), bound_buffers_[GL_PIXEL_PACK_BUFFER] == 0 &&
-@@ -2727,6 +2748,11 @@ error::Error GLES2DecoderPassthroughImpl::DoReadPixelsAsync(
+   if (bound_buffers_[GL_PIXEL_PACK_BUFFER] == 0 &&
+       ReadPixelsRowPitchTooLarge(width, format, type)) {
+     InsertError(GL_INVALID_VALUE, "glReadPixels row pitch is too large");
+@@ -2766,6 +2787,11 @@ error::Error GLES2DecoderPassthroughImpl::DoReadPixelsAsync(
    DCHECK(feature_info_->feature_flags().use_async_readpixels &&
           bound_buffers_[GL_PIXEL_PACK_BUFFER] == 0);
  
@@ -396,10 +396,10 @@ index b1056a0ee32b5744d97327a576230e90bb68ea4a..dcccf76b0a79f4910b2d05f571ddbaca
 +    return error::kNoError;
 +  }
 +
-   CheckErrorCallbackState();
-   ScopedPackStateButAlignmentReset reset_pack(
-       api(), bound_buffers_[GL_PIXEL_PACK_BUFFER] == 0 &&
-@@ -3586,6 +3612,9 @@ error::Error GLES2DecoderPassthroughImpl::DoBlitFramebufferCHROMIUM(
+   if (ReadPixelsRowPitchTooLarge(width, format, type)) {
+     InsertError(GL_INVALID_VALUE, "glReadPixels row pitch is too large");
+     return error::kNoError;
+@@ -3630,6 +3656,9 @@ error::Error GLES2DecoderPassthroughImpl::DoBlitFramebufferCHROMIUM(
      GLbitfield mask,
      GLenum filter) {
    DCHECK(feature_info_->feature_flags().chromium_framebuffer_multisample);
@@ -409,7 +409,7 @@ index b1056a0ee32b5744d97327a576230e90bb68ea4a..dcccf76b0a79f4910b2d05f571ddbaca
    api()->glBlitFramebufferFn(srcX0, srcY0, srcX1, srcY1, dstX0, dstY0, dstX1,
                               dstY1, mask, filter);
    return error::kNoError;
-@@ -4457,6 +4486,9 @@ error::Error GLES2DecoderPassthroughImpl::DoCopyTextureCHROMIUM(
+@@ -4501,6 +4530,9 @@ error::Error GLES2DecoderPassthroughImpl::DoCopyTextureCHROMIUM(
      GLboolean unpack_flip_y,
      GLboolean unpack_premultiply_alpha,
      GLboolean unpack_unmultiply_alpha) {
@@ -419,7 +419,7 @@ index b1056a0ee32b5744d97327a576230e90bb68ea4a..dcccf76b0a79f4910b2d05f571ddbaca
    gl::ScopedEnableTextureRectangleInShaderCompiler enable(
        feature_info_->IsWebGLContext() ? api() : nullptr);
    api()->glCopyTextureCHROMIUMFn(
-@@ -4485,6 +4517,10 @@ error::Error GLES2DecoderPassthroughImpl::DoCopySubTextureCHROMIUM(
+@@ -4529,6 +4561,10 @@ error::Error GLES2DecoderPassthroughImpl::DoCopySubTextureCHROMIUM(
      GLboolean unpack_flip_y,
      GLboolean unpack_premultiply_alpha,
      GLboolean unpack_unmultiply_alpha) {
@@ -430,7 +430,7 @@ index b1056a0ee32b5744d97327a576230e90bb68ea4a..dcccf76b0a79f4910b2d05f571ddbaca
    gl::ScopedEnableTextureRectangleInShaderCompiler enable(
        feature_info_->IsWebGLContext() ? api() : nullptr);
    api()->glCopySubTextureCHROMIUMFn(
-@@ -4811,8 +4847,9 @@ GLES2DecoderPassthroughImpl::DoCreateAndTexStorage2DSharedImageINTERNAL(
+@@ -4855,8 +4891,9 @@ GLES2DecoderPassthroughImpl::DoCreateAndTexStorage2DSharedImageINTERNAL(
                                            texture->service_id());
    resources_->texture_object_map.RemoveClientID(texture_client_id);
    resources_->texture_object_map.SetIDMapping(texture_client_id, texture);

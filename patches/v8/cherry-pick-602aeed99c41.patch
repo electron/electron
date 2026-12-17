@@ -56,7 +56,7 @@ index 7677d9c3f9936806375ef68d7f25294c77151bda..38b4f3522edb873f355e3587ec22345f
      }
      UNREACHABLE();
 diff --git a/src/objects/lookup.cc b/src/objects/lookup.cc
-index 9ea95f9bf6121c3bee36c8e461f05255304e85e4..301b4cca914d1098e25a65818a16acb1d7a8a091 100644
+index 5929f03bf5c718c4ae086eeb6d51737d825d4c0a..84788e0bd1b85f46452f4f4ae00d00b518ea31d1 100644
 --- a/src/objects/lookup.cc
 +++ b/src/objects/lookup.cc
 @@ -80,6 +80,7 @@ void LookupIterator::Next() {

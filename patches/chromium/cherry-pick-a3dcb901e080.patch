@@ -239,7 +239,7 @@ index 23120ce92bb737bfa0a9f71d232cc51db53849a1..905ad156b7306264b8aee7070574cb06
    }
  #else
 diff --git a/third_party/blink/renderer/core/dom/node_test.cc b/third_party/blink/renderer/core/dom/node_test.cc
-index 48a69f81eeb9bd651159da9552169399994cf8b6..4d857765dd6b7229a01418c7b5c35d88cdf67617 100644
+index f0a5ba2f7ac4735cd2b28cfe71907c54e4ac096d..825b88a2bdc630d3267d6a02893658bbad78081f 100644
 --- a/third_party/blink/renderer/core/dom/node_test.cc
 +++ b/third_party/blink/renderer/core/dom/node_test.cc
 @@ -1042,7 +1042,7 @@ TEST_F(NodeTest, ToStringDisallowedAssignmentRecalc) {

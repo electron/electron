@@ -40,7 +40,7 @@ index 9f7cc60ef0212e1a83827cf82d5e368102e746d0..916f53f7bd1d295a52030e74fbf9883d
    optional bool timing_allow_passed = 18;
    optional bool has_range_requested = 19;
 diff --git a/content/browser/cache_storage/cache_storage_cache.cc b/content/browser/cache_storage/cache_storage_cache.cc
-index 5d5c6ac3bcce45a72c05e25a8b19e7ce0f0ad973..d990d967774085d0b1fc38389b105d34a19e6fad 100644
+index f9cc0ab3d201a82d85c1c99f4306ab24604d45ff..7af147d81c90601ade3c38f2f2238a9dce721530 100644
 --- a/content/browser/cache_storage/cache_storage_cache.cc
 +++ b/content/browser/cache_storage/cache_storage_cache.cc
 @@ -16,6 +16,7 @@
@@ -84,7 +84,7 @@ index 5d5c6ac3bcce45a72c05e25a8b19e7ce0f0ad973..d990d967774085d0b1fc38389b105d34
  
    // Default to true for existing cache entries stored before this field was
    // introduced. Downstream loaders will still check Timing-Allow-Origin headers
-@@ -2054,6 +2067,11 @@ void CacheStorageCache::PutDidCreateEntry(
+@@ -2077,6 +2090,11 @@ void CacheStorageCache::PutDidCreateEntry(
          bucket_locator_, response_metadata, put_context->side_data_blob_size);
    }
    response_metadata->set_side_data_padding(side_data_padding);
@@ -97,7 +97,7 @@ index 5d5c6ac3bcce45a72c05e25a8b19e7ce0f0ad973..d990d967774085d0b1fc38389b105d34
        put_context->response->request_include_credentials);
    response_metadata->set_timing_allow_passed(
 diff --git a/content/browser/cache_storage/cache_storage_cache_unittest.cc b/content/browser/cache_storage/cache_storage_cache_unittest.cc
-index e5a78ac624fbc1d7e3bc12cf6d0d16c44abb5bdb..78c50a2a10fd70f2717225c8f503853714216aa0 100644
+index faa7e75eae6fbe8edf479de10c185eb0f5174008..53ad5daefde919406aa4590e9fb1d593b6f694aa 100644
 --- a/content/browser/cache_storage/cache_storage_cache_unittest.cc
 +++ b/content/browser/cache_storage/cache_storage_cache_unittest.cc
 @@ -2230,6 +2230,20 @@ TEST_P(CacheStorageCacheTestP, PutResponseType) {

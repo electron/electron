@@ -197,7 +197,7 @@ index 7a9bb2d57c26babb41a42e86682337f47e26707f..79c3bb36030c1f0bd96ac0cfddcc1dff
  TEST_F(PictureInPictureWindowManagerTest, RespectsMinAndMaxSize) {
    // The max window size should be 80% of the screen.
 diff --git a/content/browser/picture_in_picture/video_picture_in_picture_window_controller_impl.cc b/content/browser/picture_in_picture/video_picture_in_picture_window_controller_impl.cc
-index 60cf783dc7d4d2a35732935b0283fd2bfc71d119..e7b7e052c9218b85fd7db1da7f62e72111cc63f0 100644
+index 27e173adc859cd6a3c92d4946b1c40f111da2868..9c33e1e7a0050b2d54d1a58fa9d40ffcca9b31ef 100644
 --- a/content/browser/picture_in_picture/video_picture_in_picture_window_controller_impl.cc
 +++ b/content/browser/picture_in_picture/video_picture_in_picture_window_controller_impl.cc
 @@ -7,6 +7,7 @@
@@ -208,7 +208,7 @@ index 60cf783dc7d4d2a35732935b0283fd2bfc71d119..e7b7e052c9218b85fd7db1da7f62e721
  #include "components/viz/common/surfaces/surface_id.h"
  #include "content/browser/media/media_web_contents_observer.h"
  #include "content/browser/media/session/media_session_impl.h"
-@@ -316,7 +317,11 @@ PictureInPictureResult VideoPictureInPictureWindowControllerImpl::StartSession(
+@@ -333,7 +334,11 @@ PictureInPictureResult VideoPictureInPictureWindowControllerImpl::StartSession(
    WebContentsDelegate* delegate = web_contents()->GetDelegate();
    if (delegate && (IsImmersive() ? delegate->IsImmersivePlaybackEnabled()
                                   : delegate->IsPictureInPictureEnabled())) {

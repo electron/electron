@@ -319,10 +319,10 @@ index 81a9cecea0dc4aa429c353fb36465624b6a10df1..76f180076d2db5e143c9a5031b4350ec
 +
  }  // namespace blink
 diff --git a/third_party/blink/renderer/core/html/track/text_track.cc b/third_party/blink/renderer/core/html/track/text_track.cc
-index 83a09d4a80f8d52720a7e1f0e6d5796431ff4162..2655c071d9baae8ad326b615a8a8b176b77aa27f 100644
+index 601d9073d14076b52313afc653f1558190b9f4c6..d05a7d4feafaab8d1129f9aa15012ad9e5e317f5 100644
 --- a/third_party/blink/renderer/core/html/track/text_track.cc
 +++ b/third_party/blink/renderer/core/html/track/text_track.cc
-@@ -121,6 +121,8 @@ void TextTrack::setMode(const V8TextTrackMode& mode) {
+@@ -135,6 +135,8 @@ void TextTrack::setMode(const V8TextTrackMode& mode) {
    if (mode_ == mode.AsEnum())
      return;
  
@@ -331,7 +331,7 @@ index 83a09d4a80f8d52720a7e1f0e6d5796431ff4162..2655c071d9baae8ad326b615a8a8b176
    if (cues_ && GetCueTimeline()) {
      // If mode changes to disabled, remove this track's cues from the client
      // because they will no longer be accessible from the cues() function.
-@@ -130,9 +132,10 @@ void TextTrack::setMode(const V8TextTrackMode& mode) {
+@@ -144,9 +146,10 @@ void TextTrack::setMode(const V8TextTrackMode& mode) {
        GetCueTimeline()->HideCues(this, cues_.Get());
    }
  
@@ -345,7 +345,7 @@ index 83a09d4a80f8d52720a7e1f0e6d5796431ff4162..2655c071d9baae8ad326b615a8a8b176
      if (cues_ && GetCueTimeline())
        GetCueTimeline()->AddCues(this, cues_.Get());
    }
-@@ -223,8 +226,11 @@ void TextTrack::addCue(TextTrackCue* cue) {
+@@ -237,8 +240,11 @@ void TextTrack::addCue(TextTrackCue* cue) {
  
    // 3. If the given cue is in a text track list of cues, then remove cue
    // from that text track list of cues.
@@ -358,7 +358,7 @@ index 83a09d4a80f8d52720a7e1f0e6d5796431ff4162..2655c071d9baae8ad326b615a8a8b176
  
    // 4. Add cue to the method's TextTrack object's text track's text track list
    // of cues.
-@@ -280,9 +286,12 @@ void TextTrack::removeCue(TextTrackCue* cue, ExceptionState& exception_state) {
+@@ -306,9 +312,12 @@ void TextTrack::removeCue(TextTrackCue* cue, ExceptionState& exception_state) {
  
  void TextTrack::CueWillChange(TextTrackCue* cue) {
    // The cue may need to be repositioned in the media element's interval tree,
@@ -374,7 +374,7 @@ index 83a09d4a80f8d52720a7e1f0e6d5796431ff4162..2655c071d9baae8ad326b615a8a8b176
  }
  
  void TextTrack::CueDidChange(TextTrackCue* cue, bool update_cue_index) {
-@@ -296,11 +305,15 @@ void TextTrack::CueDidChange(TextTrackCue* cue, bool update_cue_index) {
+@@ -322,11 +331,15 @@ void TextTrack::CueDidChange(TextTrackCue* cue, bool update_cue_index) {
  
    // Since a call to cueDidChange is always preceded by a call to
    // cueWillChange, the cue should no longer be active when we reach this

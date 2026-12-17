@@ -904,10 +904,10 @@ index 2c85bf2888d99dd7387ed49014b0e35fa958d042..0b0a801333a0b85e98e8caf9331ffea6
 +
  }  // namespace content
 diff --git a/content/browser/renderer_host/render_frame_host_impl.h b/content/browser/renderer_host/render_frame_host_impl.h
-index 51789d71e02fcc784fdc40fd63b0bfb7c60c76ba..880f66bf6da52d3e945cec21ccd9c203db91fcc1 100644
+index d74c608335ced585163cd4d66f650dc4857fa399..9c8e607d6aea87c2f5606315f2cdb914ca80cea1 100644
 --- a/content/browser/renderer_host/render_frame_host_impl.h
 +++ b/content/browser/renderer_host/render_frame_host_impl.h
-@@ -2610,6 +2610,9 @@ class CONTENT_EXPORT RenderFrameHostImpl
+@@ -2612,6 +2612,9 @@ class CONTENT_EXPORT RenderFrameHostImpl
    void OnCommittedSpeculativeBeforeNavigationCommit() {
      committed_speculative_rfh_before_navigation_commit_ = true;
    }

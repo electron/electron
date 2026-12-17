@@ -386,10 +386,10 @@ index 57bd2c6f6693a0cecec5e307f57914be09cdb65e..ba2a6eae080c34d40daaef8bd675c312
 +
  }  // namespace blink
 diff --git a/third_party/blink/renderer/platform/runtime_enabled_features.json5 b/third_party/blink/renderer/platform/runtime_enabled_features.json5
-index 09feee419e9cd1d63b30d795e0e8d909f61c0e02..b3dd33ea75e39a9e8a687e506f7a3d727996c41e 100644
+index 5f0709afbeabf7544e6b11857693f21e0eb0a4a8..985c81b09c007998b0ba0fa69e509a5529f52060 100644
 --- a/third_party/blink/renderer/platform/runtime_enabled_features.json5
 +++ b/third_party/blink/renderer/platform/runtime_enabled_features.json5
-@@ -6988,6 +6988,13 @@
+@@ -7025,6 +7025,13 @@
        name: "ViewTransitionLongCallbackTimeoutForTesting",
        status: "test",
      },
