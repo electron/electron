@@ -66,7 +66,7 @@ console.log(contents)
 
 > [!NOTE]
 > A renderer process is also created for [web embeds][web-embed] such as the
-> `BrowserView` module. The `webContents` object is also accessible for embedded
+> `WebContentsView` module. The `webContents` object is also accessible for embedded
 > web content.
 
 Because the `BrowserWindow` module is an [`EventEmitter`][event-emitter], you can also
