@@ -34,10 +34,10 @@ Cr-Commit-Position: refs/heads/main@{#1765288}
 Electron adaptation notes (46-x-y): Picked after prerequisite https://chromium-review.googlesource.com/c/chromium/src/+/8897786 (Forbid slot assignment recalc during post-lifecycle steps). The hunks in display_lock_utilities.cc (DisplayLockUtilities::NotifyStyleWasSkippedForContainer) and anchor_element_metrics.cc (CreateAnchorElementMetrics) only changed the SlotAssignmentRecalcForbiddenScope constructor call in code that does not exist on this branch (those functions have no scope here), so they were dropped; all other hunks apply as upstream.
 
 diff --git a/third_party/blink/renderer/core/css/style_engine.cc b/third_party/blink/renderer/core/css/style_engine.cc
-index 26e24546fb6b3616e5b093d913c9fcf2b68a4bf4..69ec7f8195fcbfabaa4ffdfd5cbe42dd484a1cdc 100644
+index 24c3564918d1574e4d32cf7fd478f267d199148e..1d5af251c7fe4d1b6eab2c0be381c6b537cd3ef2 100644
 --- a/third_party/blink/renderer/core/css/style_engine.cc
 +++ b/third_party/blink/renderer/core/css/style_engine.cc
-@@ -4218,7 +4218,7 @@ void StyleEngine::RecalcStyle(StyleRecalcChange change,
+@@ -4232,7 +4232,7 @@ void StyleEngine::RecalcStyle(StyleRecalcChange change,
                                const StyleRecalcContext& style_recalc_context) {
    DCHECK(GetDocument().documentElement());
    ScriptForbiddenScope forbid_script;
@@ -46,7 +46,7 @@ index 26e24546fb6b3616e5b093d913c9fcf2b68a4bf4..69ec7f8195fcbfabaa4ffdfd5cbe42dd
    SkipStyleRecalcScope skip_scope(*this);
    CheckPseudoHasCacheScope check_pseudo_has_cache_scope(
        &GetDocument(), /*within_selector_checking=*/false);
-@@ -4249,7 +4249,7 @@ void StyleEngine::RecalcPositionTryStyleForPseudoElement(
+@@ -4263,7 +4263,7 @@ void StyleEngine::RecalcPositionTryStyleForPseudoElement(
      const StyleRecalcChange style_recalc_change,
      const StyleRecalcContext& style_recalc_context) {
    ScriptForbiddenScope forbid_script;
@@ -55,7 +55,7 @@ index 26e24546fb6b3616e5b093d913c9fcf2b68a4bf4..69ec7f8195fcbfabaa4ffdfd5cbe42dd
    SkipStyleRecalcScope skip_scope(*this);
    CheckPseudoHasCacheScope check_pseudo_has_cache_scope(
        &GetDocument(), /*within-selector_checking=*/false);
-@@ -4262,7 +4262,7 @@ void StyleEngine::RecalcPositionTryStyleForPseudoElement(
+@@ -4276,7 +4276,7 @@ void StyleEngine::RecalcPositionTryStyleForPseudoElement(
  
  void StyleEngine::RecalcStyle() {
    ScriptForbiddenScope forbid_script;
@@ -64,7 +64,7 @@ index 26e24546fb6b3616e5b093d913c9fcf2b68a4bf4..69ec7f8195fcbfabaa4ffdfd5cbe42dd
    RecalcStyle(
        {}, StyleRecalcContext::FromAncestors(style_recalc_root_.RootElement()));
  }
-@@ -4293,7 +4293,7 @@ void StyleEngine::RebuildLayoutTree(Element* size_container) {
+@@ -4307,7 +4307,7 @@ void StyleEngine::RebuildLayoutTree(Element* size_container) {
      DCHECK(GetDocument().documentElement());
      DCHECK(!InRebuildLayoutTree());
      ScriptForbiddenScope forbid_script;
@@ -73,7 +73,7 @@ index 26e24546fb6b3616e5b093d913c9fcf2b68a4bf4..69ec7f8195fcbfabaa4ffdfd5cbe42dd
      base::AutoReset<bool> rebuild_scope(&in_layout_tree_rebuild_, true);
  
      // We need a root scope here in case we recalc style for ::first-letter
-@@ -4336,7 +4336,7 @@ void StyleEngine::ReattachContainerSubtree(Element& container) {
+@@ -4350,7 +4350,7 @@ void StyleEngine::ReattachContainerSubtree(Element& container) {
    DCHECK(CountersChanged() || DynamicTo<HTMLFieldSetElement>(container));
  
    ScriptForbiddenScope forbid_script;
@@ -83,7 +83,7 @@ index 26e24546fb6b3616e5b093d913c9fcf2b68a4bf4..69ec7f8195fcbfabaa4ffdfd5cbe42dd
    container.ReattachLayoutTreeChildren(base::PassKey<StyleEngine>());
    RebuildLayoutTreeForTraversalRootAncestors(&container,
 diff --git a/third_party/blink/renderer/core/css/style_engine.h b/third_party/blink/renderer/core/css/style_engine.h
-index 933217e5f33a0bb6f6ac13129ec9575702b17321..152d616ba93f69dde456295952e67196c7d7a199 100644
+index c74438de8f6982c088b7994d19adf05cd4abad9c..a4de300c7cc6f979ef1ea0762bddc34b8269391e 100644
 --- a/third_party/blink/renderer/core/css/style_engine.h
 +++ b/third_party/blink/renderer/core/css/style_engine.h
 @@ -162,8 +162,7 @@ class CORE_EXPORT StyleEngine final : public GarbageCollected<StyleEngine>,
@@ -97,10 +97,10 @@ index 933217e5f33a0bb6f6ac13129ec9575702b17321..152d616ba93f69dde456295952e67196
     private:
      // Recalculating slot assignment during DOM/flat-tree removal can reassign
 diff --git a/third_party/blink/renderer/core/display_lock/display_lock_context_test.cc b/third_party/blink/renderer/core/display_lock/display_lock_context_test.cc
-index 876691855949855142002f3581abc9de404e2ab1..102fcffe6a9b35b32ffc0f63bb2946eaca7a5f71 100644
+index e99cdc08d896ce0594c395a0dec3a6247c7a48aa..5b0c11220539fdbfe15ede91bdbe4fc3dc933618 100644
 --- a/third_party/blink/renderer/core/display_lock/display_lock_context_test.cc
 +++ b/third_party/blink/renderer/core/display_lock/display_lock_context_test.cc
-@@ -5573,7 +5573,7 @@ TEST_F(DisplayLockContextTest,
+@@ -5631,7 +5631,7 @@ TEST_F(DisplayLockContextTest,
    slot_host->GetShadowRoot()->AppendChild(
        GetDocument().CreateRawElement(html_names::kSlotTag));
    {
@@ -109,7 +109,7 @@ index 876691855949855142002f3581abc9de404e2ab1..102fcffe6a9b35b32ffc0f63bb2946ea
      GetDocument().AddToTopLayer(pop);
    }
    ASSERT_FALSE(SubtreeHasTopLayerElement(lock->GetDisplayLockContext()));
-@@ -5602,7 +5602,7 @@ TEST_F(DisplayLockContextTest,
+@@ -5660,7 +5660,7 @@ TEST_F(DisplayLockContextTest,
    UpdateAllLifecyclePhasesForTest();
  
    pop->setAttribute(html_names::kSlotAttr, AtomicString("other"));
@@ -118,7 +118,7 @@ index 876691855949855142002f3581abc9de404e2ab1..102fcffe6a9b35b32ffc0f63bb2946ea
    GetDocument()
        .GetDisplayLockDocumentState()
        .UpdateTopLayerElementAncestorLocks();
-@@ -5644,7 +5644,7 @@ TEST_F(DisplayLockContextTest,
+@@ -5702,7 +5702,7 @@ TEST_F(DisplayLockContextTest,
    child->SetInlineStyleProperty(CSSPropertyID::kColor, "green");
    pop->setAttribute(html_names::kSlotAttr, AtomicString("locked"));
    {
@@ -127,8 +127,17 @@ index 876691855949855142002f3581abc9de404e2ab1..102fcffe6a9b35b32ffc0f63bb2946ea
      GetDocument().AddToTopLayer(pop);
    }
    ASSERT_FALSE(SubtreeHasTopLayerElement(lock->GetDisplayLockContext()));
+@@ -5885,7 +5885,7 @@ TEST_F(DisplayLockContextTest,
+   host->appendChild(GetDocument().createTextNode("x"));
+   EXPECT_TRUE(GetDocument().IsSlotAssignmentDirty());
+   {
+-    SlotAssignmentRecalcForbiddenScope forbid_slot_recalc(GetDocument());
++    SlotAssignmentRecalcForbiddenScope forbid_slot_recalc;
+     GetDocument().AddToTopLayer(pop);
+   }
+   EXPECT_TRUE(context->IsLocked());
 diff --git a/third_party/blink/renderer/core/display_lock/display_lock_document_state.cc b/third_party/blink/renderer/core/display_lock/display_lock_document_state.cc
-index 0797a74a0c61bc463ec0aeb36ac2282dcc1e26f1..f902cc3a5dc837310bc3e96e3cbf7e093975d2ab 100644
+index 12b1e0e020632a0b664833345eb389fc027b55a2..33a121c86964202f73cadf79b1a46fbc56240a62 100644
 --- a/third_party/blink/renderer/core/display_lock/display_lock_document_state.cc
 +++ b/third_party/blink/renderer/core/display_lock/display_lock_document_state.cc
 @@ -12,6 +12,7 @@
@@ -161,10 +170,10 @@ index ad7eae40cce29cd3d4fd5c59ee599ff25358d3a9..1ac6ebf8ed79ce10bf5d28e74419d0ef
    "slot_assignment_recalc_in_progress_scope.cc",
    "slot_assignment_recalc_in_progress_scope.h",
 diff --git a/third_party/blink/renderer/core/dom/container_node.cc b/third_party/blink/renderer/core/dom/container_node.cc
-index 78bde991f05c05718fe960ecefe46e1e9f37ad4e..a204e162443e530b56b5e666a1b59f6589096dc7 100644
+index 4c5fc65fc1736a49a9efe3f8bba9a9055138c75c..3735f807ba60f50156a0658b1926239fd12cb38d 100644
 --- a/third_party/blink/renderer/core/dom/container_node.cc
 +++ b/third_party/blink/renderer/core/dom/container_node.cc
-@@ -563,7 +563,7 @@ void ContainerNode::InsertBefore(const VectorOf<Node>& new_children,
+@@ -537,7 +537,7 @@ void ContainerNode::InsertBefore(const VectorOf<Node>& new_children,
    // 5. Insert node into parent before reference child.
    NodeVector post_insertion_notification_targets;
    {
@@ -173,7 +182,7 @@ index 78bde991f05c05718fe960ecefe46e1e9f37ad4e..a204e162443e530b56b5e666a1b59f65
      ChildListMutationScope mutation(*this);
      InsertNodeVector(new_children, ref_child, AdoptAndInsertBefore(),
                       post_insertion_notification_targets);
-@@ -613,7 +613,7 @@ Node* ContainerNode::InsertBefore(Node* new_child,
+@@ -587,7 +587,7 @@ Node* ContainerNode::InsertBefore(Node* new_child,
    // 5. Insert node into parent before reference child.
    NodeVector post_insertion_notification_targets;
    {
@@ -182,7 +191,7 @@ index 78bde991f05c05718fe960ecefe46e1e9f37ad4e..a204e162443e530b56b5e666a1b59f65
      ChildListMutationScope mutation(*this);
      InsertNodeVector(targets, ref_child, AdoptAndInsertBefore(),
                       post_insertion_notification_targets);
-@@ -822,7 +822,7 @@ void ContainerNode::ReplaceChild(const VectorOf<Node>& new_children,
+@@ -787,7 +787,7 @@ void ContainerNode::ReplaceChild(const VectorOf<Node>& new_children,
        return;
      }
  
@@ -191,8 +200,8 @@ index 78bde991f05c05718fe960ecefe46e1e9f37ad4e..a204e162443e530b56b5e666a1b59f65
  
      // 10. Adopt node into parent’s node document.
      // 14. Insert node into parent before reference child with the suppress
-@@ -902,7 +902,7 @@ Node* ContainerNode::ReplaceChild(Node* new_child,
-         needs_recheck = true;
+@@ -869,7 +869,7 @@ Node* ContainerNode::ReplaceChild(Node* new_child,
+       }
      }
  
 -    SlotAssignmentRecalcForbiddenScope forbid_slot_recalc(GetDocument());
@@ -200,7 +209,7 @@ index 78bde991f05c05718fe960ecefe46e1e9f37ad4e..a204e162443e530b56b5e666a1b59f65
  
      // 13. Let nodes be node’s children if node is a DocumentFragment node, and
      // a list containing solely node otherwise.
-@@ -1096,6 +1096,7 @@ bool ContainerNode::RemoveChildInternal(Node& old_child,
+@@ -1063,6 +1063,7 @@ bool ContainerNode::RemoveChildInternal(Node& old_child,
    Node* prev = old_child.previousSibling();
    Node* next = old_child.nextSibling();
    {
@@ -208,7 +217,7 @@ index 78bde991f05c05718fe960ecefe46e1e9f37ad4e..a204e162443e530b56b5e666a1b59f65
      StyleEngine::DOMRemovalScope style_scope(engine);
      RemoveBetween(prev, next, old_child);
      NotifyNodeRemoved(old_child);
-@@ -1214,6 +1215,7 @@ void ContainerNode::RemoveChildren() {
+@@ -1181,6 +1182,7 @@ void ContainerNode::RemoveChildren() {
      StyleEngine::DetachLayoutTreeScope detach_scope(engine);
      bool has_element_child = false;
      {
@@ -216,7 +225,7 @@ index 78bde991f05c05718fe960ecefe46e1e9f37ad4e..a204e162443e530b56b5e666a1b59f65
        StyleEngine::DOMRemovalScope style_scope(engine);
        EventDispatchForbiddenScope assert_no_event_dispatch;
        ScriptForbiddenScope forbid_script;
-@@ -1266,7 +1268,7 @@ void ContainerNode::AppendChildren(const VectorOf<Node>& new_children,
+@@ -1233,7 +1235,7 @@ void ContainerNode::AppendChildren(const VectorOf<Node>& new_children,
  
    NodeVector post_insertion_notification_targets;
    {
@@ -225,7 +234,7 @@ index 78bde991f05c05718fe960ecefe46e1e9f37ad4e..a204e162443e530b56b5e666a1b59f65
      ChildListMutationScope mutation(*this);
      InsertNodeVector(new_children, nullptr, AdoptAndAppendChild(),
                       post_insertion_notification_targets);
-@@ -1298,7 +1300,7 @@ Node* ContainerNode::AppendChild(Node* new_child,
+@@ -1265,7 +1267,7 @@ Node* ContainerNode::AppendChild(Node* new_child,
  
    NodeVector post_insertion_notification_targets;
    {
@@ -235,7 +244,7 @@ index 78bde991f05c05718fe960ecefe46e1e9f37ad4e..a204e162443e530b56b5e666a1b59f65
      InsertNodeVector(targets, nullptr, AdoptAndAppendChild(),
                       post_insertion_notification_targets);
 diff --git a/third_party/blink/renderer/core/dom/document.cc b/third_party/blink/renderer/core/dom/document.cc
-index 16e58652bc603b2e2b73b2a2db3bd0e67e212b30..4b35389f8cdaae9af41960a7911e541ebce9986a 100644
+index 007b5adf7be1c5916caa8c0a6fa1bdf42567558f..7f9b21612f29753e6de02ae661ad6704dfa830fd 100644
 --- a/third_party/blink/renderer/core/dom/document.cc
 +++ b/third_party/blink/renderer/core/dom/document.cc
 @@ -2799,7 +2799,7 @@ void Document::UpdateStyleAndLayoutTreeForThisDocument() {
@@ -257,10 +266,10 @@ index 16e58652bc603b2e2b73b2a2db3bd0e67e212b30..4b35389f8cdaae9af41960a7911e541e
    }
    layout_view_ = nullptr;
 diff --git a/third_party/blink/renderer/core/dom/document.h b/third_party/blink/renderer/core/dom/document.h
-index ebc4d274a1a2fed38d7ab548c2a07eea9afe4013..3769e11c59649d3a27ee819a360029671bfa46bc 100644
+index 0a7d91cf2d832844137f093cf8c7b0de191744b5..d0fcf51afb634bae8d6cb182248c7069f98f25d3 100644
 --- a/third_party/blink/renderer/core/dom/document.h
 +++ b/third_party/blink/renderer/core/dom/document.h
-@@ -2012,13 +2012,6 @@ class CORE_EXPORT Document : public ContainerNode,
+@@ -2014,13 +2014,6 @@ class CORE_EXPORT Document : public ContainerNode,
  
    bool IsSlotAssignmentDirty() const;
  
@@ -274,7 +283,7 @@ index ebc4d274a1a2fed38d7ab548c2a07eea9afe4013..3769e11c59649d3a27ee819a36002967
    // Queues `control` to have its suggested (autofill preview) value cleared,
    // because it entered a canvas subtree. That can run script, so it can't be
    // done where controls enter a canvas subtree (e.g. during slot assignment
-@@ -3223,8 +3216,6 @@ class CORE_EXPORT Document : public ContainerNode,
+@@ -3225,8 +3218,6 @@ class CORE_EXPORT Document : public ContainerNode,
    std::unique_ptr<ukm::UkmRecorder> ukm_recorder_;
    const int64_t ukm_source_id_;
  
@@ -284,10 +293,10 @@ index ebc4d274a1a2fed38d7ab548c2a07eea9afe4013..3769e11c59649d3a27ee819a36002967
  
    Member<SlotAssignmentEngine> slot_assignment_engine_;
 diff --git a/third_party/blink/renderer/core/dom/element.cc b/third_party/blink/renderer/core/dom/element.cc
-index 1018649a21b9dc2065768064287d6317972396dd..37c4375a8f6c3285e8ecfca54f8a8b696fc10282 100644
+index e11412e7a8bab8bcb7ffdb92a64d45ad7a2c9e53..d37d6033aee0e61ab8b94ec0b407d861c0595a95 100644
 --- a/third_party/blink/renderer/core/dom/element.cc
 +++ b/third_party/blink/renderer/core/dom/element.cc
-@@ -4636,7 +4636,7 @@ void Element::SetIsInCanvasSubtree(
+@@ -4663,7 +4663,7 @@ void Element::SetIsInCanvasSubtree(
    if (propagation_behavior == CanvasSubtreePropagation::kOnlyIfChanged &&
        value == IsInCanvasSubtree()) {
  #if DCHECK_IS_ON()
@@ -296,7 +305,7 @@ index 1018649a21b9dc2065768064287d6317972396dd..37c4375a8f6c3285e8ecfca54f8a8b69
          !SlotAssignmentRecalcInProgressScope::IsActive()) {
        VerifySubtreeIsInCanvas(value);
      }
-@@ -6674,7 +6674,7 @@ void Element::RebuildOverscrollAreaLayoutTree(
+@@ -6701,7 +6701,7 @@ void Element::RebuildOverscrollAreaLayoutTree(
    // Iterates DOMSortedElements() directly; callers must forbid slot assignment
    // recalc and script execution so overscroll_members_ cannot be mutated across
    // the loop.
@@ -305,7 +314,7 @@ index 1018649a21b9dc2065768064287d6317972396dd..37c4375a8f6c3285e8ecfca54f8a8b69
    DCHECK(ScriptForbiddenScope::IsScriptForbidden());
    for (Element* overscroll_area :
         overscroll_area_tracker->DOMSortedElements()) {
-@@ -6695,7 +6695,7 @@ void Element::AttachOverscrollPseudoElements(AttachContext& context) {
+@@ -6722,7 +6722,7 @@ void Element::AttachOverscrollPseudoElements(AttachContext& context) {
      return;
    }
  
@@ -314,7 +323,7 @@ index 1018649a21b9dc2065768064287d6317972396dd..37c4375a8f6c3285e8ecfca54f8a8b69
    DCHECK(ScriptForbiddenScope::IsScriptForbidden());
    for (Element* overscroll_area :
         overscroll_area_tracker->DOMSortedElements()) {
-@@ -6716,7 +6716,7 @@ void Element::DetachOverscrollPseudoElements(bool performing_reattach) {
+@@ -6743,7 +6743,7 @@ void Element::DetachOverscrollPseudoElements(bool performing_reattach) {
    // DetachLayoutTree() can run outside style/layout or DOM removal (e.g.
    // display-lock teardown) while slot assignment is dirty; forbid
    // recalculation and script across DOMSortedElements() iteration.
@@ -323,7 +332,7 @@ index 1018649a21b9dc2065768064287d6317972396dd..37c4375a8f6c3285e8ecfca54f8a8b69
    ScriptForbiddenScope forbid_script;
    for (Element* overscroll_area :
         overscroll_area_tracker->DOMSortedElements()) {
-@@ -7186,7 +7186,7 @@ void Element::UpdateAncestorWithDirAuto(UpdateAncestorTraversal traversal) {
+@@ -7213,7 +7213,7 @@ void Element::UpdateAncestorWithDirAuto(UpdateAncestorTraversal traversal) {
  
  ShadowRoot& Element::CreateAndAttachShadowRoot(ShadowRootMode type,
                                                 SlotAssignmentMode mode) {
