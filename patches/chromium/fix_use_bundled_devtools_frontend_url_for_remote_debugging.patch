@@ -26,10 +26,10 @@ behavior for Chrome and other embedders.
 Fixes: https://github.com/electron/electron/issues/51035
 
 diff --git a/content/browser/devtools/devtools_http_handler.cc b/content/browser/devtools/devtools_http_handler.cc
-index 9853818210cc62f588ba10ef156e8661756d2a7e..1d931501fefe4bb2c080d28f83a636db7e17f65d 100644
+index 0c8bef16ee04048c267e50f37ed5bf6de7e963f4..f8e1b5455f9c6080d6d7389ae7abbca2e7a95008 100644
 --- a/content/browser/devtools/devtools_http_handler.cc
 +++ b/content/browser/devtools/devtools_http_handler.cc
-@@ -576,7 +576,8 @@ std::string DevToolsHttpHandler::GetFrontendURLInternal(
+@@ -589,7 +589,8 @@ std::string DevToolsHttpHandler::GetFrontendURLInternal(
      const std::string& host) {
    std::string frontend_url;
    const std::string git_revision = CHROMIUM_GIT_REVISION;
@@ -40,7 +40,7 @@ index 9853818210cc62f588ba10ef156e8661756d2a7e..1d931501fefe4bb2c080d28f83a636db
      frontend_url = "/devtools/inspector.html";
    } else {
 diff --git a/content/public/browser/devtools_manager_delegate.cc b/content/public/browser/devtools_manager_delegate.cc
-index 66a03911bb1bf48866d966f1e09bce09fe59610e..47472649900eb40c02e57dba6c69648e9b83a645 100644
+index fca43748fa12174aa2d802851ff19d8c115687f9..19de890d19171bda3450f2b7c7157334ed9f0fab 100644
 --- a/content/public/browser/devtools_manager_delegate.cc
 +++ b/content/public/browser/devtools_manager_delegate.cc
 @@ -129,6 +129,10 @@ bool DevToolsManagerDelegate::HasBundledFrontendResources() {
@@ -55,10 +55,10 @@ index 66a03911bb1bf48866d966f1e09bce09fe59610e..47472649900eb40c02e57dba6c69648e
    return false;
  }
 diff --git a/content/public/browser/devtools_manager_delegate.h b/content/public/browser/devtools_manager_delegate.h
-index efa1830a0439d7098a1e9596fc078a532690a6a2..0d51721ce2d349f3cbef1fe7826bef0dd160230a 100644
+index b27367a75ede5285f05059785da8a85084daa4a4..52e82d06084ede14b4b784a2335eb3e568dd6f02 100644
 --- a/content/public/browser/devtools_manager_delegate.h
 +++ b/content/public/browser/devtools_manager_delegate.h
-@@ -183,6 +183,13 @@ class CONTENT_EXPORT DevToolsManagerDelegate {
+@@ -185,6 +185,13 @@ class CONTENT_EXPORT DevToolsManagerDelegate {
    // Returns whether frontend resources are bundled within the binary.
    virtual bool HasBundledFrontendResources();
  

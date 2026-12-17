@@ -139,10 +139,6 @@
       "extension", "legacy_packaged_app", "hosted_app", "platform_app"
     ]
   },
-  "pageCapture": {
-    "channel": "stable",
-    "extension_types": ["extension", "legacy_packaged_app"]
-  },
   "pdfViewerPrivate": {
     "channel": "stable",
     "extension_types": [

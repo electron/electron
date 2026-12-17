@@ -9,10 +9,10 @@ focus node change via TextInputManager.
 chromium-bug: https://crbug.com/1369605
 
 diff --git a/content/browser/renderer_host/render_widget_host_view_aura.cc b/content/browser/renderer_host/render_widget_host_view_aura.cc
-index ecbd2d94f363bc9feb575653ee16b462429d94c0..b8502e4fa270c65c493e068d87d904803b4d93c9 100644
+index 34f786381aa2e41a931e81f51dbeaacddba23020..28f90df3dc26515e8d26bfc3e7385970873dfcf6 100644
 --- a/content/browser/renderer_host/render_widget_host_view_aura.cc
 +++ b/content/browser/renderer_host/render_widget_host_view_aura.cc
-@@ -4360,6 +4360,12 @@ void RenderWidgetHostViewAura::FlushPendingSelectionClipboard() {
+@@ -4358,6 +4358,12 @@ void RenderWidgetHostViewAura::FlushPendingSelectionClipboard() {
    }
  }
  
@@ -87,10 +87,10 @@ index 8fd4f621ab7310e05e42109c3a2e60a540e1aba2..bb1c89d6c31ec649a150b11d5e788220
    // The view with active text input state, i.e., a focused <input> element.
    // It will be nullptr if no such view exists. Note that the active view
 diff --git a/content/browser/web_contents/web_contents_impl.cc b/content/browser/web_contents/web_contents_impl.cc
-index 7ae53ba1d81e1fc0089d8c699c33e04c78feefb9..886f3445f06218ea69d96aba84a3bd6047aa82e9 100644
+index 91915cd30b0ee83ddf651caf0d8cccdf2908302e..9dbc6b5dbb98a77869aa9924766621e169962d0a 100644
 --- a/content/browser/web_contents/web_contents_impl.cc
 +++ b/content/browser/web_contents/web_contents_impl.cc
-@@ -11900,7 +11900,7 @@ void WebContentsImpl::OnFocusedElementChangedInFrame(
+@@ -11910,7 +11910,7 @@ void WebContentsImpl::OnFocusedElementChangedInFrame(
      return;
    }
    RenderWidgetHostViewBase* root_view =

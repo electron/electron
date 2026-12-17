@@ -37,7 +37,7 @@ index 297e9495a0e68fe46439067c2127412f1f192b4c..c3f45671bbe5f8577980e2e6ca3060a1
    Microsoft::WRL::ComPtr<ID3D11Texture2D> d3d11_texture;
  
 diff --git a/media/gfx/renderable_mappable_shared_image_video_frame_pool.cc b/media/gfx/renderable_mappable_shared_image_video_frame_pool.cc
-index 9879f9c49ba5ed07c2a97060a89c6b1d6cae87c5..b464662dea81de5f10ac6599af39d35b040f04f1 100644
+index 246f012a5adf4d55e2238e1886ac6a9c438aeef1..5975d191f712cbc1d15e191a5590bf2694df6671 100644
 --- a/media/gfx/renderable_mappable_shared_image_video_frame_pool.cc
 +++ b/media/gfx/renderable_mappable_shared_image_video_frame_pool.cc
 @@ -229,6 +229,24 @@ bool FrameResources::Initialize(VideoPixelFormat format,
