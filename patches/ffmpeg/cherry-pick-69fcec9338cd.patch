@@ -1,0 +1,31 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Syed AbuTalib <lowkey@google.com>
+Date: Tue, 1 Dec 2026 18:30:31 +0000
+Subject: avformat/oggdec: clear os->header on failed header parsing
+
+When header parsing fails for a stream in ogg_read_header(), os->codec
+is cleared to NULL while os->header remains -1. Subsequent calls to
+ogg_packet() (including during ogg_get_length() look-ahead) then
+re-probe later data pages via ogg_find_codec() and can mutate
+AVStream->codecpar, which ogg_restore() does not roll back.
+
+Reset os->header to 0 alongside os->codec = NULL, matching the unknown
+codec path in ogg_packet().
+
+Bug: 589800522
+Change-Id: Ic02c437974be4af968f58661822dde75ea965c65
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/third_party/ffmpeg/+/8878425
+Reviewed-by: Dale Curtis <dalecurtis@chromium.org>
+
+diff --git a/libavformat/oggdec.c b/libavformat/oggdec.c
+index 1c1a1c31f7e61097069924707a3682bb1cdea832..55c28cf0389a75921766fcba937cbd50c6a6b1be 100644
+--- a/libavformat/oggdec.c
++++ b/libavformat/oggdec.c
+@@ -777,6 +777,7 @@ static int ogg_read_header(AVFormatContext *s)
+         if (ogg->streams[i].header < 0) {
+             av_log(s, AV_LOG_ERROR, "Header parsing failed for stream %d\n", i);
+             ogg->streams[i].codec = NULL;
++            ogg->streams[i].header = 0;
+             av_freep(&ogg->streams[i].private);
+         } else if (os->codec && os->nb_header < os->codec->nb_header) {
+             av_log(s, AV_LOG_WARNING,
