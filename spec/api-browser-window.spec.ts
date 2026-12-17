@@ -8679,6 +8679,7 @@ describe('BrowserWindow module', { retry: 0 }, () => {
         // the desktop for a while after they all report 'leave-full-screen',
         // and ignores window requests until it is done. Nothing reports the
         // end of that, so ask again until the window is minimized.
+        const minimize = once(w, 'minimize');
         await waitUntil(
           () => {
             if (w.isMinimized()) return true;
@@ -8687,6 +8688,7 @@ describe('BrowserWindow module', { retry: 0 }, () => {
           },
           { rate: 250 }
         );
+        await minimize;
 
         expect(w.isMaximized()).toBe(false);
         expect(w.isMinimized()).toBe(true);
