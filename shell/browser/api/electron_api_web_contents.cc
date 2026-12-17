@@ -5660,12 +5660,12 @@ void WebContents::Invalidate() {
 }
 
 gfx::Size WebContents::GetSizeForNewRenderView(content::WebContents* wc) {
+  // The offscreen view knows its window's size, or the last one's once it
+  // has left it. Chromium can ask before the view is attached, such as when it
+  // recovers a crashed renderer, so the container bounds may still be empty.
   if (IsOffScreen() && wc == web_contents()) {
-    auto* relay = NativeWindowRelay::FromWebContents(web_contents());
-    if (relay) {
-      auto* owner_window = relay->GetNativeWindow();
-      return owner_window ? owner_window->GetSize() : gfx::Size();
-    }
+    if (auto* osr_wcv = GetOffScreenWebContentsView())
+      return osr_wcv->GetSize();
   }
 
   return {};
