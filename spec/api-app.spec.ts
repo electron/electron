@@ -809,6 +809,42 @@ describe('app module', () => {
         await once(w.webContents, 'did-fail-load');
       });
     });
+
+    it('does not crash when webContents listener invokes callback(false) synchronously', async () => {
+      const w = new BrowserWindow({
+        show: false,
+        webPreferences: { partition: 'certificate-error-sync-deny' }
+      });
+      w.webContents.on('certificate-error', (event, _url, _error, _certificate, callback) => {
+        event.preventDefault();
+        callback(false);
+      });
+      const appEvent = once(app, 'certificate-error');
+      const didFailLoad = once(w.webContents, 'did-fail-load');
+      w.loadURL(secureUrl).catch(() => {});
+      const [, webContents, url] = await appEvent;
+      expect(webContents).toBe(w.webContents);
+      expect(url).toBe(new URL(secureUrl).href);
+      await didFailLoad;
+    });
+
+    it('does not crash when webContents listener invokes callback(true) synchronously', async () => {
+      const w = new BrowserWindow({
+        show: false,
+        webPreferences: { partition: 'certificate-error-sync-allow' }
+      });
+      w.webContents.on('certificate-error', (event, _url, _error, _certificate, callback) => {
+        event.preventDefault();
+        callback(true);
+      });
+      const appEvent = once(app, 'certificate-error');
+      const didFinishLoad = once(w.webContents, 'did-finish-load');
+      await w.loadURL(secureUrl);
+      const [, webContents, url] = await appEvent;
+      expect(webContents).toBe(w.webContents);
+      expect(url).toBe(new URL(secureUrl).href);
+      await didFinishLoad;
+    });
   });
 
   // xdescribe('app.importCertificate', () => {
