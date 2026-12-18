@@ -1,9 +1,9 @@
-import { describe, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
 
 import * as cp from 'node:child_process';
 import * as path from 'node:path';
 
-import { ifdescribe } from './lib/spec-helpers.ts';
+import { getSpecTimeout, ifdescribe } from './lib/spec-helpers.ts';
 
 ifdescribe(process.platform === 'darwin' && process.mas)('Mac App Store build', () => {
   describe('private API usage', () => {
@@ -225,6 +225,88 @@ ifdescribe(process.platform === 'darwin' && process.mas)('Mac App Store build', 
             'These are not allowed in Mac App Store builds and will cause rejection.'
         );
       }
+    });
+
+    it('should not reference private Objective-C selectors', { timeout: Math.max(60_000, getSpecTimeout()) }, () => {
+      // Private Objective-C selectors guarded by mas_avoid_private_macos_api_usage.patch.patch.
+      // Unlike C symbols, Objective-C selectors are emitted in __TEXT,__objc_methname
+      // rather than the dynamic symbol table inspected by `nm -g`.
+      const privateSelectors = [
+        '_boundsIfOpen',
+        '_getCachedWindowCornerRadius',
+        '_hitTestForEvent:',
+        '_isConsideredOpenForPersistentState',
+        '_isNonactivatingPanel',
+        '_menuImpl',
+        '_minXTitlebarWidgetInset',
+        '_removeFromGroups:',
+        '_resizeDirectionForMouseLocation:',
+        '_selectWindow:',
+        '_setExpirationDate:',
+        '_setFrame:fromAdjustmentToScreen:anchorIfNeeded:animate:',
+        '_setFrameAfterMove:',
+        '_shouldCenterTrafficLights',
+        '_shouldFlipTrafficLightsForRTL',
+        '_titlebarHeight',
+        '_toolbarView',
+        '_updateSectionTransparency',
+        '_zoomFill:',
+        '_zoomToScreenEdge:',
+        'contextWithCGSConnection:options:',
+        'createFencePort',
+        'filterWithType:',
+        'frameViewClassForStyleMask:',
+        'isRemoteUIApp',
+        'registerRemoteUIProcessIdentifier:',
+        'remoteTokenForLocalUIElement:',
+        'setButtonRevealAmount:',
+        'setFencePort:',
+        'setRemoteUIApp:',
+        'setTopLevelUIElement:',
+        'setTransparencyAllowedInFullScreen:',
+        'setWindowServerAware:',
+        'setWindowUIElement:',
+        'transparencyAllowedInFullScreen'
+      ];
+      const selectorRegex = new RegExp(`^[0-9a-fA-F]+[ \\t]+(${privateSelectors.join('|')})$`, 'gm');
+
+      const binaries = getElectronBinaries();
+      const binariesToCheck = [
+        { path: binaries.mainProcess, name: 'Electron main process' },
+        { path: binaries.framework, name: 'Electron Framework' },
+        ...Object.values(binaries.helpers).map((helperPath) => ({
+          path: helperPath,
+          name: path.basename(helperPath)
+        }))
+      ];
+
+      const foundSelectors: Record<string, string[]> = {};
+
+      for (const binary of binariesToCheck) {
+        // `-m` disables `archive(member)` parsing so helper paths like
+        // `Electron Helper (Renderer)` are opened literally.
+        const otoolResult = cp.spawnSync(
+          'otool',
+          ['-m', '-arch', 'all', '-v', '-s', '__TEXT', '__objc_methname', binary.path],
+          {
+            encoding: 'utf-8',
+            maxBuffer: 50 * 1024 * 1024
+          }
+        );
+
+        expect(otoolResult.error, `Failed to run otool on ${binary.name}`).toBeUndefined();
+        expect(otoolResult.status, `Failed to run otool on ${binary.name}: ${otoolResult.stderr}`).toBe(0);
+
+        const foundInBinary = new Set(Array.from(otoolResult.stdout.matchAll(selectorRegex), (match) => match[1]));
+        if (foundInBinary.size > 0) {
+          foundSelectors[binary.name] = [...foundInBinary].sort();
+        }
+      }
+
+      expect(
+        foundSelectors,
+        'Found references to private Objective-C selectors (not allowed in Mac App Store builds; see patches/chromium/mas_avoid_private_macos_api_usage.patch.patch)'
+      ).toEqual({});
     });
   });
 });
