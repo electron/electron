@@ -216,6 +216,8 @@ v8::Local<v8::Value> Converter<blink::PermissionType>::ToV8(
       return StringToV8(isolate, "loopback-network");
     case blink::PermissionType::GEOLOCATION_APPROXIMATE:
       return StringToV8(isolate, "geolocation-approximate");
+    case blink::PermissionType::GPU:
+      return StringToV8(isolate, "gpu");
     case blink::PermissionType::PUBLIC_KEY_CREDENTIALS_REMOTE_CLIENT_DATA_JSON:
       return StringToV8(isolate,
                         "publickey-credentials-remote-client-data-json");
