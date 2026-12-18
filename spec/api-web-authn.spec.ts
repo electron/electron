@@ -3,6 +3,7 @@ import { app, BrowserWindow, session } from 'electron/main';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 
 import * as http from 'node:http';
+import { setTimeout } from 'node:timers/promises';
 
 import { emittedUntil } from './lib/events-helpers.ts';
 import { ifdescribe, isTestingBindingAvailable } from './lib/spec-helpers.ts';
@@ -314,7 +315,9 @@ describe("session 'select-webauthn-account' event", () => {
     w = new BrowserWindow({ show: false });
     await w.loadURL(serverUrl);
     w.webContents.debugger.attach();
-    await w.webContents.debugger.sendCommand('WebAuthn.enable');
+    // Without enableUI, content marks every request UIPresentation::kDisabled,
+    // so conditional requests would never reach the kAutofill path under test.
+    await w.webContents.debugger.sendCommand('WebAuthn.enable', { enableUI: true });
     const result = await w.webContents.debugger.sendCommand('WebAuthn.addVirtualAuthenticator', {
       options: {
         protocol: 'ctap2',
@@ -493,6 +496,97 @@ describe("session 'select-webauthn-account' event", () => {
     const result = await getAssertion();
     expect(result.ok).toBe(false);
     expect(result.name).toBe('NotAllowedError');
+  });
+
+  // Electron has no passkey autofill UI, so a conditional get() must stay
+  // pending instead of reaching an authenticator. On Windows that dispatch
+  // opened the OS passkey dialog on page load.
+  describe('conditional mediation', () => {
+    function startConditionalGet() {
+      return w.webContents.executeJavaScript(`
+        (() => {
+          window.conditionalAbort = new AbortController();
+          window.conditionalSettled = false;
+          window.conditionalResult = navigator.credentials.get({
+            mediation: 'conditional',
+            signal: window.conditionalAbort.signal,
+            publicKey: {
+              challenge: new Uint8Array(32),
+              rpId: 'localhost'
+            }
+          }).then(
+            c => ({ ok: true, id: c.id }),
+            e => ({ ok: false, name: e.name, message: e.message })
+          ).finally(() => { window.conditionalSettled = true; });
+        })()
+      `);
+    }
+
+    function abortConditionalGet() {
+      return w.webContents.executeJavaScript(`
+        window.conditionalAbort.abort();
+        window.conditionalResult
+      `);
+    }
+
+    it('holds a conditional get() instead of dispatching it to an authenticator', async () => {
+      await addCredential({
+        id: 'cred-alice',
+        userHandle: 'uh-alice',
+        name: 'alice@example.com',
+        displayName: 'Alice'
+      });
+
+      let accountEvents = 0;
+      (w.webContents.session as NodeJS.EventEmitter).on('select-webauthn-account', (event, details, callback) => {
+        accountEvents++;
+        callback(details.accounts[0].credentialId);
+      });
+
+      await startConditionalGet();
+      await setTimeout(1000);
+
+      expect(await w.webContents.executeJavaScript('window.conditionalSettled')).toBe(false);
+      expect(accountEvents).toBe(0);
+    });
+
+    it('rejects a held conditional get() with AbortError when it is aborted', async () => {
+      await addCredential({
+        id: 'cred-alice',
+        userHandle: 'uh-alice',
+        name: 'alice@example.com',
+        displayName: 'Alice'
+      });
+
+      await startConditionalGet();
+      await setTimeout(1000);
+
+      const result = await abortConditionalGet();
+      expect(result.ok).toBe(false);
+      expect(result.name).toBe('AbortError');
+    });
+
+    it('serves a modal get() after a held conditional get() is aborted', async () => {
+      await addCredential({
+        id: 'cred-alice',
+        userHandle: 'uh-alice',
+        name: 'alice@example.com',
+        displayName: 'Alice'
+      });
+
+      await startConditionalGet();
+      await setTimeout(1000);
+      const aborted = await abortConditionalGet();
+      expect(aborted.name).toBe('AbortError');
+
+      (w.webContents.session as NodeJS.EventEmitter).on('select-webauthn-account', (event, details, callback) => {
+        callback(details.accounts[0].credentialId);
+      });
+
+      const result = await getAssertion();
+      expect(result.ok).toBe(true);
+      expect(result.id).toBe(toBase64Url('cred-alice'));
+    });
   });
 });
 

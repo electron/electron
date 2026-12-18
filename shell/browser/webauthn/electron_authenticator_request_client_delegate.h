@@ -51,6 +51,7 @@ class ElectronAuthenticatorRequestClientDelegate
 
   // content::AuthenticatorRequestClientDelegate:
   void SetRelyingPartyId(const std::string& rp_id) override;
+  void SetUIPresentation(UIPresentation ui_presentation) override;
   void StartObserving(device::FidoRequestHandlerBase* request_handler) override;
   void StopObserving(device::FidoRequestHandlerBase* request_handler) override;
   void RegisterActionCallbacks(
@@ -96,6 +97,7 @@ class ElectronAuthenticatorRequestClientDelegate
 
   const content::GlobalRenderFrameHostId render_frame_host_id_;
   std::string relying_party_id_;
+  UIPresentation ui_presentation_ = UIPresentation::kModal;
   base::OnceClosure cancel_callback_;
   device::FidoRequestHandlerBase::RequestCallback request_callback_;
 
