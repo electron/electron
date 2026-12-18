@@ -9,10 +9,10 @@ Electron when a session is non persistent we do not initialize the
 ExtensionSystem, so this check is not relevant for Electron.
 
 diff --git a/extensions/browser/script_injection_tracker.cc b/extensions/browser/script_injection_tracker.cc
-index 9bec8895565e77226a6d17cdd7ef91a73cc2313c..c9aaf04b89c8ddd384abfc56c36a72f85e2392be 100644
+index 548a9ebdefee00f8f7e44d086b485f8fa3878db8..9294717813a9bbb310e4cc8abfb2e47a5d4416d1 100644
 --- a/extensions/browser/script_injection_tracker.cc
 +++ b/extensions/browser/script_injection_tracker.cc
-@@ -239,7 +239,6 @@ std::vector<const UserScript*> GetLoadedDynamicScripts(
+@@ -257,7 +257,6 @@ std::vector<const UserScript*> GetLoadedDynamicScripts(
    UserScriptManager* manager =
        ExtensionSystem::Get(process.GetBrowserContext())->user_script_manager();
    if (!manager) {

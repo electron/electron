@@ -17,10 +17,10 @@ headers, moving forward we should find a way in upstream to provide
 access to these headers for loader clients created on the browser process.
 
 diff --git a/services/network/public/cpp/resource_request.cc b/services/network/public/cpp/resource_request.cc
-index ce7cc4170bc6ce3807ea95dbd47a57a88488076c..8ff567d580481bd1d8b73fc74f065f851a3e3e5e 100644
+index e1b506d5fa0b2e1bda36097fbe960e2116dd6d18..3f4d7ca0d667def7b902858bfe8b20152ad304f5 100644
 --- a/services/network/public/cpp/resource_request.cc
 +++ b/services/network/public/cpp/resource_request.cc
-@@ -203,6 +203,7 @@ ResourceRequest::TrustedParams& ResourceRequest::TrustedParams::operator=(
+@@ -206,6 +206,7 @@ ResourceRequest::TrustedParams& ResourceRequest::TrustedParams::operator=(
    allow_cookies_from_browser = other.allow_cookies_from_browser;
    include_request_cookies_with_response =
        other.include_request_cookies_with_response;
@@ -28,7 +28,7 @@ index ce7cc4170bc6ce3807ea95dbd47a57a88488076c..8ff567d580481bd1d8b73fc74f065f85
    enabled_client_hints = other.enabled_client_hints;
    cookie_observer =
        Clone(&const_cast<mojo::PendingRemote<mojom::CookieAccessObserver>&>(
-@@ -243,6 +244,7 @@ bool ResourceRequest::TrustedParams::EqualsForTesting(
+@@ -246,6 +247,7 @@ bool ResourceRequest::TrustedParams::EqualsForTesting(
      const TrustedParams& other) const {
    return isolation_info.IsEqualForTesting(other.isolation_info) &&
           disable_secure_dns == other.disable_secure_dns &&
@@ -37,10 +37,10 @@ index ce7cc4170bc6ce3807ea95dbd47a57a88488076c..8ff567d580481bd1d8b73fc74f065f85
           allow_cookies_from_browser == other.allow_cookies_from_browser &&
           include_request_cookies_with_response ==
 diff --git a/services/network/public/cpp/resource_request.h b/services/network/public/cpp/resource_request.h
-index a1ac744c9609578a6efd55cdf9ae078fad920707..c5dfd0dbd2341d40499074aaf192cbcce8bfb4f0 100644
+index ce05992b947c22d00a2989ebf517ee11c7b4b793..032d39dd84b1bb436dfb24c9fff98dbb63b7909a 100644
 --- a/services/network/public/cpp/resource_request.h
 +++ b/services/network/public/cpp/resource_request.h
-@@ -116,6 +116,7 @@ struct COMPONENT_EXPORT(NETWORK_CPP_BASE) ResourceRequest {
+@@ -120,6 +120,7 @@ struct COMPONENT_EXPORT(NETWORK_CPP_BASE) ResourceRequest {
      bool has_user_activation = false;
      bool allow_cookies_from_browser = false;
      bool include_request_cookies_with_response = false;
@@ -49,10 +49,10 @@ index a1ac744c9609578a6efd55cdf9ae078fad920707..c5dfd0dbd2341d40499074aaf192cbcc
      mojo::PendingRemote<mojom::CookieAccessObserver> cookie_observer;
      mojo::PendingRemote<mojom::TrustTokenAccessObserver> trust_token_observer;
 diff --git a/services/network/public/cpp/url_request_mojom_traits.cc b/services/network/public/cpp/url_request_mojom_traits.cc
-index 2b2929e3d766466a4b74937f9ddd7983db02e7d9..0dbc3558b1bc9565a163c185976f7c41add33bc8 100644
+index 80e342022e4ae5e8760d4d4ec3b3818aa27b068a..96385490e38f1b59e081bf3443bba7778e4ccf0a 100644
 --- a/services/network/public/cpp/url_request_mojom_traits.cc
 +++ b/services/network/public/cpp/url_request_mojom_traits.cc
-@@ -69,6 +69,7 @@ bool StructTraits<network::mojom::TrustedUrlRequestParamsDataView,
+@@ -71,6 +71,7 @@ bool StructTraits<network::mojom::TrustedUrlRequestParamsDataView,
    out->allow_cookies_from_browser = data.allow_cookies_from_browser();
    out->include_request_cookies_with_response =
        data.include_request_cookies_with_response();

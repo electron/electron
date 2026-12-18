@@ -13,10 +13,10 @@ This patch can be removed if upstream lets embedders set exit codes
 below RESULT_CODE_LAST_CODE.
 
 diff --git a/content/browser/browser_main_runner_impl.cc b/content/browser/browser_main_runner_impl.cc
-index 485e4cb4f764f3bbfa235f8c2edee1a95f311354..dbbcc0b130504bbd11871d12fa21b2f5a3867d5a 100644
+index cd6d2d4748c19ec26cbbe6fd003c2f5214fd6ce0..8e9d09ec102697bbf1a13ce32004d703e013a76e 100644
 --- a/content/browser/browser_main_runner_impl.cc
 +++ b/content/browser/browser_main_runner_impl.cc
-@@ -196,7 +196,6 @@ bool BrowserMainRunner::ExitedMainMessageLoop() {
+@@ -195,7 +195,6 @@ bool BrowserMainRunner::ExitedMainMessageLoop() {
  
  // static
  void BrowserMainRunner::SetOverrideResultCode(int code) {

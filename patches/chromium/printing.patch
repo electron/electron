@@ -714,10 +714,10 @@ index c91857887fcf7143423956c2b6138138e74d37d4..dd445548bfde8bbfb906292e7847f8e8
                                    mojom::PrintFailureReason reason) {
    // Note: Not redundant with cookie checks in the same method in other parts of
 diff --git a/components/printing/browser/print_manager.h b/components/printing/browser/print_manager.h
-index d34c48b3996217d45733ca33f1ea15325b595d7d..bee913f3a49ac93d9d4302e18556945762eb1f54 100644
+index 43123d43d112d28774e8360be1ebed86bde0cfbd..04b3fe5dd4a425f12db15ecf0eb3a433de084342 100644
 --- a/components/printing/browser/print_manager.h
 +++ b/components/printing/browser/print_manager.h
-@@ -49,6 +49,7 @@ class PrintManager : public content::WebContentsObserver,
+@@ -39,6 +39,7 @@ class PrintManager : public content::WebContentsObserver,
                          DidPrintDocumentCallback callback) override;
    void IsPrintingEnabled(IsPrintingEnabledCallback callback) override;
    void DidShowPrintDialog() override;

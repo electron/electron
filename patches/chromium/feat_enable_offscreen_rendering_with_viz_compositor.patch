@@ -520,7 +520,7 @@ index 4f9e8946fa02d859e92a6896beba82721914f868..78486eaa993ee7ffd5188b31503de7dd
    waiting_on_draw_ack_ = true;
  
 diff --git a/components/viz/service/frame_sinks/root_compositor_frame_sink_impl.cc b/components/viz/service/frame_sinks/root_compositor_frame_sink_impl.cc
-index 75cd0559ce9ab3c49f18da67ea546160fbb0293a..922517ca0fca21636b19bfce15346e6a3a1a8f19 100644
+index e7efb21bf71fb49dc2734bf76eb0c1bbfba68cca..5ea8f10bdf20b4bb8d6b646fbc3a5f5b63d294be 100644
 --- a/components/viz/service/frame_sinks/root_compositor_frame_sink_impl.cc
 +++ b/components/viz/service/frame_sinks/root_compositor_frame_sink_impl.cc
 @@ -135,7 +135,8 @@ RootCompositorFrameSinkImpl::Create(

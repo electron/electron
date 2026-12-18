@@ -107,7 +107,7 @@ index 233f042c5e4c2a2aca2505a056a4e61232df93ef..564275a701cb9ae95b1eb5680c7850ea
                              mojom::blink::WantResultOption,
                              mojom::blink::PromiseResultOption,
 diff --git a/third_party/blink/renderer/core/frame/local_frame_mojo_handler.cc b/third_party/blink/renderer/core/frame/local_frame_mojo_handler.cc
-index f9023e723052b81d51c8a379b0f20b4d0f20c88b..983b6f124257a6ede5811fb618505300ce861835 100644
+index 74052de913a5b3fffcf19a988ba5ddfbaf1965cf..f686055d48c53f1f92b4cca1fe88b0a13d79b171 100644
 --- a/third_party/blink/renderer/core/frame/local_frame_mojo_handler.cc
 +++ b/third_party/blink/renderer/core/frame/local_frame_mojo_handler.cc
 @@ -1047,6 +1047,7 @@ void LocalFrameMojoHandler::JavaScriptExecuteRequestInIsolatedWorld(
@@ -319,7 +319,7 @@ index 4ed8807eadcbdef7c77cb06fa072f90e216b9d2d..d12223bb29774d75e78380887299e831
    const mojom::blink::UserActivationOption user_activation_option_;
    const mojom::blink::LoadEventBlockingOption blocking_option_;
 diff --git a/third_party/blink/renderer/core/frame/web_frame_test.cc b/third_party/blink/renderer/core/frame/web_frame_test.cc
-index a841e02538236c427d049b81b4b9f496140d15b8..91a43ef27aec1595f8ac0256a0f00f093b456e0b 100644
+index dcb57e001750b75f4379105c807c3ed3654e3eec..1d4f5a8fcd9ae03a5cc0511bf6820a8800afbd0d 100644
 --- a/third_party/blink/renderer/core/frame/web_frame_test.cc
 +++ b/third_party/blink/renderer/core/frame/web_frame_test.cc
 @@ -339,6 +339,7 @@ void ExecuteScriptsInMainWorld(
