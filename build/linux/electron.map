@@ -1,0 +1,151 @@
+# Linker version script for the Electron executable on Linux.
+#
+# Chromium links every Linux executable with -rdynamic, so without a version
+# script every default-visibility symbol becomes a dynamic export. That
+# includes thousands of Rust and C FFI entry points (cxx bridges, HarfRust,
+# Temporal, ICU4X, c-ares, ...) that nothing outside the binary uses. Exports
+# are also --gc-sections roots, so they keep otherwise dead code alive.
+#
+# Like Chrome's //build/linux/chrome.map, this makes every symbol local by
+# default and exports only:
+#
+#  1. What Chrome exports: the CRT symbols, the allocator shim, and the
+#     sandbox's localtime() and getaddrinfo() interceptors.
+#  2. The libc functions that Electron replaces for the whole process.
+#  3. The native addon ABI, i.e. what the shipped node headers declare.
+#
+# Patterns are used where the exact names differ between architectures (for
+# example operator new takes an unsigned long on 64-bit targets but an
+# unsigned int on armv7l).
+{
+global:
+  __bss_start;
+  __data_start;
+  data_start;
+  _edata;
+  _end;
+  _IO_stdin_used;
+
+  # Initialization and finalization functions for static global variables.
+  _fini;
+  _init;
+  __libc_csu_fini;
+  __libc_csu_init;
+
+  # Program entry point.
+  _start;
+
+  # Memory allocation symbols, so that the executable and every library share
+  # the same heap.
+  aligned_alloc;
+  calloc;
+  cfree;
+  free;
+  __free_hook;
+  __libc_calloc;
+  __libc_cfree;
+  __libc_free;
+  __libc_malloc;
+  __libc_memalign;
+  __libc_pvalloc;
+  __libc_realloc;
+  __libc_valloc;
+  mallinfo;
+  malloc;
+  __malloc_hook;
+  malloc_size;
+  malloc_stats;
+  malloc_usable_size;
+  mallopt;
+  memalign;
+  __memalign_hook;
+  __posix_memalign;
+  posix_memalign;
+  pvalloc;
+  realloc;
+  __realloc_hook;
+  valloc;
+
+  # malloc and operator new variants introduced by the AllocToken feature.
+  __alloc_token_*;
+
+  # Various flavors of operator new and operator delete.
+  _Zda*;
+  _Zdl*;
+  _Zna*;
+  _Znw*;
+
+  # The sandbox's interceptors; see the comments in //build/linux/chrome.map.
+  localtime;
+  localtime64;
+  localtime64_r;
+  localtime_r;
+  getaddrinfo;
+
+  # V8 and Node.js postmortem debugging metadata (used by llnode).
+  v8dbg_*;
+  nodedbg_*;
+
+  # Thread-safe environment functions that Electron replaces for the whole
+  # process, including shared libraries such as GTK
+  # (//electron/shell/app/environ_linux.cc). //base's FD-ownership-checking
+  # close() stays local to the executable, matching //build/linux/chrome.map.
+  setenv;
+  unsetenv;
+  putenv;
+  clearenv;
+
+  # The native addon ABI: Node-API, libuv, and the node::, v8:: and cppgc::
+  # C++ APIs. For each C++ namespace we export:
+  #  - functions, static data, and const / ref-qualified member functions
+  #    (_ZN, _ZN[KRO], _ZNK[RO]);
+  #  - vtables, typeinfo, typeinfo names, VTTs, and construction vtables
+  #    (_ZTVN, _ZTIN, _ZTSN, _ZTTN, _ZTCN);
+  #  - non-virtual (_ZTh), virtual (_ZTv), and covariant-return (_ZTc) thunks,
+  #    including const and ref-qualified targets.
+  # Function-local statics and guards (_ZZN / _ZGVZN) are intentionally left
+  # local: out-of-line function statics are never referenced by callers,
+  # inline-function statics are COMDAT-emitted in each addon, and exporting
+  # them would re-expose ~1,770 internal weak template statics from libnode
+  # and v8::internal.
+  napi_*;
+  node_api_*;
+  node_module_register;
+  uv_*;
+  _ZN2v8*;
+  _ZN[KRO]2v8*;
+  _ZNK[RO]2v8*;
+  _ZTVN2v8*;
+  _ZTIN2v8*;
+  _ZTSN2v8*;
+  _ZTTN2v8*;
+  _ZTCN2v8*;
+  _ZT[hvc]*_N2v8*;
+  _ZT[hvc]*_N[KRO]2v8*;
+  _ZT[hvc]*_NK[RO]2v8*;
+  _ZN5cppgc*;
+  _ZN[KRO]5cppgc*;
+  _ZNK[RO]5cppgc*;
+  _ZTVN5cppgc*;
+  _ZTIN5cppgc*;
+  _ZTSN5cppgc*;
+  _ZTTN5cppgc*;
+  _ZTCN5cppgc*;
+  _ZT[hvc]*_N5cppgc*;
+  _ZT[hvc]*_N[KRO]5cppgc*;
+  _ZT[hvc]*_NK[RO]5cppgc*;
+  _ZN4node*;
+  _ZN[KRO]4node*;
+  _ZNK[RO]4node*;
+  _ZTVN4node*;
+  _ZTIN4node*;
+  _ZTSN4node*;
+  _ZTTN4node*;
+  _ZTCN4node*;
+  _ZT[hvc]*_N4node*;
+  _ZT[hvc]*_N[KRO]4node*;
+  _ZT[hvc]*_NK[RO]4node*;
+
+local:
+  *;
+};

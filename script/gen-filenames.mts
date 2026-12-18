@@ -42,6 +42,7 @@ const nodeHeaderSources = Array.from(
   new Set([
     '../third_party/electron_node/tools/install.py',
     ...collectSources(path.resolve(rootPath, '../third_party/electron_node/src'), ['.h']),
+    ...collectSources(path.resolve(rootPath, '../third_party/electron_node/deps/uv/include'), ['.h']),
     ...collectSources(path.resolve(rootPath, '../v8/include'), ['.h', '.inc'])
   ])
 ).sort();

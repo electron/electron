@@ -271,6 +271,12 @@ __metadata:
   languageName: node
   linkType: hard
 
+"@electron-ci/abi-exports@npm:*, @electron-ci/abi-exports@workspace:spec/fixtures/native-addon/abi-exports":
+  version: 0.0.0-use.local
+  resolution: "@electron-ci/abi-exports@workspace:spec/fixtures/native-addon/abi-exports"
+  languageName: unknown
+  linkType: soft
+
 "@electron-ci/dev-root@workspace:.":
   version: 0.0.0-use.local
   resolution: "@electron-ci/dev-root@workspace:."
@@ -2376,6 +2382,7 @@ __metadata:
   version: 0.0.0-use.local
   resolution: "electron-test-main@workspace:spec"
   dependencies:
+    "@electron-ci/abi-exports": "npm:*"
     "@electron-ci/dialog-helper": "npm:*"
     "@electron-ci/echo": "npm:*"
     "@electron-ci/is-valid-window": "npm:*"

@@ -10,8 +10,9 @@
 // thread pool and system libraries call getenv() at any time, and app code
 // adds variables through process.env whenever it likes.
 //
-// Because the executable is linked with -rdynamic, these definitions replace
-// glibc's for the whole process, including shared libraries such as GTK. They
+// Because the executable exports these definitions (it is linked with
+// -rdynamic, and build/linux/electron.map lists them), they replace glibc's
+// for the whole process, including shared libraries such as GTK. They
 // follow the scheme glibc 2.41 adopted upstream:
 //
 //  - An `environ` array that has been published is never freed. Growing it

@@ -1,0 +1,9 @@
+{
+  "name": "@electron-ci/abi-exports",
+  "version": "0.0.1",
+  "main": "./lib/abi-exports.js",
+  "electron:requiresElectronHeaders": true,
+  "scripts": {
+    "install": "node-gyp configure && node-gyp build"
+  }
+}
