@@ -58,10 +58,10 @@ system font by checking if it's kCTFontPriorityAttribute is set to
 system priority.
 
 diff --git a/base/BUILD.gn b/base/BUILD.gn
-index 40958cc4d51ad57e9ce838a89e441a72bd6443fa..83b3b1fc829a2704ad3da4861b84096a4302c37a 100644
+index 741e71a9b247a8976700e506fdaf2e5351cd827c..95e17116e9256a9c82d54c7b0adbe27ae23253fd 100644
 --- a/base/BUILD.gn
 +++ b/base/BUILD.gn
-@@ -1168,6 +1168,7 @@ _base = {
+@@ -1169,6 +1169,7 @@ _base = {
      "//build:branding_buildflags",
      "//build/config/compiler:compiler_buildflags",
      "//third_party/modp_b64",
@@ -137,10 +137,10 @@ index 2df2324e0a62b10d209a7db97832cb63b85ae385..d0009426e849de20f9f8c4837fcd96a3
  }
  
 diff --git a/base/allocator/partition_allocator/src/partition_alloc/BUILD.gn b/base/allocator/partition_allocator/src/partition_alloc/BUILD.gn
-index 65af7214cc0b595390700eb87fe5b88c1b07866a..2dda4fdb028399038ea9182d313628648e0da135 100644
+index e5fa66dc8b8fca4d7ad63a32a3f73ce482b748de..8b020ffcba81d16f33ca1d8f7852509a56396ca8 100644
 --- a/base/allocator/partition_allocator/src/partition_alloc/BUILD.gn
 +++ b/base/allocator/partition_allocator/src/partition_alloc/BUILD.gn
-@@ -1057,6 +1057,7 @@ if (is_clang_or_gcc) {
+@@ -1051,6 +1051,7 @@ if (is_clang_or_gcc) {
        ":allocator_base",
        ":allocator_core",
        ":buildflags",
@@ -1013,7 +1013,7 @@ index 1c0c4b21e381eeb5aed459950af315f4f1e40ab9..39d37b410cf804bf365931d5cad6ffa6
    return kAttributes;
  }
 diff --git a/content/browser/BUILD.gn b/content/browser/BUILD.gn
-index e2c45c2dd76a62ad0c8d273d0e2115331723cdad..273ef81a9020228f2fe83d166e2703c1ba259dde 100644
+index 94b8405902aa0a452180bfb68153e795b0dc030f..48a2e277244a2f60d1c59f718dd60b171e44fd05 100644
 --- a/content/browser/BUILD.gn
 +++ b/content/browser/BUILD.gn
 @@ -396,6 +396,7 @@ source_set("browser") {
@@ -1134,7 +1134,7 @@ index 43f4081220c0b0acb87132bef5222eacfee17eee..c989af5ae58e9745565b1cc40fe3ba42
  
  ///////////////////////////////////////////////////////////////////////////////
 diff --git a/content/common/BUILD.gn b/content/common/BUILD.gn
-index 5fd5a444c652768217ebe4e5dbc9a9b053ad8b5e..01f94116655b6525ec2a914ac0644c0fd72b948e 100644
+index 6f7b58a1e6146818a6ec51a1701456182bf56b62..02ad59a85e96b4b09c2b23adb31d489439e4bd5b 100644
 --- a/content/common/BUILD.gn
 +++ b/content/common/BUILD.gn
 @@ -279,6 +279,7 @@ source_set("common") {
@@ -1959,7 +1959,7 @@ index 4b8ab883cfaa09b0a067287a6ae5dd7914f81fe7..5ef30af7392846f90a2c59f24e163e38
  }
  
 diff --git a/ui/accelerated_widget_mac/ca_layer_tree_coordinator.h b/ui/accelerated_widget_mac/ca_layer_tree_coordinator.h
-index 2427eb01b0ebfb96e9029a292d17154349b1c33b..7c7b73174eb80e50ab68cb54c9c0ca219dff02bb 100644
+index a140f5229978709153fc717df567595159600ee8..75adc6726c480aa06819d044cfff561fc5d2c01b 100644
 --- a/ui/accelerated_widget_mac/ca_layer_tree_coordinator.h
 +++ b/ui/accelerated_widget_mac/ca_layer_tree_coordinator.h
 @@ -8,13 +8,16 @@
@@ -1979,7 +1979,7 @@ index 2427eb01b0ebfb96e9029a292d17154349b1c33b..7c7b73174eb80e50ab68cb54c9c0ca21
  @class CALayer;
  @protocol MTLDevice;
  
-@@ -132,7 +135,9 @@ class ACCELERATED_WIDGET_MAC_EXPORT CALayerTreeCoordinator {
+@@ -149,7 +152,9 @@ class ACCELERATED_WIDGET_MAC_EXPORT CALayerTreeCoordinator {
    // both the current tree and the pending trees.
    size_t presented_ca_layer_trees_max_length_ = 2;
  
@@ -1990,11 +1990,11 @@ index 2427eb01b0ebfb96e9029a292d17154349b1c33b..7c7b73174eb80e50ab68cb54c9c0ca21
    // The root CALayer to display the current frame. This does not change
    // over the lifetime of the object.
 diff --git a/ui/accelerated_widget_mac/ca_layer_tree_coordinator.mm b/ui/accelerated_widget_mac/ca_layer_tree_coordinator.mm
-index 7fbcb6ad31f76f77c828fce7fd421bfa1d04e877..359620cc3c323e9f118de52b67ebbbcaac580436 100644
+index 2d2ae85ff9d23da85d6d71909d2f43a277452fe6..ea37c4f06bb3036be47a1183be15168f07e5923b 100644
 --- a/ui/accelerated_widget_mac/ca_layer_tree_coordinator.mm
 +++ b/ui/accelerated_widget_mac/ca_layer_tree_coordinator.mm
 @@ -11,6 +11,7 @@
- #include "base/task/single_thread_task_runner.h"
+ #include "base/threading/platform_thread.h"
  #include "base/trace_event/trace_event.h"
  #include "build/ios_buildflags.h"
 +#include "electron/mas.h"
@@ -2017,7 +2017,7 @@ index 7fbcb6ad31f76f77c828fce7fd421bfa1d04e877..359620cc3c323e9f118de52b67ebbbca
  }
  
  void CALayerTreeCoordinator::CommitPresentedFrameToCA(
-@@ -228,11 +231,13 @@
+@@ -226,11 +229,13 @@
    if (has_resized_since_last_swap_) {
      // Create a new CAContext for the new size. This allows new frame update at
      // the new size to be atomic with things like resizing the NSWindow.
@@ -2031,21 +2031,20 @@ index 7fbcb6ad31f76f77c828fce7fd421bfa1d04e877..359620cc3c323e9f118de52b67ebbbca
      has_resized_since_last_swap_ = false;
    }
  #endif
-@@ -255,10 +260,13 @@
-     TRACE_EVENT_INSTANT("test_gpu", "SwapBuffers", "GLImpl",
-                         static_cast<int>(gl::GetGLImplementation()), "width",
-                         pixel_size_.width());
--
+@@ -265,9 +270,13 @@
+                       static_cast<int>(gl::GetGLImplementation()), "width",
+                       pixel_size_.width());
+ 
 +#if !IS_MAS_BUILD()
-     if (allow_remote_layers_) {
-       params.ca_context_id = [ca_context_ contextId];
-     } else {
+   if (allow_remote_layers_) {
+     params.ca_context_id = [ca_context_ contextId];
+   } else {
 +#else
-+    if (true) {
++  if (true) {
 +#endif
-       IOSurfaceRef io_surface = frame.layer_tree->GetContentIOSurface();
-       if (io_surface) {
-         CHECK(!allow_remote_layers_, base::NotFatalUntil::M163);
+     IOSurfaceRef io_surface = frame.layer_tree->GetContentIOSurface();
+     if (io_surface) {
+       CHECK(!allow_remote_layers_, base::NotFatalUntil::M163);
 diff --git a/ui/accelerated_widget_mac/display_ca_layer_tree.mm b/ui/accelerated_widget_mac/display_ca_layer_tree.mm
 index 841621b8af7ab427ca85c7bf0b22478179d6711d..2197fa9c54da72f039458dfbd68ad8ea3e605ec4 100644
 --- a/ui/accelerated_widget_mac/display_ca_layer_tree.mm
@@ -2077,10 +2076,10 @@ index 841621b8af7ab427ca85c7bf0b22478179d6711d..2197fa9c54da72f039458dfbd68ad8ea
  
  void DisplayCALayerTree::GotIOSurfaceFrame(
 diff --git a/ui/accessibility/platform/BUILD.gn b/ui/accessibility/platform/BUILD.gn
-index 6c920a2922abf311360538d7aa74cb99152d88d8..80e3feb85a1e802e7744ff019c330f21d6d0bf58 100644
+index 3cc281ad01689a070f776eb8f8346484b7dfa9e2..ddee84c1dec27a218445ab3534532be11964d942 100644
 --- a/ui/accessibility/platform/BUILD.gn
 +++ b/ui/accessibility/platform/BUILD.gn
-@@ -325,6 +325,7 @@ component("platform") {
+@@ -323,6 +323,7 @@ component("platform") {
          "AppKit.framework",
          "Foundation.framework",
        ]
@@ -2171,10 +2170,10 @@ index 9423a2891552e8df3ea5b05c720ab11795c4b92d..610c479ef03759d3082b42d7a402cbea
    // Accessible object
    if (AXElementWrapper::IsValidElement(value)) {
 diff --git a/ui/base/BUILD.gn b/ui/base/BUILD.gn
-index cf7a236f59573288429dfea480d51e73fb2032ec..3537bee42fd9970c21775f21020a8b2de3d180d0 100644
+index 8d79bd5f5df040a6f2e3c14c9fccced3f4fb77f6..d5fe295d404b43536da7a7a246830b3ec22966be 100644
 --- a/ui/base/BUILD.gn
 +++ b/ui/base/BUILD.gn
-@@ -358,6 +358,13 @@ component("base") {
+@@ -357,6 +357,13 @@ component("base") {
      ]
    }
  
@@ -2188,7 +2187,7 @@ index cf7a236f59573288429dfea480d51e73fb2032ec..3537bee42fd9970c21775f21020a8b2d
    if (is_ios) {
      sources += [
        "device_form_factor_ios.mm",
-@@ -516,6 +523,12 @@ component("base") {
+@@ -515,6 +522,12 @@ component("base") {
      "//url",
    ]
  
@@ -2466,10 +2465,10 @@ index 84060d2c442e2786e12d9837e0128bc4536d7d0b..933f2020ae89a02a39e21a7115b5f651
      // enough.
      return PlatformFontMac::SystemFontType::kGeneral;
 diff --git a/ui/views/BUILD.gn b/ui/views/BUILD.gn
-index 29009cf62aae777418e3127e27945b17fd53ff9b..4d86660ffb71cb103b1343366809504129176ef0 100644
+index c39c72fcb68183e98021253e82142c53f1627fbf..c223a22431ce61a111129e260a86bd469f463f25 100644
 --- a/ui/views/BUILD.gn
 +++ b/ui/views/BUILD.gn
-@@ -800,6 +800,8 @@ component("views") {
+@@ -798,6 +798,8 @@ component("views") {
        "IOSurface.framework",
        "QuartzCore.framework",
      ]
@@ -2478,7 +2477,7 @@ index 29009cf62aae777418e3127e27945b17fd53ff9b..4d86660ffb71cb103b13433668095041
    }
  
    if (is_win) {
-@@ -1212,6 +1214,8 @@ source_set("test_support") {
+@@ -1209,6 +1211,8 @@ source_set("test_support") {
      "//ui/base/mojom:ui_base_types",
    ]
  
