@@ -884,6 +884,16 @@ describe('MenuItems', () => {
       expect(menu._getAcceleratorTextAt(2)).toBe('Alt+A');
     });
 
+    ifit(process.platform === 'win32')('displays Ctrl before Alt', () => {
+      const menu = Menu.buildFromTemplate([
+        { label: 'text', accelerator: 'Alt+Control+G' },
+        { label: 'text', accelerator: 'Shift+Alt+Control+G' }
+      ]);
+
+      expect(menu._getAcceleratorTextAt(0)).toBe('Ctrl+Alt+G');
+      expect(menu._getAcceleratorTextAt(1)).toBe('Ctrl+Alt+Shift+G');
+    });
+
     it('should display modifiers correctly for special keys', () => {
       const menu = Menu.buildFromTemplate([
         { label: 'text', accelerator: 'CommandOrControl+Tab' },

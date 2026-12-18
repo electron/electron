@@ -7,9 +7,10 @@ This patch makes three changes to Accelerator::GetShortcutText to improve shortc
 
 1. F2-F24 accelerators show up as such
 2. Ctrl-Shift-= and Ctrl-Plus show up as such
+3. Display Ctrl before Alt on Windows to match the native shortcut convention
 
 diff --git a/ui/base/accelerators/accelerator.cc b/ui/base/accelerators/accelerator.cc
-index 3d8645bd5ddac023516578ae600ad23827cccba9..6e884777e80337164b9b8286fd7efe3169f6e901 100644
+index 3d8645bd5ddac023516578ae600ad23827cccba9..f0cee92dc557b31690c797cfbf56098ce7f6df21 100644
 --- a/ui/base/accelerators/accelerator.cc
 +++ b/ui/base/accelerators/accelerator.cc
 @@ -14,6 +14,7 @@
@@ -43,9 +44,25 @@ index 3d8645bd5ddac023516578ae600ad23827cccba9..6e884777e80337164b9b8286fd7efe31
    }
  
    return key_string;
-@@ -417,7 +427,7 @@ std::vector<std::u16string> Accelerator::GetLongFormModifiers() const {
+@@ -409,15 +419,23 @@ std::vector<std::u16string> Accelerator::GetLongFormModifiers() const {
+ #endif
+   }
+ 
++#if BUILDFLAG(IS_WIN)
++  if (IsCtrlDown()) {
++    modifiers.push_back(l10n_util::GetStringUTF16(IDS_APP_CTRL_KEY));
++  }
++#endif
++
+   if (IsAltDown()) {
+     modifiers.push_back(l10n_util::GetStringUTF16(IDS_APP_ALT_KEY));
+   }
+ 
++#if !BUILDFLAG(IS_WIN)
+   if (IsCtrlDown()) {
      modifiers.push_back(l10n_util::GetStringUTF16(IDS_APP_CTRL_KEY));
    }
++#endif
  
 -  if (IsShiftDown()) {
 +  if (!shifted_char && IsShiftDown()) {
