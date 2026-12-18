@@ -1,0 +1,37 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Charles Kerr <charles@charleskerr.com>
+Date: Tue, 15 Dec 2026 15:16:50 -0600
+Subject: build: compile libnode with hidden symbol visibility on POSIX
+
+The GN build forces -fvisibility=default for libnode on POSIX, so every
+node:: symbol, including internals that require NODE_WANT_INTERNALS, is
+exported from the embedding binary. That is about 6,700 extra dynamic
+exports on Linux and macOS.
+
+Upstream node.gyp still has -fvisibility=hidden commented out on POSIX
+with `TODO(joyeecheung): investigate if it breaks addons.`
+(https://github.com/nodejs/node/blob/0dc3f0da03af22c56adee94d42f1b6f65f2d454a/node.gyp#L572-L584),
+which is why unofficial.gni overrides Chromium's default hidden
+visibility. Node's collaborator guide says APIs that require
+NODE_WANT_INTERNALS are internal and may break in any release, and
+Windows already exports only declarations annotated with NODE_EXTERN,
+NAPI_EXTERN or UV_EXTERN. Build libnode with Chromium's default hidden
+visibility so POSIX follows the same rule.
+
+Co-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>
+
+diff --git a/unofficial.gni b/unofficial.gni
+index 8ccbddbb1d1b2f4107e1b45753854454ed3791f7..ca3d6e635d474e85e755e09d9fb0d852a593277c 100644
+--- a/unofficial.gni
++++ b/unofficial.gni
+@@ -250,10 +250,6 @@ template("node_gn_build") {
+         "Security.framework",
+       ]
+     }
+-    if (is_posix) {
+-      configs -= [ "//build/config/gcc:symbol_visibility_hidden" ]
+-      configs += [ "//build/config/gcc:symbol_visibility_default" ]
+-    }
+     if (use_system_llhttp) {
+       libs += [ "llhttp" ]
+     } else {

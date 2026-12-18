@@ -1,0 +1,43 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Charles Kerr <charles@charleskerr.com>
+Date: Tue, 15 Dec 2026 15:16:50 -0600
+Subject: fix: mark nodedbg_* postmortem metadata NODE_EXTERN
+
+The NODE_OFFSET_POSTMORTEM_METADATA(V) macro in
+src/node_postmortem_metadata.cc already marks its generated nodedbg_*
+globals NODE_EXTERN, but the six hand-written nodedbg_* declarations
+above it were missing NODE_EXTERN and were only exported on POSIX by
+accident under -fvisibility=default (and omitted on Windows).
+
+Mark those six declarations NODE_EXTERN so postmortem debuggers such as
+llnode can read all nodedbg_* metadata when libnode is built with hidden
+symbol visibility.
+
+This patch can be removed once upstreamed to nodejs/node.
+
+Co-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>
+
+diff --git a/src/node_postmortem_metadata.cc b/src/node_postmortem_metadata.cc
+index e40d82c0a5d53f1f64429d208dff23f7f23f34c0..da8099adccd1c4a12f2f1006d44bce26d3c8f368 100644
+--- a/src/node_postmortem_metadata.cc
++++ b/src/node_postmortem_metadata.cc
+@@ -36,12 +36,13 @@
+   V(ListNode_ReqWrap, next_, uintptr_t, ListNode<ReqWrapBase>::next_)
+ 
+ extern "C" {
+-int nodedbg_const_ContextEmbedderIndex__kEnvironment__int;
+-int nodedbg_const_BaseObject__kInternalFieldCount__int;
+-int nodedbg_const_HandleWrap__kInternalFieldCount__int;
+-int nodedbg_const_ReqWrap__kInternalFieldCount__int;
+-uintptr_t nodedbg_offset_ExternalString__data__uintptr_t;
+-uintptr_t nodedbg_offset_ReqWrap__req_wrap_queue___ListNode_ReqWrapQueue;
++NODE_EXTERN int nodedbg_const_ContextEmbedderIndex__kEnvironment__int;
++NODE_EXTERN int nodedbg_const_BaseObject__kInternalFieldCount__int;
++NODE_EXTERN int nodedbg_const_HandleWrap__kInternalFieldCount__int;
++NODE_EXTERN int nodedbg_const_ReqWrap__kInternalFieldCount__int;
++NODE_EXTERN uintptr_t nodedbg_offset_ExternalString__data__uintptr_t;
++NODE_EXTERN uintptr_t
++    nodedbg_offset_ReqWrap__req_wrap_queue___ListNode_ReqWrapQueue;
+ 
+ #define V(Class, Member, Type, Accessor)                                      \
+   NODE_EXTERN uintptr_t NODEDBG_OFFSET(Class, Member, Type);
