@@ -70,9 +70,18 @@ index 6ae976df2971febde2df96e3cdde5245822edfa7..ba1ab6f185113f704a821e5f8a930858
    return GET_RETURN_STATUS(env);
  }
 diff --git a/src/module_wrap.cc b/src/module_wrap.cc
-index 18f4c9688aaa2b4b7e77768b30f5478144986f2e..3d77377dd5b62c63d9198862cc8a5b7687e2857b 100644
+index 18f4c9688aaa2b4b7e77768b30f5478144986f2e..e2d8f07e91b2b064d131b51bdb61b3e3d7a8d2ac 100644
 --- a/src/module_wrap.cc
 +++ b/src/module_wrap.cc
+@@ -576,7 +576,7 @@ static Local<Object> createImportAttributesContainer(
+   // dictionary mode. Null the prototype of an ordinary object instead, so that
+   // the attributes, which the loader reads for every import, get a fast map.
+   Local<Object> attributes = Object::New(isolate);
+-  attributes->SetPrototypeV2(context, Null(isolate)).Check();
++  attributes->SetPrototype(context, Null(isolate)).Check();
+ 
+   for (int i = 0; i < raw_attributes->Length(); i += elements_per_attribute) {
+     Local<Data> key = raw_attributes->Get(i);
 @@ -1021,7 +1021,7 @@ void ModuleWrap::HasAsyncGraph(Local<Name> property,
    Isolate* isolate = args.GetIsolate();
    Environment* env = Environment::GetCurrent(isolate);
