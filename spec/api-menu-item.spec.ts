@@ -90,6 +90,17 @@ describe('MenuItems', () => {
       expect(item).toHaveProperty('icon');
     });
 
+    it('closes the menu on click unless closeMenuOnClick is false', () => {
+      const item = new MenuItem({ label: 'closes', type: 'checkbox' });
+      expect(item.closeMenuOnClick).toBe(true);
+
+      const keepOpen = new MenuItem({ label: 'stays open', type: 'radio', closeMenuOnClick: false });
+      expect(keepOpen.closeMenuOnClick).toBe(false);
+
+      keepOpen.closeMenuOnClick = true;
+      expect(keepOpen.closeMenuOnClick).toBe(true);
+    });
+
     it('should have a default accelerator for certain roles', () => {
       const items: Record<string, Electron.MenuItem['accelerator']> = {
         undo: 'CommandOrControl+Z',

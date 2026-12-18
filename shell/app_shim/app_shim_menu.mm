@@ -83,6 +83,7 @@ class AppShimMenu::Item : public ElectronMenuModel::Item {
     return data_->register_accelerator;
   }
   bool WorksWhenHidden() const override { return data_->works_when_hidden; }
+  bool ShouldCloseMenuOnClick() const override { return true; }
   bool IsChecked() const override { return data_->checked; }
   bool IsEnabled() const override { return data_->enabled; }
   bool IsVisible() const override { return data_->visible; }

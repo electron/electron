@@ -297,6 +297,7 @@ bool MenuItem::Init(gin_helper::ErrorThrower thrower,
   get_flag("visible", &visible_);
   get_flag("checked", &checked_);
   get_flag("acceleratorWorksWhenHidden", &works_when_hidden_);
+  get_flag("closeMenuOnClick", &close_menu_on_click_);
 
   v8::Local<v8::Value> value;
   if (options.Get("icon", &value) && !SetIcon(isolate, icon_, value))
@@ -436,6 +437,10 @@ bool MenuItem::ShouldRegisterAccelerator() const {
 
 bool MenuItem::WorksWhenHidden() const {
   return works_when_hidden_;
+}
+
+bool MenuItem::ShouldCloseMenuOnClick() const {
+  return close_menu_on_click_;
 }
 
 bool MenuItem::IsVisible() const {
@@ -729,6 +734,8 @@ void MenuItem::FillInstanceTemplate(v8::Isolate* isolate,
   DefineProperty<FLAG_PROPERTY(visible_)>(isolate, templ, "visible");
   DefineProperty<FLAG_PROPERTY(works_when_hidden_)>(
       isolate, templ, "acceleratorWorksWhenHidden");
+  DefineProperty<FLAG_PROPERTY(close_menu_on_click_)>(isolate, templ,
+                                                      "closeMenuOnClick");
   DefineProperty<FLAG_PROPERTY(register_accelerator_)>(isolate, templ,
                                                        "registerAccelerator");
   DefineProperty<
