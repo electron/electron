@@ -413,13 +413,11 @@ describe('BrowserView module', () => {
       w.addBrowserView(view);
     });
 
-    it('does not crash if the webContents is destroyed after a URL is loaded', () => {
+    it('does not crash if the webContents is destroyed after a URL is loaded', async () => {
       view = new BrowserView();
-      expect(async () => {
-        view.setBounds({ x: 0, y: 0, width: 400, height: 300 });
-        await view.webContents.loadURL('data:text/html,hello there');
-        view.webContents.destroy();
-      }).not.toThrow();
+      view.setBounds({ x: 0, y: 0, width: 400, height: 300 });
+      await view.webContents.loadURL('data:text/html,hello there');
+      view.webContents.destroy();
     });
 
     it('can handle BrowserView reparenting', async () => {
@@ -428,8 +426,7 @@ describe('BrowserView module', () => {
       expect(view.ownerWindow, 'ownerWindow').toBeNull();
 
       w.addBrowserView(view);
-      view.webContents.loadURL('about:blank');
-      await once(view.webContents, 'did-finish-load');
+      await view.webContents.loadURL('about:blank');
 
       expect(view.ownerWindow).toBe(w);
 
@@ -440,8 +437,7 @@ describe('BrowserView module', () => {
 
       w.close();
 
-      view.webContents.loadURL(`file://${fixtures}/pages/blank.html`);
-      await once(view.webContents, 'did-finish-load');
+      await view.webContents.loadURL(`file://${fixtures}/pages/blank.html`);
 
       // Clean up - the afterEach hook assumes the webContents on w is still alive.
       w = new BrowserWindow({ show: false });
@@ -458,8 +454,7 @@ describe('BrowserView module', () => {
       w2.addBrowserView(view);
       expect(view.ownerWindow).toBe(w2);
 
-      w2.webContents.loadURL('about:blank');
-      await once(w2.webContents, 'did-finish-load');
+      await w2.webContents.loadURL('about:blank');
       w2.close();
     });
 
@@ -762,8 +757,9 @@ describe('BrowserView module', () => {
       w.setBrowserView(view);
       await view.webContents.loadFile(path.join(fixtures, 'pages', 'a.html'));
 
-      view.webContents.executeJavaScript('window.close()');
-      await once(view.webContents, 'destroyed');
+      const destroyed = once(view.webContents, 'destroyed');
+      view.webContents.executeJavaScript('window.close()').catch(() => {});
+      await destroyed;
     });
   });
 
