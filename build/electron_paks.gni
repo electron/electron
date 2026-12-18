@@ -13,7 +13,7 @@ template("electron_repack_percent") {
     forward_variables_from(invoker,
                            [
                              "copy_data_to_bundle",
-                             "repack_whitelist",
+                             "repack_allowlist",
                              "visibility",
                            ])
 
@@ -67,7 +67,7 @@ template("electron_extra_paks") {
     forward_variables_from(invoker,
                            [
                              "copy_data_to_bundle",
-                             "repack_whitelist",
+                             "repack_allowlist",
                              "visibility",
                            ])
     output = "${invoker.output_dir}/resources.pak"
@@ -193,7 +193,7 @@ template("electron_paks") {
                              "copy_data_to_bundle",
                              "deps",
                              "output_dir",
-                             "repack_whitelist",
+                             "repack_allowlist",
                              "visibility",
                            ])
   }
@@ -206,7 +206,7 @@ template("electron_paks") {
                                "copy_data_to_bundle",
                                "deps",
                                "output_dir",
-                               "repack_whitelist",
+                               "repack_allowlist",
                                "visibility",
                              ])
     }
@@ -218,7 +218,7 @@ template("electron_paks") {
                              "copy_data_to_bundle",
                              "deps",
                              "output_dir",
-                             "repack_whitelist",
+                             "repack_allowlist",
                              "visibility",
                            ])
     if (defined(invoker.additional_extra_paks)) {
@@ -230,13 +230,9 @@ template("electron_paks") {
     forward_variables_from(invoker,
                            [
                              "copy_data_to_bundle",
+                             "repack_allowlist",
                              "visibility",
                            ])
-    if (defined(invoker.locale_allowlist)) {
-      repack_allowlist = invoker.locale_allowlist
-    } else if (defined(invoker.repack_allowlist)) {
-      repack_allowlist = invoker.repack_allowlist
-    }
 
     source_patterns = [
       "${root_gen_dir}/chrome/branded_strings_",
@@ -282,9 +278,6 @@ template("electron_paks") {
     ]
     if (defined(invoker.deps)) {
       deps += invoker.deps
-    }
-    if (defined(invoker.locale_deps)) {
-      deps += invoker.locale_deps
     }
 
     input_locales = platform_pak_locales
