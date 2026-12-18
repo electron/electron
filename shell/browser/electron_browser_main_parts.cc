@@ -83,6 +83,7 @@
 #include "device/bluetooth/dbus/bluez_dbus_manager.h"
 #include "device/bluetooth/dbus/dbus_bluez_manager_wrapper_linux.h"
 #include "electron/electron_gtk_stubs.h"
+#include "shell/browser/ui/file_dialog.h"
 #include "ui/base/cursor/cursor_factory.h"
 #include "ui/base/ime/linux/linux_input_method_context_factory.h"
 #include "ui/linux/linux_ui.h"
@@ -540,6 +541,10 @@ void ElectronBrowserMainParts::ToolkitInitialized() {
   portal_settings_ = std::make_unique<ui::PortalSettingsLinux>();
 
   ui::LinuxUi::SetInstance(linux_ui);
+
+  // Chromium creates file dialogs of its own that Electron gets no say in,
+  // e.g. for the File System Access pickers, so cover those from the start.
+  file_dialog::ApplyRequiredPortalVersion();
 
 #if BUILDFLAG(ENABLE_PRINTING)
   print_dialog_factory_ = std::make_unique<printing::PrintDialogLinuxFactory>();

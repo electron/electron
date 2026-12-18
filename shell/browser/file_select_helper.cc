@@ -35,6 +35,10 @@
 #include "ui/shell_dialogs/select_file_policy.h"
 #include "ui/shell_dialogs/selected_file_info.h"
 
+#if BUILDFLAG(IS_LINUX)
+#include "shell/browser/ui/file_dialog.h"
+#endif
+
 using blink::mojom::FileChooserFileInfo;
 using blink::mojom::FileChooserFileInfoPtr;
 using blink::mojom::FileChooserParams;
@@ -419,6 +423,12 @@ void FileSelectHelper::RunFileChooserOnUIThread(
   // any) is not valid since the user can take unbounded time to choose the
   // file.
   base::HangWatcher::InvalidateActiveExpectations();
+
+#if BUILDFLAG(IS_LINUX)
+  // The portal version is checked when the dialog is shown, not when it is
+  // created.
+  file_dialog::GetRequiredPortalVersion();
+#endif
 
   select_file_dialog_->SelectFile(
       dialog_type_, params->title, default_file_path, select_file_types_.get(),
