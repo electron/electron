@@ -147,7 +147,9 @@ constexpr char kActivationType[] = "activationType";
 constexpr char kActivationTypeForeground[] = "foreground";
 constexpr char kActivationTypeSystem[] = "system";
 constexpr char kArguments[] = "arguments";
-constexpr char kDismiss[] = "dismiss";
+constexpr wchar_t kDismiss[] = L"dismiss";
+constexpr char16_t kNeverTimeout[] = u"never";
+constexpr char kUserCanceled[] = "userCanceled";
 // The XML version header that has to be stripped from the output.
 constexpr char kXmlVersionHeader[] = "<?xml version=\"1.0\"?>\n";
 
@@ -291,12 +293,15 @@ void WindowsToastNotification::CreateToastNotificationOnBackgroundThread(
   }
 
   // Setup callbacks and show on UI thread (Show must be called on UI thread)
+  const bool has_system_dismiss =
+      options.toast_xml.empty() && options.timeout_type == kNeverTimeout;
   scoped_refptr<base::SingleThreadTaskRunner> ui_runner =
       content::GetUIThreadTaskRunner({});
   ui_runner->PostTask(
       FROM_HERE,
       base::BindOnce(&WindowsToastNotification::SetupAndShowOnUIThread,
-                     weak_notification, toast_notification, options.group_id));
+                     weak_notification, toast_notification, options.group_id,
+                     has_system_dismiss));
 }
 
 // Creates the toast XML document on the background thread. Returns true on
@@ -457,13 +462,14 @@ bool WindowsToastNotification::CreateToastNotification(
 void WindowsToastNotification::SetupAndShowOnUIThread(
     base::WeakPtr<Notification> weak_notification,
     ComPtr<ABI::Windows::UI::Notifications::IToastNotification> notification,
-    const std::string& group_id) {
+    const std::string& group_id,
+    bool has_system_dismiss) {
   auto* notif = static_cast<WindowsToastNotification*>(weak_notification.get());
   if (!notif)
     return;
 
   // Setup callbacks and store notification on UI thread
-  HRESULT hr = notif->SetupCallbacks(notification.Get());
+  HRESULT hr = notif->SetupCallbacks(notification.Get(), has_system_dismiss);
   if (FAILED(hr)) {
     std::string err = base::StrCat(
         {"WinAPI: SetupCallbacks failed, ERROR ", FailureResultToString(hr)});
@@ -585,7 +591,7 @@ std::u16string WindowsToastNotification::GetToastXml(
   // <toast ...>
   xml_writer.StartElement(kToast);
 
-  const bool is_reminder = (timeout_type == u"never");
+  const bool is_reminder = (timeout_type == kNeverTimeout);
   if (is_reminder) {
     xml_writer.AddAttribute(kScenario, kReminder);
   }
@@ -647,7 +653,7 @@ std::u16string WindowsToastNotification::GetToastXml(
     if (is_reminder) {
       xml_writer.StartElement(kAction);
       xml_writer.AddAttribute(kActivationType, kActivationTypeSystem);
-      xml_writer.AddAttribute(kArguments, kDismiss);
+      xml_writer.AddAttribute(kArguments, base::WideToUTF8(kDismiss));
       xml_writer.AddAttribute(
           kContent, base::WideToUTF8(l10n_util::GetWideString(IDS_APP_CLOSE)));
       xml_writer.EndElement();  // </action>
@@ -756,8 +762,9 @@ HRESULT WindowsToastNotification::XmlDocumentFromString(
 }
 
 HRESULT WindowsToastNotification::SetupCallbacks(
-    winui::Notifications::IToastNotification* toast) {
-  event_handler_ = Make<ToastEventHandler>(this);
+    winui::Notifications::IToastNotification* toast,
+    bool has_system_dismiss) {
+  event_handler_ = Make<ToastEventHandler>(this, has_system_dismiss);
   RETURN_IF_FAILED(
       toast->add_Activated(event_handler_.Get(), &activated_token_));
   RETURN_IF_FAILED(
@@ -780,8 +787,10 @@ bool WindowsToastNotification::RemoveCallbacks(
 /*
 / Toast Event Handler
 */
-ToastEventHandler::ToastEventHandler(Notification* notification)
-    : notification_(notification->GetWeakPtr()) {}
+ToastEventHandler::ToastEventHandler(Notification* notification,
+                                     bool has_system_dismiss)
+    : notification_(notification->GetWeakPtr()),
+      has_system_dismiss_(has_system_dismiss) {}
 
 ToastEventHandler::~ToastEventHandler() = default;
 
@@ -868,6 +877,13 @@ IFACEMETHODIMP ToastEventHandler::Invoke(
     }
   }
 
+  // WinRT can report the generated system Close button as an activation.
+  // Custom XML can use the same argument for an ordinary activation.
+  if (has_system_dismiss_ && arguments_w == kDismiss) {
+    PostDismissal(kUserCanceled);
+    return S_OK;
+  }
+
   // For structured action/reply args, dispatch through the same handler the
   // COM activator uses. Previously this path early-returned, assuming the COM
   // INotificationActivationCallback would fire — but for non-MSIX apps with
@@ -903,7 +919,7 @@ IFACEMETHODIMP ToastEventHandler::Invoke(
   if (SUCCEEDED(e->get_Reason(&reason))) {
     switch (reason) {
       case winui::Notifications::ToastDismissalReason_UserCanceled:
-        reason_string = "userCanceled";
+        reason_string = kUserCanceled;
         break;
       case winui::Notifications::ToastDismissalReason_ApplicationHidden:
         reason_string = "applicationHidden";
@@ -913,11 +929,21 @@ IFACEMETHODIMP ToastEventHandler::Invoke(
         break;
     }
   }
+  PostDismissal(std::move(reason_string));
+  return S_OK;
+}
+
+void ToastEventHandler::PostDismissal(std::string reason) {
+  // Both Activated and Dismissed can represent the same user dismissal.
+  if (has_system_dismiss_ && reason == kUserCanceled &&
+      user_dismissal_posted_.exchange(true, std::memory_order_relaxed)) {
+    return;
+  }
+
   content::GetUIThreadTaskRunner({})->PostTask(
       FROM_HERE, base::BindOnce(&Notification::NotificationDismissed,
-                                notification_, false, reason_string));
+                                notification_, false, std::move(reason)));
   DebugLog("Notification dismissed");
-  return S_OK;
 }
 
 IFACEMETHODIMP ToastEventHandler::Invoke(

@@ -12,6 +12,7 @@
 #include <windows.h>
 #include <windows.ui.notifications.h>
 #include <wrl/implements.h>
+#include <atomic>
 #include <string>
 
 #include "base/memory/scoped_refptr.h"
@@ -73,7 +74,8 @@ class WindowsToastNotification : public Notification {
       const wchar_t* xmlString,
       ABI::Windows::Data::Xml::Dom::IXmlDocument** doc);
   HRESULT SetupCallbacks(
-      ABI::Windows::UI::Notifications::IToastNotification* toast);
+      ABI::Windows::UI::Notifications::IToastNotification* toast,
+      bool has_system_dismiss);
   bool RemoveCallbacks(
       ABI::Windows::UI::Notifications::IToastNotification* toast);
 
@@ -102,7 +104,8 @@ class WindowsToastNotification : public Notification {
   static void SetupAndShowOnUIThread(
       base::WeakPtr<Notification> weak_notification,
       ComPtr<ABI::Windows::UI::Notifications::IToastNotification> notification,
-      const std::string& group_id);
+      const std::string& group_id,
+      bool has_system_dismiss);
   static void PostNotificationFailedToUIThread(
       base::WeakPtr<Notification> weak_notification,
       const std::string& error,
@@ -134,7 +137,7 @@ class ToastEventHandler : public RuntimeClass<RuntimeClassFlags<ClassicCom>,
                                               DesktopToastDismissedEventHandler,
                                               DesktopToastFailedEventHandler> {
  public:
-  explicit ToastEventHandler(Notification* notification);
+  ToastEventHandler(Notification* notification, bool has_system_dismiss);
   ~ToastEventHandler() override;
 
   // disable copy
@@ -157,7 +160,11 @@ class ToastEventHandler : public RuntimeClass<RuntimeClassFlags<ClassicCom>,
       ABI::Windows::UI::Notifications::IToastFailedEventArgs* e) override;
 
  private:
+  void PostDismissal(std::string reason);
+
   base::WeakPtr<Notification> notification_;  // weak ref.
+  const bool has_system_dismiss_;
+  std::atomic<bool> user_dismissal_posted_{false};
 };
 
 }  // namespace electron
