@@ -2180,6 +2180,11 @@ describe('app module', () => {
           expect(entry.memory.privateBytes).toBeGreaterThan(0);
         }
 
+        if (process.platform === 'darwin') {
+          expect(entry.memory).toHaveProperty('physicalFootprint');
+          expect(entry.memory.physicalFootprint).toBeGreaterThan(0);
+        }
+
         if (process.platform !== 'linux') {
           expect(entry.sandboxed).toBeTypeOf('boolean');
         }

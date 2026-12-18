@@ -1571,6 +1571,9 @@ std::vector<gin_helper::Dictionary> App::GetAppMetrics(v8::Isolate* isolate) {
 #if BUILDFLAG(IS_WIN)
     memory_dict.Set("privateBytes",
                     static_cast<double>(memory_info.private_bytes >> 10));
+#elif BUILDFLAG(IS_MAC)
+    memory_dict.Set("physicalFootprint",
+                    static_cast<double>(memory_info.physical_footprint >> 10));
 #endif
 
     pid_dict.Set("memory", memory_dict);
