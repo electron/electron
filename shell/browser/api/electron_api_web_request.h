@@ -6,8 +6,11 @@
 #define ELECTRON_SHELL_BROWSER_API_ELECTRON_API_WEB_REQUEST_H_
 
 #include <map>
+#include <memory>
+#include <optional>
 #include <set>
 #include <string>
+#include <string_view>
 
 #include "base/memory/weak_ptr.h"
 #include "base/types/pass_key.h"
@@ -16,6 +19,7 @@
 #include "net/base/completion_once_callback.h"
 #include "services/network/public/cpp/resource_request.h"
 #include "services/network/public/mojom/url_response_head.mojom-forward.h"
+#include "shell/browser/native_peer.h"
 
 class URLPattern;
 
@@ -251,6 +255,7 @@ class WebRequest final : public gin::Wrappable<WebRequest> {
     void AddType(extensions::WebRequestResourceType type);
 
     bool MatchesRequest(const extensions::WebRequestInfo* info) const;
+    [[nodiscard]] bool MatchesScheme(std::string_view scheme) const;
     // Bit per WebRequestResourceType; all bits when no type filter was given.
     uint32_t TypeMask() const;
 
@@ -292,6 +297,34 @@ class WebRequest final : public gin::Wrappable<WebRequest> {
 
   struct ObservedRequest;
   std::map<uint64_t, std::unique_ptr<ObservedRequest>> observed_requests_;
+
+  // net.fetch() answers some file: URLs without a URL loader. It calls these
+  // to dispatch the events the loader's request would have, so listeners see
+  // the same thing. HasFileListener() is a cheap gate; StartFileFetch() takes
+  // the options net.fetch() would create the loader with, and returns the
+  // request's id, or null when no listener can see the request.
+  [[nodiscard]] bool HasFileListener() const noexcept {
+    return has_file_listener_;
+  }
+  [[nodiscard]] v8::Local<v8::Value> StartFileFetch(gin::Arguments* args);
+  // Resolves with {} to go ahead, { error } if a listener cancelled it or
+  // redirected it to an invalid URL, or { redirectURL, sameOrigin } if a
+  // listener redirected it, along with { error } when the URL loader would
+  // refuse to follow.
+  [[nodiscard]] v8::Local<v8::Promise> FileFetchBeforeRequest(
+      v8::Isolate* isolate,
+      uint64_t id);
+  // onResponseStarted, then onCompleted.
+  void FileFetchResponded(uint64_t id,
+                          const std::string& mime_type,
+                          const std::string& last_modified);
+  // onErrorOccurred with net::ERR_ABORTED.
+  void AbortFileFetch(uint64_t id);
+
+  // The native peer that holds those requests and their pending promises.
+  class FileFetches;
+  bool has_file_listener_ = false;
+  std::unique_ptr<FileFetches, NativePeerBase::Deleter> file_fetches_;
 
   gin::WeakCellFactory<WebRequest> weak_factory_{this};
 };

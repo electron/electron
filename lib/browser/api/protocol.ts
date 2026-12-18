@@ -1,3 +1,4 @@
+import { fileResponseMimeType, takeUntouchedFileResponse } from '@electron/internal/browser/api/net-fetch';
 import { toByteString } from '@electron/internal/common/api/net-client-request';
 
 import { ProtocolRequest, session } from 'electron/main';
@@ -206,8 +207,17 @@ Protocol.prototype.handle = function (
           headers: headersObj,
           statusCode: res.status,
           statusText: res.statusText,
-          mimeType: (res as any).__original_resp?._responseHead?.mimeType
+          mimeType: (res as any).__original_resp?._responseHead?.mimeType ?? fileResponseMimeType(res)
         };
+        // A file Response from net.fetch() that nothing has read is served
+        // from the bytes net.fetch() read, without them going through JS. A
+        // URL loader Response whose body had arrived by now would be sent as
+        // a buffer, which allows any origin.
+        const fileResponse = takeUntouchedFileResponse(res);
+        if (fileResponse) {
+          cb({ ...head, fileBody: fileResponse.file, allowAnyOrigin: fileResponse.arrived });
+          return;
+        }
         const relay = await relayUntouchedFetch(res);
         if (relay) {
           cb({ ...relay, ...head });
