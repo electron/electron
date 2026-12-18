@@ -140,11 +140,15 @@ NSMenuItemBadge* CreateBadge(const electron::ElectronMenuModel::Badge& badge)
 // Attached to each NSMenuItem as its representedObject. It points back to the
 // item's menu model (or is null once the model is gone) and remembers the
 // title and image Electron last set, so a refresh won't undo AppKit's changes.
+// AppKit copies share this state, so keep a weak reference to the source item.
 @interface ElectronMenuItemState : NSObject
-+ (instancetype)stateWithModel:(electron::ElectronMenuModel*)model;
++ (instancetype)stateWithModel:(electron::ElectronMenuModel*)model
+                sourceMenuItem:(NSMenuItem*)sourceMenuItem;
 + (electron::ElectronMenuModel*)getFrom:(id)instance;
-- (instancetype)initWithModel:(electron::ElectronMenuModel*)model;
+- (instancetype)initWithModel:(electron::ElectronMenuModel*)model
+               sourceMenuItem:(NSMenuItem*)sourceMenuItem;
 - (electron::ElectronMenuModel*)menuModel;
+- (BOOL)isSourceMenuItem:(NSMenuItem*)menuItem;
 // The title Electron last set on the menu item, and whether Electron set its
 // image. AppKit also sets titles and images of its own: when the main menu is
 // set, it renames the app menu's "Preferences" item to "Settings…" and gives
@@ -158,12 +162,15 @@ NSMenuItemBadge* CreateBadge(const electron::ElectronMenuModel::Badge& badge)
 
 @implementation ElectronMenuItemState {
   base::WeakPtr<electron::ElectronMenuModel> _model;
+  NSMenuItem* __weak _sourceMenuItem;
 }
 @synthesize appliedTitle = _appliedTitle;
 @synthesize hasAppliedImage = _hasAppliedImage;
 
-+ (instancetype)stateWithModel:(electron::ElectronMenuModel*)model {
-  return [[ElectronMenuItemState alloc] initWithModel:model];
++ (instancetype)stateWithModel:(electron::ElectronMenuModel*)model
+                sourceMenuItem:(NSMenuItem*)sourceMenuItem {
+  return [[ElectronMenuItemState alloc] initWithModel:model
+                                       sourceMenuItem:sourceMenuItem];
 }
 
 + (electron::ElectronMenuModel*)getFrom:(id)instance {
@@ -171,15 +178,21 @@ NSMenuItemBadge* CreateBadge(const electron::ElectronMenuModel::Badge& badge)
       [base::apple::ObjCCastStrict<ElectronMenuItemState>(instance) menuModel];
 }
 
-- (instancetype)initWithModel:(electron::ElectronMenuModel*)model {
+- (instancetype)initWithModel:(electron::ElectronMenuModel*)model
+               sourceMenuItem:(NSMenuItem*)sourceMenuItem {
   if ((self = [super init])) {
     _model = model->GetWeakPtr();
+    _sourceMenuItem = sourceMenuItem;
   }
   return self;
 }
 
 - (electron::ElectronMenuModel*)menuModel {
   return _model.get();
+}
+
+- (BOOL)isSourceMenuItem:(NSMenuItem*)menuItem {
+  return _sourceMenuItem == menuItem;
 }
 
 @end
@@ -448,7 +461,8 @@ NSMenuItemBadge* CreateBadge(const electron::ElectronMenuModel::Badge& badge)
     submenu.title = item.title;
     item.submenu = submenu;
     item.tag = index;
-    item.representedObject = [ElectronMenuItemState stateWithModel:model];
+    item.representedObject = [ElectronMenuItemState stateWithModel:model
+                                                    sourceMenuItem:item];
     submenu.delegate = self;
 
     // Set submenu's role.
@@ -465,7 +479,8 @@ NSMenuItemBadge* CreateBadge(const electron::ElectronMenuModel::Badge& badge)
     // model. Setting the target to |self| allows this class to participate
     // in validation of the menu items.
     item.tag = index;
-    item.representedObject = [ElectronMenuItemState stateWithModel:model];
+    item.representedObject = [ElectronMenuItemState stateWithModel:model
+                                                    sourceMenuItem:item];
     ui::Accelerator accelerator;
     if (model->GetAcceleratorAtWithParams(index, useDefaultAccelerator_,
                                           &accelerator)) {
@@ -547,6 +562,18 @@ NSMenuItemBadge* CreateBadge(const electron::ElectronMenuModel::Badge& badge)
   // if the menu item is disabled. So we only disable the menu item when the
   // menu is open. This matches behavior of |validateUserInterfaceItem|.
   item.enabled = model->IsEnabledAt(index);
+
+  // AppKit changes the source full screen item's shortcut to Function+F and
+  // creates a hidden copy to preserve Control+Command+F. The copy has the same
+  // representedObject and tag, but its presentation state is owned by AppKit.
+  if (![state isSourceMenuItem:item] &&
+      model->GetRoleAt(index) == u"togglefullscreen") {
+    [(id)item
+        setAllowsKeyEquivalentWhenHidden:(model->IsVisibleAt(index) ||
+                                          model->WorksWhenHiddenAt(index))];
+    return;
+  }
+
   item.hidden = !model->IsVisibleAt(index);
   item.state = model->IsItemCheckedAt(index) ? NSControlStateValueOn
                                              : NSControlStateValueOff;
@@ -670,13 +697,6 @@ NSMenuItemBadge* CreateBadge(const electron::ElectronMenuModel::Badge& badge)
 
 - (void)menuWillOpen:(NSMenu*)menu {
   isMenuOpen_ = YES;
-
-  // macOS automatically injects a duplicate "Toggle Full Screen" menu item
-  // when we set menu.delegate on submenus. Remove hidden duplicates.
-  for (NSMenuItem* item in menu.itemArray) {
-    if (item.isHidden && item.action == @selector(toggleFullScreenMode:))
-      [menu removeItem:item];
-  }
 
   if (model_)
     model_->MenuWillShow();
