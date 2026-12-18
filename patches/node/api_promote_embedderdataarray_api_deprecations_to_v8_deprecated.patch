@@ -7,7 +7,7 @@ Refs https://github.com/nodejs/node/commit/0c6630c4c29c4e645b10134ace7d73b670e41
 Refs https://issues.chromium.org/issues/570436596
 
 diff --git a/src/api/environment.cc b/src/api/environment.cc
-index 7dd7cd6d023c225ba902e3f0f56b0f707aa59dbd..71b2bc22aa0dd4850a880b8a8df22f8b939a27a9 100644
+index 82001d3d94c22e3bf05bf2b5af965b2398cb6aac..8e3daf0a761c952a4c8a4a986cc38c4f873e52a8 100644
 --- a/src/api/environment.cc
 +++ b/src/api/environment.cc
 @@ -865,7 +865,7 @@ Maybe<void> InitializeContextRuntime(Local<Context> context) {
@@ -33,10 +33,10 @@ index 7dd7cd6d023c225ba902e3f0f56b0f707aa59dbd..71b2bc22aa0dd4850a880b8a8df22f8b
  
    if (InitializeBaseContextForSnapshot(context).IsNothing()) {
 diff --git a/src/env.cc b/src/env.cc
-index 83134bd057957e5c19ec73c75ac8218774b2e946..cb77f8dd708b1ddcd9f570ccbdcec18e891de018 100644
+index dbf38796c05383d6751b1d77edfe63101ea65b45..09132a18aff86668850044b3a4bcd9a29fb6277f 100644
 --- a/src/env.cc
 +++ b/src/env.cc
-@@ -726,14 +726,14 @@ void TrackingTraceStateObserver::UpdateTraceCategoryState() {
+@@ -740,14 +740,14 @@ void TrackingTraceStateObserver::UpdateTraceCategoryState() {
  void Environment::AssignToContext(Local<v8::Context> context,
                                    Realm* realm,
                                    const ContextInfo& info) {
@@ -56,7 +56,7 @@ index 83134bd057957e5c19ec73c75ac8218774b2e946..cb77f8dd708b1ddcd9f570ccbdcec18e
        ContextEmbedderIndex::kContextifyContext,
        nullptr,
        EmbedderDataTag::kPerContextData);
-@@ -751,13 +751,13 @@ void Environment::AssignToContext(Local<v8::Context> context,
+@@ -765,13 +765,13 @@ void Environment::AssignToContext(Local<v8::Context> context,
  
  void Environment::UnassignFromContext(Local<v8::Context> context) {
    if (!context.IsEmpty()) {
@@ -121,7 +121,7 @@ index 02eae73cb2ca441784b8fa3f8cb8370145d9076b..cdeea184912878869db67cebd2ebb12f
          ContextEmbedderTag::kNodeContextTagPtr,
          EmbedderDataTag::kPerContextData);
 diff --git a/src/node_contextify.cc b/src/node_contextify.cc
-index 1538123dc5a5c8d34e14e7df6ed9afdfcd267be2..661c6ffc4338b9ed594e315752e88a3624228874 100644
+index cc0a780b1fcc2ca2c6c7168542f1cc76ecc1eb24..ab007458186550afac7c8ae5999a0bcae749fd19 100644
 --- a/src/node_contextify.cc
 +++ b/src/node_contextify.cc
 @@ -185,7 +185,7 @@ ContextifyContext::ContextifyContext(Environment* env,

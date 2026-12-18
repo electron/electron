@@ -16,7 +16,7 @@ call into JS from an interrupt.
 Upstreamed at https://github.com/nodejs/node/pull/65397.
 
 diff --git a/src/inspector_agent.cc b/src/inspector_agent.cc
-index b3157dfb6af6d1bff8375a9106be91d8bf84cf1a..3472f84c6929c5c61a5c228f1c6b67527283d567 100644
+index a86fde0e14f6864aaf94ac7b3856b2b6673ae6a8..2590e096e563999d532e98407b6f26347df2aaaf 100644
 --- a/src/inspector_agent.cc
 +++ b/src/inspector_agent.cc
 @@ -57,6 +57,7 @@ using crdtp::UberDispatcher;
@@ -81,7 +81,7 @@ index b3157dfb6af6d1bff8375a9106be91d8bf84cf1a..3472f84c6929c5c61a5c228f1c6b6752
  static void RequestIoThreadStartOnAgents() {
    Mutex::ScopedLock lock(start_io_thread_agents_mutex);
    for (Agent* agent : start_io_thread_agents) agent->RequestIoThreadStart();
-@@ -471,6 +519,15 @@ class SameThreadInspectorSession : public InspectorSession {
+@@ -483,6 +531,15 @@ class SameThreadInspectorSession : public InspectorSession {
  
  void NotifyClusterWorkersDebugEnabled(Environment* env) {
    Isolate* isolate = env->isolate();
@@ -97,7 +97,7 @@ index b3157dfb6af6d1bff8375a9106be91d8bf84cf1a..3472f84c6929c5c61a5c228f1c6b6752
    HandleScope handle_scope(isolate);
  
    // Send message to enable debug in cluster workers
-@@ -998,54 +1055,40 @@ void Agent::SetupNetworkTracking(Local<Function> enable_function,
+@@ -1015,54 +1072,40 @@ void Agent::SetupNetworkTracking(Local<Function> enable_function,
                                   Local<Function> disable_function) {
    parent_env_->set_inspector_enable_network_tracking(enable_function);
    parent_env_->set_inspector_disable_network_tracking(disable_function);
@@ -177,7 +177,7 @@ index b3157dfb6af6d1bff8375a9106be91d8bf84cf1a..3472f84c6929c5c61a5c228f1c6b6752
  }
  
  void Agent::WaitForDisconnect() {
-@@ -1096,7 +1139,7 @@ void Agent::RegisterAsyncHook(Isolate* isolate,
+@@ -1113,7 +1156,7 @@ void Agent::RegisterAsyncHook(Isolate* isolate,
  }
  
  void Agent::SetAsyncHookTrackingEnabled(bool enabled) {
@@ -186,7 +186,7 @@ index b3157dfb6af6d1bff8375a9106be91d8bf84cf1a..3472f84c6929c5c61a5c228f1c6b6752
    SyncAsyncHookState();
  }
  
-@@ -1110,52 +1153,25 @@ void Agent::SetAsyncHookTrackingEnabled(bool enabled) {
+@@ -1127,52 +1170,25 @@ void Agent::SetAsyncHookTrackingEnabled(bool enabled) {
  // When it's not safe to call into JS, this is a no-op and we'll try again in
  // RegisterAsyncHook() (for 1) or from a scheduled immediate (for 2).
  void Agent::SyncAsyncHookState() {

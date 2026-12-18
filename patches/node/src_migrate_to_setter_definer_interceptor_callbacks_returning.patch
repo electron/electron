@@ -12,7 +12,7 @@ accessor setter/definer callbacks to PropertyCallbackInfo<Boolean> and
 register the non-deprecated callback types as external references.
 
 diff --git a/src/node_contextify.cc b/src/node_contextify.cc
-index d5cd2b0e60afba4620f9db681dc28bab84635837..d33cfafb2869c4f2980be5e44bcd6242cdfa2b86 100644
+index fb2395a5aa37bff9d2b3196c1800712bd39248b8..cc0a780b1fcc2ca2c6c7168542f1cc76ecc1eb24 100644
 --- a/src/node_contextify.cc
 +++ b/src/node_contextify.cc
 @@ -596,7 +596,7 @@ Intercepted ContextifyContext::PropertyGetterCallback(
@@ -185,10 +185,10 @@ index 5f5af63486a556f00b1cc3d44ec731f414904626..3132a96abb87f9275080ca0d8b2015b1
    int32_t port = value->Int32Value(env->context()).FromMaybe(0);
  
 diff --git a/src/node_sqlite.cc b/src/node_sqlite.cc
-index e2344ee50908cd7052dcc3f80021693806b8597c..8341b27a4fa03894b91305d0fc7c4c3da8b43676 100644
+index 9b4e6966b9e3198725bc9ca063e4d46372d1d2ac..6e1725af431615aff282fa80efffdc2099278283 100644
 --- a/src/node_sqlite.cc
 +++ b/src/node_sqlite.cc
-@@ -921,7 +921,7 @@ Intercepted DatabaseLimits::LimitsGetter(
+@@ -948,7 +948,7 @@ Intercepted DatabaseLimits::LimitsGetter(
  Intercepted DatabaseLimits::LimitsSetter(
      Local<Name> property,
      Local<Value> value,
@@ -198,10 +198,10 @@ index e2344ee50908cd7052dcc3f80021693806b8597c..8341b27a4fa03894b91305d0fc7c4c3d
      return Intercepted::kNo;
    }
 diff --git a/src/node_sqlite.h b/src/node_sqlite.h
-index 529cf2b40effa3f8b74013bc69052db1b79ee597..2bba70c3bbaee3f0ba28bdc32c89af55b8b790e1 100644
+index 260f9b1b263107bbba4cc58d901568172397098e..8374fae0b5a140e093d56ae16da042ca1e11c577 100644
 --- a/src/node_sqlite.h
 +++ b/src/node_sqlite.h
-@@ -649,7 +649,7 @@ class DatabaseLimits : public BaseObject {
+@@ -665,7 +665,7 @@ class DatabaseLimits : public BaseObject {
    static v8::Intercepted LimitsSetter(
        v8::Local<v8::Name> property,
        v8::Local<v8::Value> value,
