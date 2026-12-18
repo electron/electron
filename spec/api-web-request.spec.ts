@@ -1,4 +1,4 @@
-import { BrowserWindow, ipcMain, net, protocol, session, type WebContents, webContents, View } from 'electron/main';
+import { app, BrowserWindow, ipcMain, net, protocol, session, type WebContents, webContents, View } from 'electron/main';
 
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { WebSocketServer } from 'ws';
@@ -1060,11 +1060,40 @@ describe('webRequest module', () => {
       return finished;
     }
 
+    // --ignore-connections-limit is read when a session and its loader
+    // factories are created, so these tests set it for the rest of the test
+    // and give it a fresh session of its own.
+    async function contentsWithIgnoreConnectionsLimit(domains: string) {
+      app.commandLine.appendSwitch('ignore-connections-limit', domains);
+      defer(() => app.commandLine.removeSwitch('ignore-connections-limit'));
+      const iclSession = session.fromPartition(`ignore-connections-limit-${crypto.randomUUID()}`);
+      const wc = (webContents as typeof ElectronInternal.WebContents).create({ sandbox: true, session: iclSession });
+      defer(() => wc.destroy());
+      await wc.loadFile(path.join(fixturesPath, 'pages', 'fetch.html'));
+      return wc;
+    }
+
+    // Starts `count` fetches of the server's one-second /slow response at once
+    // and returns how many reached the server before the first could finish.
+    async function concurrentSlowRequests(wc: WebContents, count: number) {
+      const before = fs.existsSync(servedLog)
+        ? fs.readFileSync(servedLog, 'utf8').split('\n').filter((l) => l === '/slow').length
+        : 0;
+      // no-store, so the HTTP cache doesn't serialize requests for one URL.
+      await wc.executeJavaScript(
+        `window.slowDone = Promise.all(Array.from({ length: ${count} }, () => fetch(${JSON.stringify(`${serverURL}/slow`)}, { cache: 'no-store' }).then(x => x.text()))); true`
+      );
+      await new Promise((resolve) => setTimeout(resolve, 700));
+      const reached = fs.readFileSync(servedLog, 'utf8').split('\n').filter((l) => l === '/slow').length - before;
+      await wc.executeJavaScript('window.slowDone');
+      return reached;
+    }
+
     // Has the page fetch `requestPath` and keeps the main process busy for
     // `busyMs`. Returns whether the request reached the server in that time.
-    async function reachedServerWhileMainIsBusy(requestPath: string, busyMs = 600) {
+    async function reachedServerWhileMainIsBusy(requestPath: string, busyMs = 600, wc: WebContents = contents) {
       const url = `${serverURL}${requestPath}`;
-      await contents.executeJavaScript(
+      await wc.executeJavaScript(
         `window.fetchDone = new Promise(r => setTimeout(() => fetch(${JSON.stringify(url)}).then(x => x.text()).then(r), 50)); true`
       );
       const end = Date.now() + busyMs;
@@ -1072,9 +1101,21 @@ describe('webRequest module', () => {
       while (!reached && Date.now() < end) {
         reached = served(requestPath);
       }
-      await contents.executeJavaScript('window.fetchDone');
+      await wc.executeJavaScript('window.fetchDone');
       return reached;
     }
+
+    it('reach the network without the main process when their host is an --ignore-connections-limit domain', async () => {
+      const wc = await contentsWithIgnoreConnectionsLimit(new URL(serverURL).hostname);
+      expect(await reachedServerWhileMainIsBusy(uniquePath('ignore-connections-limit'), 600, wc)).toBe(true);
+    });
+
+    it('still lift the per-host connection limit for --ignore-connections-limit domains', async () => {
+      // Chromium allows 6 connections per host over HTTP/1.1.
+      expect(await concurrentSlowRequests(contents, 10)).toBe(6);
+      const wc = await contentsWithIgnoreConnectionsLimit(new URL(serverURL).hostname);
+      expect(await concurrentSlowRequests(wc, 10)).toBe(10);
+    });
 
     it('reach the network without the main process when only observers listen', async () => {
       const requestPath = uniquePath('observed');

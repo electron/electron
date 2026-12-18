@@ -16,6 +16,8 @@
 #include "mojo/public/cpp/base/big_buffer.h"
 #include "mojo/public/cpp/bindings/receiver.h"
 #include "mojo/public/cpp/bindings/remote.h"
+#include "net/base/load_flags.h"
+#include "net/base/request_priority.h"
 #include "net/url_request/redirect_util.h"
 #include "services/network/public/cpp/http_request_headers_update_params.h"
 #include "services/network/public/cpp/resource_request.h"
@@ -103,9 +105,12 @@ void InterceptState::SetIgnoreConnectionsLimitDomains(
   ignore_connections_limit_domains_ = std::move(domains);
 }
 
-bool InterceptState::WantsURL(const GURL& url) const {
-  if (intercepted_schemes_.contains(url.scheme()))
-    return true;
+bool InterceptState::InterceptsScheme(const GURL& url) const {
+  return intercepted_schemes_.contains(url.scheme());
+}
+
+bool InterceptState::IgnoresConnectionsLimit(const GURL& url) const {
+  base::AutoLock lock(lock_);
   for (const auto& domain : ignore_connections_limit_domains_) {
     if (url.DomainIs(domain))
       return true;
@@ -116,7 +121,7 @@ bool InterceptState::WantsURL(const GURL& url) const {
 InterceptState::Route InterceptState::RouteFor(
     const network::ResourceRequest& request) const {
   base::AutoLock lock(lock_);
-  if (WantsURL(request.url))
+  if (InterceptsScheme(request.url))
     return Route::kProxy;
   const uint32_t type_bit = 1u << static_cast<int>(ResourceTypeOf(request));
   if (blocking_types_ & type_bit)
@@ -332,10 +337,20 @@ class URLLoaderFactoryGate : public network::SelfDeletingURLLoaderFactory {
       mojo::PendingReceiver<network::mojom::URLLoader> loader,
       int32_t request_id,
       uint32_t options,
-      const network::ResourceRequest& request,
+      const network::ResourceRequest& original_request,
       mojo::PendingRemote<network::mojom::URLLoaderClient> client,
       const net::MutableNetworkTrafficAnnotationTag& traffic_annotation)
       override {
+    std::optional<network::ResourceRequest> adjusted;
+    if (state_->IgnoresConnectionsLimit(original_request.url)) {
+      // Apply --ignore-connections-limit priority and limits overrides.
+      adjusted.emplace(original_request);
+      adjusted->priority = net::RequestPriority::MAXIMUM_PRIORITY;
+      adjusted->load_flags |= net::LOAD_IGNORE_LIMITS;
+    }
+    const network::ResourceRequest& request =
+        adjusted ? *adjusted : original_request;
+
     switch (state_->RouteFor(request)) {
       case InterceptState::Route::kProxy:
         interceptor_->CreateLoaderAndStart(std::move(loader), request_id,
