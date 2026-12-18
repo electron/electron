@@ -1595,6 +1595,33 @@ describe('webContents module', { retry: 0 }, () => {
       expect(created).toEqual([devtools!.id]);
     });
 
+    it('preserves the focused input and caret when closing docked DevTools', async () => {
+      const w = new BrowserWindow({ show: false });
+      const wc = w.webContents;
+      await w.loadURL('data:text/html,<input><input id="last" value="abcd">');
+      const focused = once(w, 'focus');
+      w.show();
+      await focused;
+      await wc.executeJavaScript(`
+        const input = document.getElementById('last');
+        input.focus();
+        input.setSelectionRange(2, 2);
+      `);
+
+      const opened = once(wc, 'devtools-opened');
+      wc.openDevTools({ mode: 'right' });
+      await opened;
+      await waitUntil(() => wc.isDevToolsFocused());
+
+      const closed = once(wc, 'devtools-closed');
+      wc.closeDevTools();
+      await closed;
+      await waitUntil(() => wc.executeJavaScript('document.hasFocus()'));
+      expect(await wc.executeJavaScript(`
+        [document.activeElement.id, document.activeElement.selectionStart, document.activeElement.selectionEnd]
+      `)).toEqual(['last', 2, 2]);
+    });
+
     it('updates and restores the inspected page viewport for right-docked DevTools', async () => {
       const w = new BrowserWindow({ show: false, width: 800, height: 600 });
       await w.loadURL('about:blank');

@@ -203,6 +203,9 @@ void InspectableWebContentsView::CloseDevTools() {
     devtools_window_delegate_ = nullptr;
     devtools_window_.reset();
   } else {
+    if (devtools_web_view_->HasFocus() && contents_web_view_) {
+      contents_web_view_->RequestFocus();
+    }
     devtools_web_view_->SetVisible(false);
     devtools_web_view_->SetWebContents(nullptr);
     FlushPendingRootLayout(this);
