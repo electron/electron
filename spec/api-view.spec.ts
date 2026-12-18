@@ -52,6 +52,30 @@ describe('View', () => {
     expect(w.contentView).toBe(v);
   });
 
+  it('manages children added to and removed from content view', () => {
+    w = new BaseWindow({ show: false });
+    const child1 = new View();
+    const child2 = new View();
+
+    w.contentView.addChildView(child1);
+    expect(w.contentView.children).toEqual([child1]);
+
+    w.contentView.addChildView(child2);
+    expect(w.contentView.children).toEqual([child1, child2]);
+
+    child1.setVisible(false);
+    expect(child1.getVisible()).toBe(false);
+
+    child1.setVisible(true);
+    expect(child1.getVisible()).toBe(true);
+
+    w.contentView.removeChildView(child1);
+    expect(w.contentView.children).toEqual([child2]);
+
+    w.contentView.removeChildView(child2);
+    expect(w.contentView.children).toHaveLength(0);
+  });
+
   it('will throw when added as a child to itself', () => {
     w = new BaseWindow({ show: false });
     expect(() => {
