@@ -145,6 +145,12 @@ ProcessMemoryInfo ProcessMetric::GetMemoryInfo() const {
     result.peak_working_set_size = info->resident_size_max;
   }
 
+  // The physical footprint is what Activity Monitor shows as Memory. Unlike
+  // resident_size, it counts memory the kernel charges to the process without
+  // mapping it, such as the GPU process's IOSurface and graphics memory.
+  if (auto info = metrics->GetMemoryInfo(); info.has_value())
+    result.physical_footprint = info->physical_footprint_bytes;
+
   return result;
 }
 
