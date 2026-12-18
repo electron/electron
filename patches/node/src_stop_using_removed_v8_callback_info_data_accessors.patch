@@ -34,7 +34,7 @@ index ba1ab6f185113f704a821e5f8a930858ecd9cc16..59f80e66d69edc393d7b447342453d6f
    void InvokeCallback() {
      napi_callback_info cbinfo_wrapper =
 diff --git a/src/module_wrap.cc b/src/module_wrap.cc
-index 3d77377dd5b62c63d9198862cc8a5b7687e2857b..3b13131fa4b0278eed6230453219bf29ed7eae61 100644
+index e2d8f07e91b2b064d131b51bdb61b3e3d7a8d2ac..5c80881140cc9e91cef88ad2aa3c6a4f383134f5 100644
 --- a/src/module_wrap.cc
 +++ b/src/module_wrap.cc
 @@ -1262,7 +1262,7 @@ static void ImportMetaResolveLazyGetter(
