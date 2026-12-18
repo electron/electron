@@ -12,10 +12,11 @@ namespace electron {
 class NodeBindingsWin : public NodeBindings {
  public:
   NodeBindingsWin(BrowserEnvironment browser_env, uv_loop_t* loop);
+  ~NodeBindingsWin() override;
 
  private:
   // NodeBindings
-  void PollEvents() override;
+  void PollEvents(int timeout) override;
 };
 
 }  // namespace electron
