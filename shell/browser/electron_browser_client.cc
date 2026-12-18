@@ -1138,6 +1138,14 @@ void ElectronBrowserClient::ConfigureNetworkContextParams(
                                       cert_verifier_creation_params);
 }
 
+void ElectronBrowserClient::InterceptCertVerifierService(
+    content::BrowserContext* browser_context,
+    network::mojom::CertVerifierServiceRemoteParams* cert_verifier_params) {
+  DCHECK(browser_context);
+  NetworkContextServiceFactory::GetForContext(browser_context)
+      ->InterceptCertVerifierService(cert_verifier_params);
+}
+
 network::mojom::NetworkContext*
 ElectronBrowserClient::GetSystemNetworkContext() {
   DCHECK_CURRENTLY_ON(BrowserThread::UI);
