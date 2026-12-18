@@ -34,10 +34,10 @@ index ba1ab6f185113f704a821e5f8a930858ecd9cc16..59f80e66d69edc393d7b447342453d6f
    void InvokeCallback() {
      napi_callback_info cbinfo_wrapper =
 diff --git a/src/module_wrap.cc b/src/module_wrap.cc
-index a6b4167ba08ca4ff6399b9cdd0eaa809eac339b8..efaf53ad2876d5a2176303b50517d9d961eef923 100644
+index e2d8f07e91b2b064d131b51bdb61b3e3d7a8d2ac..5c80881140cc9e91cef88ad2aa3c6a4f383134f5 100644
 --- a/src/module_wrap.cc
 +++ b/src/module_wrap.cc
-@@ -1261,7 +1261,7 @@ static void ImportMetaResolveLazyGetter(
+@@ -1262,7 +1262,7 @@ static void ImportMetaResolveLazyGetter(
  
    // This should be createImportMetaResolve(). The loader argument is already
    // bound at initialization time.
@@ -46,7 +46,7 @@ index a6b4167ba08ca4ff6399b9cdd0eaa809eac339b8..efaf53ad2876d5a2176303b50517d9d9
    Local<Value> ret;
    if (!initializer
             ->Call(context, Undefined(realm->isolate()), arraysize(args), args)
-@@ -1292,7 +1292,7 @@ static void PathHelpersLazyGetter(Local<v8::Name> name,
+@@ -1293,7 +1293,7 @@ static void PathHelpersLazyGetter(Local<v8::Name> name,
    }
    Environment* env = Environment::GetCurrent(context);
  

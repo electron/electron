@@ -1036,7 +1036,7 @@ export const wrapFsWithAsar = (fs: Record<string, any>) => {
   const { stat: statPromise } = fs.promises;
   const promisifiedStat = util.promisify(fs.stat);
   fs.promises.stat = async function (pathArgument: string, options: any) {
-    if (!splitPath(pathArgument).isAsar) return statPromise.apply(this, arguments);
+    if (!splitPath(pathArgument).isAsar) return await statPromise.apply(this, arguments);
     return promisifiedStat(pathArgument, options);
   };
 

@@ -374,6 +374,7 @@ auto_filenames = {
     "../third_party/electron_node/src/node_sockaddr-inl.h",
     "../third_party/electron_node/src/node_sockaddr.h",
     "../third_party/electron_node/src/node_sqlite.h",
+    "../third_party/electron_node/src/node_sqlite_vfs.h",
     "../third_party/electron_node/src/node_stat_watcher.h",
     "../third_party/electron_node/src/node_task_runner.h",
     "../third_party/electron_node/src/node_threadsafe_cow-inl.h",

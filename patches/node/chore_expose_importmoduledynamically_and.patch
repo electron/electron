@@ -40,10 +40,10 @@ index 8937b8a612986b8ce2c751ab01a34c3367f43341..56c353d3a7cdb46da5c2f51314a9069c
  
  /**
 diff --git a/src/module_wrap.cc b/src/module_wrap.cc
-index aa6b3bc303f7c056dc2e768e42f339dba771b0cf..3a78877716291eff26d3d2e1d6e3e1a32b8181ed 100644
+index adc7b51a7e2ed9bf6d3b0e429b955c62cca1b7b3..18f4c9688aaa2b4b7e77768b30f5478144986f2e 100644
 --- a/src/module_wrap.cc
 +++ b/src/module_wrap.cc
-@@ -1123,7 +1123,7 @@ Maybe<ModuleWrap*> ModuleWrap::ResolveModule(Local<Context> context,
+@@ -1124,7 +1124,7 @@ Maybe<ModuleWrap*> ModuleWrap::ResolveModule(Local<Context> context,
    return Just(dependent->linked_module_wraps_[module_request_index]);
  }
  
@@ -52,7 +52,7 @@ index aa6b3bc303f7c056dc2e768e42f339dba771b0cf..3a78877716291eff26d3d2e1d6e3e1a3
      Local<Context> context,
      Local<Data> host_defined_options,
      Local<Value> resource_name,
-@@ -1211,14 +1211,16 @@ void ModuleWrap::SetImportModuleDynamicallyCallback(
+@@ -1212,14 +1212,16 @@ void ModuleWrap::SetImportModuleDynamicallyCallback(
    Realm* realm = Realm::GetCurrent(args);
    HandleScope handle_scope(isolate);
  
@@ -72,7 +72,7 @@ index aa6b3bc303f7c056dc2e768e42f339dba771b0cf..3a78877716291eff26d3d2e1d6e3e1a3
  }
  
  void ModuleWrap::SetImportMetaResolveInitializer(
-@@ -1433,13 +1435,14 @@ void ModuleWrap::SetInitializeImportMetaObjectCallback(
+@@ -1434,13 +1436,14 @@ void ModuleWrap::SetInitializeImportMetaObjectCallback(
    Realm* realm = Realm::GetCurrent(args);
    Isolate* isolate = realm->isolate();
  

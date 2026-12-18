@@ -15,7 +15,7 @@ Will be removed when Node.js bumps to version of V8 that contains
 the API change.
 
 diff --git a/src/node_contextify.cc b/src/node_contextify.cc
-index 3557ccc8a1981d5d2691272f8accaa8623ebe23b..d5cd2b0e60afba4620f9db681dc28bab84635837 100644
+index 5b3000fc4cf41816b4f3396f91942d83471df919..fb2395a5aa37bff9d2b3196c1800712bd39248b8 100644
 --- a/src/node_contextify.cc
 +++ b/src/node_contextify.cc
 @@ -155,7 +155,7 @@ ContextifyContext* ContextifyContext::New(Environment* env,

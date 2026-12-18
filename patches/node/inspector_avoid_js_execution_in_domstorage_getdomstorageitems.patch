@@ -46,7 +46,7 @@ index 1a63e1da1e84969b60e548a373660542f4ab5740..14638d55e4f91f1a4edc96d5a9ecd771
  // List of (non-binding) BaseObjects that are serializable in the snapshot.
  // The first argument should match what the type passes to
 diff --git a/src/inspector/dom_storage_agent.cc b/src/inspector/dom_storage_agent.cc
-index 7d3ce9dc5d06a478b8d0b14323684c6410412e9f..a317c9559cafa43f3ee278f01d298e10c2f5fc28 100644
+index 04614dcea40345f164777a2e99b9c6e3d1a7a531..d980ed3eaeba6a66addbbc34103e8dd17ec4e780 100644
 --- a/src/inspector/dom_storage_agent.cc
 +++ b/src/inspector/dom_storage_agent.cc
 @@ -1,7 +1,10 @@
@@ -60,8 +60,8 @@ index 7d3ce9dc5d06a478b8d0b14323684c6410412e9f..a317c9559cafa43f3ee278f01d298e10
  #include "util.h"
  #include "v8-exception.h"
  #include "v8-isolate.h"
-@@ -100,38 +103,35 @@ protocol::DispatchResponse DOMStorageAgent::getDOMStorageItems(
-       is_local_storage ? &local_storage_map_ : &session_storage_map_;
+@@ -104,38 +107,35 @@ protocol::DispatchResponse DOMStorageAgent::getDOMStorageItems(
+ #if HAVE_SQLITE
    std::optional<StorageMap> storage_map_fallback;
    if (storage_map->empty()) {
 -    auto web_storage_obj = getWebStorage(is_local_storage);
@@ -120,9 +120,9 @@ index 7d3ce9dc5d06a478b8d0b14323684c6410412e9f..a317c9559cafa43f3ee278f01d298e10
      }
      if (!storage_map_fallback.has_value()) {
        return protocol::DispatchResponse::ServerError(
-@@ -318,26 +318,60 @@ void DOMStorageAgent::registerStorage(Local<Context> context,
- }
+@@ -329,26 +329,60 @@ void DOMStorageAgent::registerStorage(Local<Context> context,
  
+ #if HAVE_SQLITE
  std::optional<node::webstorage::Storage*> DOMStorageAgent::getWebStorage(
 -    bool is_local_storage) {
 +    bool is_local_storage, bool* is_uninitialized) {
@@ -192,13 +192,13 @@ index 7d3ce9dc5d06a478b8d0b14323684c6410412e9f..a317c9559cafa43f3ee278f01d298e10
 +      &storage, web_storage_val.As<v8::Object>(), std::nullopt);
 +  return storage;
  }
+ #endif  // HAVE_SQLITE
  
- bool DOMStorageAgent::canEmit(const std::string& domain) {
 diff --git a/src/inspector/dom_storage_agent.h b/src/inspector/dom_storage_agent.h
-index a6eecbb8d37c957803d81c16fad2ecf3f5fad3b1..08c2be15014786d74a9f617cc6b802824c67f6ec 100644
+index e1f955a1d85111fa981c706391e185b265139ffd..9b363b7d95dd59263aa0f075c2b3627c7ccecd16 100644
 --- a/src/inspector/dom_storage_agent.h
 +++ b/src/inspector/dom_storage_agent.h
-@@ -54,7 +54,7 @@ class DOMStorageAgent : public protocol::DOMStorage::Backend,
+@@ -57,7 +57,7 @@ class DOMStorageAgent : public protocol::DOMStorage::Backend,
   private:
    typedef std::unordered_map<std::u16string, std::u16string> StorageMap;
    std::optional<node::webstorage::Storage*> getWebStorage(

@@ -76,7 +76,7 @@ index 06f60f9f6725d1488aa714c7a3812397e1a93854..03dae22f4b732370320c24dd9f5bed55
    }
  }
 diff --git a/lib/internal/modules/esm/loader.js b/lib/internal/modules/esm/loader.js
-index 2e0b0fef8e9d82c5d3ad5dcc5fa4095ae70f3956..1835a64f702199c30831e11149795a4acf351b48 100644
+index 325ecd4301d19930294ba6acf484d51b2f2a55ae..e6b23b607cddcb5888fdffa19a0673a0592ac3ca 100644
 --- a/lib/internal/modules/esm/loader.js
 +++ b/lib/internal/modules/esm/loader.js
 @@ -444,7 +444,7 @@ class ModuleLoader {
@@ -141,10 +141,10 @@ index 8b90849143d8e71a274dbc5504cf0c36cc9fff8d..f031ed81b9b27f2f5886b66f9c31cc57
  // This path is only used by require() from imported CJS customized by the *async*
  // loader hooks.
 diff --git a/lib/internal/url.js b/lib/internal/url.js
-index 0fe819fe129cd0a08f1356ed089f17a113af5b19..d39b0810aca21913e150c2ebb197bdf52a309fb2 100644
+index 1c4f45a4ea928938336665e8f7d48b90bcae1fa2..b78db4b22f6cc442ba550f770a50066a8d84b865 100644
 --- a/lib/internal/url.js
 +++ b/lib/internal/url.js
-@@ -1651,6 +1651,8 @@ function fileURLToPath(path, options = kEmptyObject) {
+@@ -1662,6 +1662,8 @@ function fileURLToPath(path, options = kEmptyObject) {
      path = new URL(path);
    else if (!isURL(path))
      throw new ERR_INVALID_ARG_TYPE('path', ['string', 'URL'], path);
