@@ -19,6 +19,7 @@ build failures:
 """
 
 import argparse
+import bisect
 import fnmatch
 import glob
 import json
@@ -198,8 +199,43 @@ _ALLOWED_ABI_NAMESPACES = (
 )
 
 _SHT_DYNSYM = 11
+_SHT_RELR = 19
 _STB_GLOBAL = 1
 _STB_WEAK = 2
+_STT_NOTYPE = 0
+_STT_OBJECT = 1
+_STT_TLS = 6
+_PT_LOAD = 1
+_PT_DYNAMIC = 2
+_PT_TLS = 7
+_DT_NULL = 0
+_DT_STRTAB = 5
+_DT_RELRSZ = 35
+_DT_RELR = 36
+_DT_RELRENT = 37
+_DT_VERNEED = 0x6FFFFFFE
+_DT_VERNEEDNUM = 0x6FFFFFFF
+_HIDDEN_TAG_BIT = 0x8000000
+
+# Exported data symbols that legitimately contain RELR-relocated pointers:
+# - glibc < 2.34 malloc hooks (only consulted by glibc's malloc, which the
+#   allocator shim replaces);
+# - C++ addon ABI vtables/typeinfo/VTTs/construction vtables/objects in
+#   v8/cppgc/node (only referenced by native addons loaded after Node
+#   initializes, well past DT_INIT). These namespace prefixes intentionally
+#   exempt all exported data objects in those ABI namespaces, so this check
+#   catches non-ABI (e.g. libc/Chromium) data exports that could be read before
+#   DT_INIT.
+_ALLOWED_RELR_OBJECT_PATTERNS = (
+    '__malloc_hook',
+    '__free_hook',
+    '__realloc_hook',
+    '__memalign_hook',
+) + tuple(
+    f'{prefix}{len(ns)}{ns}*'
+    for ns in _ALLOWED_ABI_NAMESPACES
+    for prefix in ('_ZTVN', '_ZTIN', '_ZTTN', '_ZTCN', '_ZN')
+)
 
 
 def parse_version_script_globals(path):
@@ -229,7 +265,8 @@ def parse_version_script_globals(path):
 def read_defined_dynsyms(elf, path):
   """Reads defined global/weak dynamic symbols from a little-endian ELF32/64 file.
 
-  Returns a dict mapping symbol name -> (st_type, st_value, st_size).
+  Returns (symbols, shdrs) where symbols maps name -> (st_type, st_value,
+  st_size) and shdrs is the unpacked section header list.
   """
   if elf[:4] != b'\x7fELF' or elf[5] != 1:
     raise ValueError(f'{path}: not a little-endian ELF file')
@@ -279,7 +316,7 @@ def read_defined_dynsyms(elf, path):
     name = elf[start:elf.find(b'\0', start)].decode('utf-8', errors='replace')
     if name:
       symbols[name] = (st_info & 0xF, st_value, st_size)
-  return symbols
+  return symbols, shdrs
 
 
 def matches_any(name, patterns):
@@ -321,8 +358,6 @@ _ALLOWED_ABI_PATTERNS = _ALLOWED_ABI_C_PATTERNS + tuple(
     for ns in _ALLOWED_ABI_NAMESPACES
     for pat in itanium_namespace_patterns(ns)
 )
-
-
 def _eval_condition(directive, macros):
   m = _CONDITION_RE.match(directive)
   if not m:
@@ -524,6 +559,176 @@ def collect_node_header_exports(node_headers_json, node_headers_dir):
   return namespaces, c_symbols, unscoped_cxx, scanned_files
 
 
+def verify_hidden_relr(elf, path, dynsyms, shdrs):
+  """Verifies hidden DT_RELR invariants on an x86-64 ELF64 executable."""
+  errors = []
+  if elf[4] != 2:
+    return [f'{path}: --expect-hidden-relr requires an ELF64 binary']
+
+  (e_phoff,) = struct.unpack_from('<Q', elf, 0x20)
+  e_phentsize, e_phnum = struct.unpack_from('<HH', elf, 0x36)
+  phdrs = [
+      struct.unpack_from('<IIQQQQQQ', elf, e_phoff + i * e_phentsize)
+      for i in range(e_phnum)
+  ]
+
+  def file_offset(vaddr):
+    for p_type, _, p_offset, p_vaddr, _, p_filesz, _, _ in phdrs:
+      if p_type == _PT_LOAD and p_vaddr <= vaddr < p_vaddr + p_filesz:
+        return vaddr - p_vaddr + p_offset
+    raise ValueError(f'{path}: address {vaddr:#x} is not in any PT_LOAD')
+
+  dynamic = {}
+  (dyn_off,) = [p[2] for p in phdrs if p[0] == _PT_DYNAMIC]
+  while True:
+    tag, val = struct.unpack_from('<qQ', elf, dyn_off)
+    if tag == _DT_NULL:
+      break
+    dynamic[tag] = val
+    dyn_off += 16
+
+  for tag, name in (
+      (_DT_RELR, 'DT_RELR'),
+      (_DT_RELRSZ, 'DT_RELRSZ'),
+      (_DT_RELRENT, 'DT_RELRENT'),
+  ):
+    if tag in dynamic:
+      errors.append(
+          f'{path}: visible {name} tag found; --hide-relr-from-loader did not '
+          'run'
+      )
+
+  hidden_relr = dynamic.get(_DT_RELR | _HIDDEN_TAG_BIT, 0)
+  hidden_relrsz = dynamic.get(_DT_RELRSZ | _HIDDEN_TAG_BIT, 0)
+  if not hidden_relr or not hidden_relrsz:
+    errors.append(f'{path}: missing hidden DT_RELR / DT_RELRSZ tags')
+
+  if any(s[1] == _SHT_RELR for s in shdrs):
+    errors.append(
+        f'{path}: SHT_RELR section type was not rewritten to SHT_PROGBITS'
+    )
+
+  if _DT_VERNEED in dynamic and _DT_STRTAB in dynamic:
+    if _DT_VERNEEDNUM not in dynamic:
+      errors.append(f'{path}: DT_VERNEED is present without DT_VERNEEDNUM')
+    else:
+      strtab = file_offset(dynamic[_DT_STRTAB])
+      verneed = file_offset(dynamic[_DT_VERNEED])
+      for _ in range(dynamic[_DT_VERNEEDNUM]):
+        _, vn_cnt, _, vn_aux, vn_next = struct.unpack_from(
+            '<HHIII', elf, verneed
+        )
+        vernaux = verneed + vn_aux
+        for _ in range(vn_cnt):
+          _, _, _, vna_name, vna_next = struct.unpack_from(
+              '<IHHII', elf, vernaux
+          )
+          start = strtab + vna_name
+          end = elf.find(b'\0', start)
+          if end == -1:
+            errors.append(
+                f'{path}: unterminated .dynstr entry at offset {vna_name:#x}'
+            )
+            break
+          name = elf[start:end].decode('utf-8', 'replace')
+          if name == 'GLIBC_ABI_DT_RELR':
+            errors.append(
+                f'{path}: GLIBC_ABI_DT_RELR version requirement still present'
+            )
+          vernaux += vna_next
+        verneed += vn_next
+
+  if not (hidden_relr and hidden_relrsz):
+    return errors
+
+  tls_phdrs = [p for p in phdrs if p[0] == _PT_TLS]
+  tls_vaddr = tls_phdrs[0][3] if tls_phdrs else 0
+  tls_filesz = tls_phdrs[0][5] if tls_phdrs else 0
+
+  candidates = []
+  for name, (st_type, st_value, st_size) in dynsyms.items():
+    if matches_any(name, _ALLOWED_RELR_OBJECT_PATTERNS):
+      continue
+    if st_type in (_STT_OBJECT, _STT_NOTYPE):
+      lo = st_value
+      hi = lo + (st_size or 8)
+    elif st_type == _STT_TLS and tls_filesz and st_value < tls_filesz:
+      lo = tls_vaddr + st_value
+      hi = min(lo + (st_size or 8), tls_vaddr + tls_filesz)
+    else:
+      continue
+    candidates.append((lo, hi, name))
+  candidates.sort()
+
+  relr_off = file_offset(hidden_relr)
+  if relr_off + hidden_relrsz > len(elf) or hidden_relrsz % 8 != 0:
+    errors.append(
+        f'{path}: hidden DT_RELR range [{hidden_relr:#x}, '
+        f'+{hidden_relrsz:#x}) is malformed or extends past EOF'
+    )
+    return errors
+
+  first_entry = struct.unpack_from('<Q', elf, relr_off)[0]
+  if (first_entry & 1) != 0:
+    errors.append(
+        f'{path}: hidden DT_RELR begins with bitmap entry {first_entry:#x}'
+    )
+    return errors
+
+  if not candidates:
+    return errors
+
+  starts = [c[0] for c in candidates]
+  prefix_max_end = []
+  max_end = 0
+  for _, c_hi, _ in candidates:
+    if c_hi > max_end:
+      max_end = c_hi
+    prefix_max_end.append(max_end)
+
+  unexpected_relr_objs = set()
+
+  def record_overlaps(word):
+    idx = bisect.bisect_left(starts, word + 8)
+    j = idx - 1
+    while j >= 0 and prefix_max_end[j] > word:
+      c_lo, c_hi, name = candidates[j]
+      if c_hi > word:
+        unexpected_relr_objs.add(f'{name} ({c_lo:#x})')
+      j -= 1
+
+  nxt = 0
+  with memoryview(elf) as mv:
+    for (entry,) in struct.iter_unpack(
+        '<Q', mv[relr_off:relr_off + hidden_relrsz]
+    ):
+      if (entry & 1) == 0:
+        record_overlaps(entry)
+        nxt = entry + 8
+      else:
+        span_end = nxt + 63 * 8
+        idx = bisect.bisect_left(starts, span_end)
+        if idx > 0 and prefix_max_end[idx - 1] > nxt:
+          bits = entry >> 1
+          while bits:
+            lsb = bits & -bits
+            record_overlaps(nxt + (lsb.bit_length() - 1) * 8)
+            bits ^= lsb
+        nxt = span_end
+
+  if unexpected_relr_objs:
+    errors.append(
+        f'{path}: exported data symbol(s) contain hidden RELR '
+        'relocations and could be read before DT_INIT:\n  ' +
+        '\n  '.join(sorted(unexpected_relr_objs)) +
+        '\nEither remove the symbol from build/linux/electron.map, or add '
+        'it to _ALLOWED_RELR_OBJECT_PATTERNS in build/linux/check_exports.py '
+        'only after verifying nothing reads it before DT_INIT.'
+    )
+
+  return errors
+
+
 def main():
   parser = argparse.ArgumentParser(description=__doc__)
   parser.add_argument('--binary', required=True, help='Path to electron binary')
@@ -539,6 +744,8 @@ def main():
                       help='Require PartitionAlloc symbols to be exported')
   parser.add_argument('--check-libuv', action='store_true',
                       help='Require libuv C exports in binary .dynsym')
+  parser.add_argument('--expect-hidden-relr', action='store_true',
+                      help='Verify hidden DT_RELR tags and exported objects')
   parser.add_argument('--depfile', help='Optional Ninja depfile to write')
   parser.add_argument('--stamp', required=True, help='Stamp file to touch')
   args = parser.parse_args()
@@ -555,11 +762,19 @@ def main():
       not covers_version_script_entry(sym, electron_entries, electron_entry_set)
   ]
   if missing_from_map:
+    relr_hint = (
+        '\nBecause hidden RELR is enabled, also verify whether each new '
+        'exported function can be called before DT_INIT: if it does not go '
+        'through GetChainHead(), either call EnsureHiddenRelrApplied() or '
+        'audit it and add a case to spec/fixtures/native-addon/'
+        'preinit-interposers.'
+        if args.expect_hidden_relr else ''
+    )
     errors.append(
         'Symbols in //build/linux/chrome.map missing from '
         'build/linux/electron.map:\n  ' + '\n  '.join(missing_from_map) +
         '\nAdd them to build/linux/electron.map (and classify them in '
-        'build/linux/check_exports.py).'
+        'build/linux/check_exports.py).' + relr_hint
     )
 
   # 2. Derive required addon ABI exports from the shipped node headers and
@@ -608,11 +823,13 @@ def main():
         'build/linux/check_exports.py).'
     )
 
-  # 3. Verify the linked binary's actual .dynsym exports.
+  # 3. Verify the linked binary's actual .dynsym exports (and hidden RELR).
   with open(args.binary, 'rb') as f, mmap.mmap(
       f.fileno(), 0, access=mmap.ACCESS_READ
   ) as elf:
-    dynsyms = read_defined_dynsyms(elf, args.binary)
+    dynsyms, shdrs = read_defined_dynsyms(elf, args.binary)
+    if args.expect_hidden_relr:
+      errors.extend(verify_hidden_relr(elf, args.binary, dynsyms, shdrs))
 
   required_c = set(header_c_symbols) - _KNOWN_MISSING_C_EXPORTS
   if not args.check_libuv:

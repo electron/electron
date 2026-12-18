@@ -50,6 +50,7 @@
 #include <algorithm>
 
 #include "base/memory/raw_ptr_exclusion.h"
+#include "partition_alloc/shim/hidden_relr_linux.h"
 
 // MemorySanitizer intercepts these functions to track `environ`; leave them
 // alone in that configuration.
@@ -244,6 +245,7 @@ extern "C" {
 __attribute__((visibility("default"))) int setenv(const char* name,
                                                   const char* value,
                                                   int replace) noexcept {
+  allocator_shim::internal::EnsureHiddenRelrApplied();
   if (const GlibcFunctions* glibc = GetGlibcFunctionsIfSafe()) {
     return glibc->setenv(name, value, replace);
   }
@@ -275,6 +277,7 @@ __attribute__((visibility("default"))) int setenv(const char* name,
 }
 
 __attribute__((visibility("default"))) int unsetenv(const char* name) noexcept {
+  allocator_shim::internal::EnsureHiddenRelrApplied();
   if (const GlibcFunctions* glibc = GetGlibcFunctionsIfSafe()) {
     return glibc->unsetenv(name);
   }
@@ -288,6 +291,7 @@ __attribute__((visibility("default"))) int unsetenv(const char* name) noexcept {
 }
 
 __attribute__((visibility("default"))) int putenv(char* string) noexcept {
+  allocator_shim::internal::EnsureHiddenRelrApplied();
   if (const GlibcFunctions* glibc = GetGlibcFunctionsIfSafe()) {
     return glibc->putenv(string);
   }
@@ -311,6 +315,7 @@ __attribute__((visibility("default"))) int putenv(char* string) noexcept {
 }
 
 __attribute__((visibility("default"))) int clearenv() noexcept {
+  allocator_shim::internal::EnsureHiddenRelrApplied();
   if (const GlibcFunctions* glibc = GetGlibcFunctionsIfSafe()) {
     return glibc->clearenv();
   }
