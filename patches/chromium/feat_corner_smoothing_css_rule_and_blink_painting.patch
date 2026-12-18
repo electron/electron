@@ -46,7 +46,7 @@ index 35bff9294ebb215157c7344b6659286113440fa9..a2edac81e9780da204058c409ab609f4
                  'internal-forced-visited-'
              ):
 diff --git a/third_party/blink/renderer/core/css/css_properties.json5 b/third_party/blink/renderer/core/css/css_properties.json5
-index 42f47399a9a99b771dabf136749ee25798c8d5d1..515dc21854aa49dc3c97d5ef5c4f01d895ef859d 100644
+index 4a5bf38b4891119fd43bf7f9159350efc55df2d3..d5717065a0f68ca175a39b09d5d607c09e8e12f5 100644
 --- a/third_party/blink/renderer/core/css/css_properties.json5
 +++ b/third_party/blink/renderer/core/css/css_properties.json5
 @@ -10497,6 +10497,27 @@
@@ -78,7 +78,7 @@ index 42f47399a9a99b771dabf136749ee25798c8d5d1..515dc21854aa49dc3c97d5ef5c4f01d8
      {
        name: "-internal-visited-color",
 diff --git a/third_party/blink/renderer/core/css/css_property_equality.cc b/third_party/blink/renderer/core/css/css_property_equality.cc
-index 1bcbb14bda6f1d71d08debabd7a408286cbc053f..9b3cf95fd6d753079a9090144d8dfdb2ecd66ef0 100644
+index 45a01d0df253883314061015bb89ae4c0b2b5a4d..b7519278359b7ee5a797a3efa25524e39615e866 100644
 --- a/third_party/blink/renderer/core/css/css_property_equality.cc
 +++ b/third_party/blink/renderer/core/css/css_property_equality.cc
 @@ -452,6 +452,9 @@ bool CSSPropertyEquality::PropertiesEqual(const PropertyHandle& property,
@@ -92,10 +92,10 @@ index 1bcbb14bda6f1d71d08debabd7a408286cbc053f..9b3cf95fd6d753079a9090144d8dfdb2
        return ValueEquals(a.EmptyCells(), b.EmptyCells());
      case CSSPropertyID::kFill:
 diff --git a/third_party/blink/renderer/core/css/properties/longhands/longhands_custom.cc b/third_party/blink/renderer/core/css/properties/longhands/longhands_custom.cc
-index d9e80a994ea67d2a36c08c2ba008fb796336d4ee..2b795c3b107d1109be4c556d1cd3786d1a0e9c66 100644
+index d68d209722cb0be12791c30fdfc0a8f3e632fdf9..df5b82b2ddb5d38162e25f0fb7d2a479306eda52 100644
 --- a/third_party/blink/renderer/core/css/properties/longhands/longhands_custom.cc
 +++ b/third_party/blink/renderer/core/css/properties/longhands/longhands_custom.cc
-@@ -13007,5 +13007,36 @@ const CSSValue* InternalEmptyLineHeight::ParseSingleValue(
+@@ -13092,5 +13092,36 @@ const CSSValue* InternalEmptyLineHeight::ParseSingleValue(
                                           CSSValueID::kNone>(stream);
  }
  
@@ -133,10 +133,10 @@ index d9e80a994ea67d2a36c08c2ba008fb796336d4ee..2b795c3b107d1109be4c556d1cd3786d
  }  // namespace css_longhand
  }  // namespace blink
 diff --git a/third_party/blink/renderer/core/css/resolver/style_builder_converter.cc b/third_party/blink/renderer/core/css/resolver/style_builder_converter.cc
-index 9e84e588816941f58f1152ea669f3f1e8a0086e9..9a358ffd873c00156b200551b89c29944e2a7bfd 100644
+index b991eb745df940536b384ad3b2029cd069ed5666..53e27032c3e9f0ccdf83184003101bbda7e13735 100644
 --- a/third_party/blink/renderer/core/css/resolver/style_builder_converter.cc
 +++ b/third_party/blink/renderer/core/css/resolver/style_builder_converter.cc
-@@ -4279,6 +4279,15 @@ PositionTryFallback StyleBuilderConverter::ConvertSinglePositionTryFallback(
+@@ -4256,6 +4256,15 @@ PositionTryFallback StyleBuilderConverter::ConvertSinglePositionTryFallback(
    return PositionTryFallback(scoped_name, tactic_list);
  }
  
@@ -153,10 +153,10 @@ index 9e84e588816941f58f1152ea669f3f1e8a0086e9..9a358ffd873c00156b200551b89c2994
                                                const CSSValue& value) {
    const auto& list = To<CSSValueList>(value);
 diff --git a/third_party/blink/renderer/core/css/resolver/style_builder_converter.h b/third_party/blink/renderer/core/css/resolver/style_builder_converter.h
-index c495371197c624350556f369aab01adcd19648e8..99b8c56e60ff436f6137de056706529b8a5743f2 100644
+index 600c94c9e3977ea78475ed6f9536474b10ba7b4c..c5a78f26fc923402bfb909440db608fe4402bdc5 100644
 --- a/third_party/blink/renderer/core/css/resolver/style_builder_converter.h
 +++ b/third_party/blink/renderer/core/css/resolver/style_builder_converter.h
-@@ -467,6 +467,7 @@ class StyleBuilderConverter {
+@@ -464,6 +464,7 @@ class StyleBuilderConverter {
        StyleResolverState&,
        const CSSValue&,
        bool allow_any_keyword_in_position_area = false);
@@ -315,7 +315,7 @@ index aac33fed6b728961596ed73ef40caa1c711c5206..49cc2c8260ada3a5370e6cf47016b699
  
    auto draw_as_single_path = [&]() {
 diff --git a/third_party/blink/renderer/platform/runtime_enabled_features.json5 b/third_party/blink/renderer/platform/runtime_enabled_features.json5
-index 49870bfabd07d6897c2fabd011ef63086d3dd838..878fa06838a64acd951ee9e52017c47e7f330481 100644
+index ce8f3d02852b7b3104c02d7488bdfd8ae4defac3..7da60dede3d8fce0422862eb636cc2f23fcfe116 100644
 --- a/third_party/blink/renderer/platform/runtime_enabled_features.json5
 +++ b/third_party/blink/renderer/platform/runtime_enabled_features.json5
 @@ -254,6 +254,10 @@

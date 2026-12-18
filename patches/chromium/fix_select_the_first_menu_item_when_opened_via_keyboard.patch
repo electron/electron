@@ -11,10 +11,10 @@ PlatformStyle::kAutoSelectFirstMenuItemFromKeyboard
 covers the other views platforms.
 
 diff --git a/ui/views/controls/menu/menu_controller.cc b/ui/views/controls/menu/menu_controller.cc
-index 33c68b645a497092ce35eac0ab5a78e393d354f0..7db526e1b8b85e3093b4c5bd6d0385da8c1aa9c5 100644
+index 3ef9b72daf397ac2efa8244d02b02bf788fbdc05..63eeda4956c985791453ac8efadf8e06a767199c 100644
 --- a/ui/views/controls/menu/menu_controller.cc
 +++ b/ui/views/controls/menu/menu_controller.cc
-@@ -1013,6 +1013,22 @@ void MenuController::Run(Widget* parent,
+@@ -1019,6 +1019,22 @@ void MenuController::Run(Widget* parent,
      SetSelection(root, SELECTION_OPEN_SUBMENU | SELECTION_UPDATE_IMMEDIATELY);
    }
  
@@ -34,10 +34,10 @@ index 33c68b645a497092ce35eac0ab5a78e393d354f0..7db526e1b8b85e3093b4c5bd6d0385da
 +  }
 +#endif
 +
-   if (button_controller) {
-     pressed_lock_ = button_controller->TakeLock(
-         false, ui::LocatedEvent::FromIfValid(event));
-@@ -3406,18 +3422,15 @@ void MenuController::OpenMenuImpl(MenuItemView* item, bool show) {
+   if (for_drop_) {
+     if (!is_nested_drag) {
+       // Start the timer to hide the menu. This is needed as we get no
+@@ -3430,18 +3446,15 @@ void MenuController::OpenMenuImpl(MenuItemView* item, bool show) {
        submenu_focus_manager_observations_.AddObservation(focus_manager);
      }
  
