@@ -8,10 +8,10 @@ resource path. This commit ensures that the TraverseParent function
 bails out if the parent path is outside of the resource path.
 
 diff --git a/src/node_modules.cc b/src/node_modules.cc
-index 42a016baebcee5a2639052d43562a172550a9bc8..07588bbfe475bdb03208ea2816f6f0ded86d8d60 100644
+index 4e1775b4afc51b2ed7108d867ca232ca6c036113..baac7c2d2a78da110a164849b5ef2be64b61ffbe 100644
 --- a/src/node_modules.cc
 +++ b/src/node_modules.cc
-@@ -424,8 +424,41 @@ const BindingData::PackageConfig* BindingData::TraverseParent(
+@@ -423,8 +423,41 @@ const BindingData::PackageConfig* BindingData::TraverseParent(
      Realm* realm, const std::filesystem::path& check_path) {
    std::filesystem::path current_path = check_path;
    auto env = realm->env();
@@ -53,7 +53,7 @@ index 42a016baebcee5a2639052d43562a172550a9bc8..07588bbfe475bdb03208ea2816f6f0de
    do {
      current_path = current_path.parent_path();
  
-@@ -445,6 +478,12 @@ const BindingData::PackageConfig* BindingData::TraverseParent(
+@@ -444,6 +477,12 @@ const BindingData::PackageConfig* BindingData::TraverseParent(
        }
      }
  

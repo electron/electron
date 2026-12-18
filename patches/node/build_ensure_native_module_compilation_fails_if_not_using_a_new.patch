@@ -7,7 +7,7 @@ Subject: build: ensure native module compilation fails if not using a new
 This should not be upstreamed, it is a quality-of-life patch for downstream module builders.
 
 diff --git a/common.gypi b/common.gypi
-index 71840b13acd3d8cf6bd55da5293bacd38ee4b36d..4a3337d9234a0be52c6f02539fa9c4478aa00e70 100644
+index 87281135b6ce929256ebe0977ec8504db1d5af33..ab46fcf459ff6d2ec9375b64efa31fab81db8821 100644
 --- a/common.gypi
 +++ b/common.gypi
 @@ -98,6 +98,8 @@
@@ -19,7 +19,7 @@ index 71840b13acd3d8cf6bd55da5293bacd38ee4b36d..4a3337d9234a0be52c6f02539fa9c447
      ##### end V8 defaults #####
  
      'conditions': [
-@@ -377,7 +379,8 @@
+@@ -378,7 +380,8 @@
        '_GLIBCXX_USE_CXX11_ABI=1',
        # This help forks when building Node.js on a 32-bit arch as
        # libuv is always compiled with _FILE_OFFSET_BITS=64
@@ -29,7 +29,7 @@ index 71840b13acd3d8cf6bd55da5293bacd38ee4b36d..4a3337d9234a0be52c6f02539fa9c447
      ],
  
      # Forcibly disable -Werror.  We support a wide range of compilers, it's
-@@ -534,6 +537,11 @@
+@@ -535,6 +538,11 @@
            }],
          ],
        }],
