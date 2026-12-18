@@ -882,8 +882,9 @@ describe('node feature', () => {
       expect(result.roundtrip).toBe(42);
       expect(result.asyncId).toBeGreaterThan(0);
       expect(result.callbackResult).toBe('from-async-resource');
-      expect(result.cppgcTracing).toBe(true);
+      expect(result.cppgcInitialized).toBe(true);
       if (process.platform !== 'win32') {
+        expect(result.cppgcTracing).toBe(true);
         expect(result.cppgcBytes).toBeTypeOf('number');
         expect(result.cppgcBytes).toBeGreaterThanOrEqual(0);
       }

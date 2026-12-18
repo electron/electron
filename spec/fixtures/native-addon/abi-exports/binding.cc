@@ -9,8 +9,22 @@
 #include <cstdint>
 #include <utility>
 
+// Installing the spec dependencies first builds this addon against Node.js's
+// headers, whose V8 can predate cppgc::IsInitialized() (added in V8 13.6). It
+// is rebuilt against Electron's headers before the spec runs.
+#if V8_MAJOR_VERSION > 13 || (V8_MAJOR_VERSION == 13 && V8_MINOR_VERSION >= 6)
+#define HAS_CPPGC_IS_INITIALIZED
+#endif
+
 namespace {
 
+// Windows links addons with /DELAYLOAD:node.exe, which rejects data-symbol
+// imports (LNK1194). Constructing or destroying a subclass of a dllimport
+// polymorphic class (v8::ValueSerializer::Delegate, cppgc::Platform) makes
+// MSVC inline the base constructor or destructor, which stores the base
+// class's dllimport vftable, so the subclass coverage below is not built on
+// Windows.
+#if !defined(_WIN32)
 // Exercises v8:: virtual inheritance and out-of-line Delegate methods.
 class TestSerializerDelegate final : public v8::ValueSerializer::Delegate {
  public:
@@ -24,6 +38,14 @@ class TestSerializerDelegate final : public v8::ValueSerializer::Delegate {
   v8::Isolate* isolate_;
 };
 
+// Exercises cppgc:: virtual class exports (GetTracingController()).
+class TestCppgcPlatform final : public cppgc::Platform {
+ public:
+  cppgc::PageAllocator* GetPageAllocator() override { return nullptr; }
+  double MonotonicallyIncreasingTime() override { return 0.0; }
+};
+#endif
+
 // Exercises node:: subclassing with an out-of-line constructor and virtual
 // destructor.
 class TestAsyncResource final : public node::AsyncResource {
@@ -32,23 +54,14 @@ class TestAsyncResource final : public node::AsyncResource {
       : node::AsyncResource(isolate, resource, "TestAsyncResource") {}
 };
 
-// Exercises cppgc:: virtual class exports (GetTracingController()).
-class TestCppgcPlatform final : public cppgc::Platform {
- public:
-  cppgc::PageAllocator* GetPageAllocator() override { return nullptr; }
-  double MonotonicallyIncreasingTime() override { return 0.0; }
-};
-
 void CheckExports(const v8::FunctionCallbackInfo<v8::Value>& args) {
   v8::Isolate* isolate = args.GetIsolate();
   v8::Local<v8::Context> context = isolate->GetCurrentContext();
 
-  // Round-trip a value through a ValueSerializer::Delegate subclass. On
-  // non-Windows platforms, also instantiate a concrete
-  // ValueDeserializer::Delegate (whose inline constructor directly references
-  // _ZTVN2v817ValueDeserializer8DelegateE on Itanium ABI targets); Windows
-  // links addons with /DELAYLOAD:node.exe, which rejects data-symbol imports
-  // such as dllimport vftables and static data members (LNK1194).
+#if !defined(_WIN32)
+  // Round-trip a value through a ValueSerializer::Delegate subclass and a
+  // concrete ValueDeserializer::Delegate (whose inline constructor directly
+  // references _ZTVN2v817ValueDeserializer8DelegateE on Itanium ABI targets).
   TestSerializerDelegate ser_delegate(isolate);
   v8::ValueSerializer serializer(isolate, &ser_delegate);
   serializer.WriteHeader();
@@ -56,18 +69,25 @@ void CheckExports(const v8::FunctionCallbackInfo<v8::Value>& args) {
                    .FromMaybe(false);
   std::pair<uint8_t*, size_t> data = serializer.Release();
 
-#if !defined(_WIN32)
   v8::ValueDeserializer::Delegate deser_delegate;
   v8::ValueDeserializer deserializer(isolate, data.first, data.second,
                                      &deser_delegate);
-#else
-  v8::ValueDeserializer deserializer(isolate, data.first, data.second);
-#endif
   bool read_hdr = deserializer.ReadHeader(context).FromMaybe(false);
   v8::Local<v8::Value> roundtrip;
   bool read_val =
       read_hdr && deserializer.ReadValue(context).ToLocal(&roundtrip);
   ser_delegate.FreeBufferMemory(data.first);
+#else
+  // Without a Delegate, a ValueSerializer buffer can only be freed by V8's
+  // allocator, and v8::JSON::Parse() takes a std::optional that an addon
+  // built against another C++ standard library can't link to, so round-trip
+  // the value through v8::JSON::Stringify() and Value::ToNumber() instead.
+  v8::Local<v8::String> json;
+  bool wrote = v8::JSON::Stringify(context, v8::Integer::New(isolate, 42))
+                   .ToLocal(&json);
+  v8::Local<v8::Value> roundtrip;
+  bool read_val = wrote && json->ToNumber(context).ToLocal(&roundtrip);
+#endif
 
   v8::Local<v8::Object> resource = v8::Object::New(isolate);
   TestAsyncResource async_res(isolate, resource);
@@ -80,9 +100,12 @@ void CheckExports(const v8::FunctionCallbackInfo<v8::Value>& args) {
     }
   }
 
+#if defined(HAS_CPPGC_IS_INITIALIZED)
+  bool cppgc_initialized = cppgc::IsInitialized();
+#endif
+#if !defined(_WIN32)
   TestCppgcPlatform cppgc_platform;
   cppgc::TracingController* tracing = cppgc_platform.GetTracingController();
-#if !defined(_WIN32)
   size_t cppgc_bytes = cppgc::ProcessHeapStatistics::TotalAllocatedObjectSize();
 #endif
 
@@ -100,10 +123,15 @@ void CheckExports(const v8::FunctionCallbackInfo<v8::Value>& args) {
   out->Set(context, v8::String::NewFromUtf8Literal(isolate, "callbackResult"),
            callback_result)
       .Check();
+#if defined(HAS_CPPGC_IS_INITIALIZED)
+  out->Set(context, v8::String::NewFromUtf8Literal(isolate, "cppgcInitialized"),
+           v8::Boolean::New(isolate, cppgc_initialized))
+      .Check();
+#endif
+#if !defined(_WIN32)
   out->Set(context, v8::String::NewFromUtf8Literal(isolate, "cppgcTracing"),
            v8::Boolean::New(isolate, tracing != nullptr))
       .Check();
-#if !defined(_WIN32)
   out->Set(context, v8::String::NewFromUtf8Literal(isolate, "cppgcBytes"),
            v8::Number::New(isolate, static_cast<double>(cppgc_bytes)))
       .Check();
