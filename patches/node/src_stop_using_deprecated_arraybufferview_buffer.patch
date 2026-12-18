@@ -293,7 +293,7 @@ index 59f80e66d69edc393d7b447342453d6f602c76ae..4c7ca3d3b402b5356d867bdbc833ec9a
  
    if (data != nullptr) {
 diff --git a/src/module_wrap.cc b/src/module_wrap.cc
-index 3b13131fa4b0278eed6230453219bf29ed7eae61..90c4c9d403f0072749dfd3e086ba58b6d4a9dada 100644
+index 5c80881140cc9e91cef88ad2aa3c6a4f383134f5..d7170d20a87c270af54719c1c93be81d8e5234fc 100644
 --- a/src/module_wrap.cc
 +++ b/src/module_wrap.cc
 @@ -358,7 +358,7 @@ void ModuleWrap::New(const FunctionCallbackInfo<Value>& args) {
@@ -699,6 +699,28 @@ index f29bab507a40792d9bfe9e922fac0da5d39a80dd..1951a7d3e1e392a44df1bc2d04a5e5f0
      if (!entry) {
        return false;
      }
+diff --git a/src/stream_base.cc b/src/stream_base.cc
+index f0565969885f7f7d3219ccc2f34e66ad6c3b2af4..10d33e3ba4fe600844012899d1149af7d6d90d20 100644
+--- a/src/stream_base.cc
++++ b/src/stream_base.cc
+@@ -806,7 +806,7 @@ void CustomBufferJSListener::SetBuffer(Local<Object> object,
+                                        Local<ArrayBufferView> view) {
+   // Keep the view's lifetime tied to the wrapper without a strong global root.
+   object->SetInternalField(StreamBase::kUserBufferField, view);
+-  backing_store_ = view->Buffer()->GetBackingStore();
++  backing_store_ = view->GetBuffer()->GetBackingStore();
+ }
+ 
+ uv_buf_t CustomBufferJSListener::OnStreamAlloc(size_t suggested_size) {
+@@ -827,7 +827,7 @@ uv_buf_t CustomBufferJSListener::OnStreamAlloc(size_t suggested_size) {
+     const auto contents = view->GetContents({});
+     // An attached empty backing store can also have a null data pointer.
+     if (contents.data() != nullptr || (backing_store_->MaxByteLength() == 0 &&
+-                                       !view->Buffer()->WasDetached())) {
++                                       !view->GetBuffer()->WasDetached())) {
+       buffer_ = uv_buf_init(reinterpret_cast<char*>(contents.data()),
+                             contents.size());
+       return buffer_;
 diff --git a/src/util-inl.h b/src/util-inl.h
 index 5eae3882feb7f950b1cbaceb1e6ff33ddfd26629..bee43889675c777694886521a2cb66d6650247cd 100644
 --- a/src/util-inl.h
