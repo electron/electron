@@ -1,0 +1,292 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: pthier <pthier@chromium.org>
+Date: Wed, 30 Sep 2026 15:31:53 +0200
+Subject: [json] Encapsulate continuation stack in JsonContinuations
+
+Introduce JsonContinuations to manage the active JsonContinuation and
+the continuation stack in ParseJsonValue(). This guarantees that
+continuation HandleScopes are always popped in LIFO order on early
+returns, and simplifies continuation creation, handle escaping, and
+array feedback checks.
+
+Fixed: 567483993
+Change-Id: I33042888afe9e0665d3781dc28e89058a9084b6e
+Reviewed-on: https://chromium-review.googlesource.com/c/v8/v8/+/8493551
+Reviewed-by: Igor Sheludko <ishell@chromium.org>
+Commit-Queue: Patrick Thier <pthier@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#110219}
+
+diff --git a/src/json/json-parser.cc b/src/json/json-parser.cc
+index 9fb474514c5533ed94312c76e1b8e86f13db3216..0a2e3d90d3928b77b13217f74ad71c7848fb0248 100644
+--- a/src/json/json-parser.cc
++++ b/src/json/json-parser.cc
+@@ -1460,11 +1460,7 @@ MaybeHandle<Object> JsonParser<Char>::ParseJsonArray() {
+ template <typename Char>
+ template <bool should_track_json_source>
+ MaybeHandle<Object> JsonParser<Char>::ParseJsonValue() {
+-  std::vector<JsonContinuation> cont_stack;
+-
+-  cont_stack.reserve(16);
+-
+-  JsonContinuation cont(isolate_, JsonContinuation::kReturn, 0);
++  JsonContinuations cont(isolate_);
+ 
+   Handle<Object> value;
+ 
+@@ -1553,9 +1549,7 @@ MaybeHandle<Object> JsonParser<Char>::ParseJsonValue() {
+           }
+ 
+           // Start parsing an object with properties.
+-          cont_stack.emplace_back(std::move(cont));
+-          cont = JsonContinuation(isolate_, JsonContinuation::kObjectProperty,
+-                                  property_stack_.size());
++          cont.New(JsonContinuation::kObjectProperty, property_stack_.size());
+ 
+           // Parse the property key.
+           // GetNextNonWhitespaceToken was already performed by
+@@ -1563,7 +1557,7 @@ MaybeHandle<Object> JsonParser<Char>::ParseJsonValue() {
+           EXPECT_RETURN_ON_ERROR(
+               JsonToken::STRING,
+               MessageTemplate::kJsonParseExpectedPropNameOrRBrace, {});
+-          property_stack_.emplace_back(ScanJsonPropertyKey(&cont));
++          property_stack_.emplace_back(ScanJsonPropertyKey(&cont.current()));
+           if constexpr (should_track_json_source) {
+             property_val_node_stack.emplace_back(Handle<Object>());
+           }
+@@ -1587,9 +1581,7 @@ MaybeHandle<Object> JsonParser<Char>::ParseJsonValue() {
+           }
+ 
+           // Start parsing an array with elements.
+-          cont_stack.emplace_back(std::move(cont));
+-          cont = JsonContinuation(isolate_, JsonContinuation::kArrayElement,
+-                                  element_stack_.size());
++          cont.New(JsonContinuation::kArrayElement, element_stack_.size());
+ 
+           // Continue to start producing the first array element.
+           continue;
+@@ -1625,11 +1617,6 @@ MaybeHandle<Object> JsonParser<Char>::ParseJsonValue() {
+         case JsonToken::RBRACK:
+         case JsonToken::EOS:
+           ReportUnexpectedCharacter(CurrentCharacter());
+-          // Pop the continuation stack to correctly tear down handle scopes.
+-          while (!cont_stack.empty()) {
+-            cont = std::move(cont_stack.back());
+-            cont_stack.pop_back();
+-          }
+           return MaybeHandle<Object>();
+ 
+         case JsonToken::WHITESPACE:
+@@ -1646,15 +1633,15 @@ MaybeHandle<Object> JsonParser<Char>::ParseJsonValue() {
+     while (true) {
+       // The switch is immediately followed by 'break' so we can use 'break' to
+       // break out of the loop, and 'continue' to continue the loop.
+-      switch (cont.type()) {
++      switch (cont.current().type()) {
+         case JsonContinuation::kReturn:
+           if constexpr (should_track_json_source) {
+             DCHECK(!val_node.is_null());
+-            Tagged<Object> raw_value = *value;
+-            parsed_val_node_ = cont.scope.CloseAndEscape(val_node);
+-            return cont.scope.CloseAndEscape(handle(raw_value, isolate_));
++            std::tie(value, parsed_val_node_) =
++                cont.CloseAndEscape(value, val_node);
++            return value;
+           } else {
+-            return cont.scope.CloseAndEscape(value);
++            return cont.CloseAndEscape(value);
+           }
+ 
+         case JsonContinuation::kObjectProperty: {
+@@ -1671,7 +1658,7 @@ MaybeHandle<Object> JsonParser<Char>::ParseJsonValue() {
+                 MessageTemplate::kJsonParseExpectedDoubleQuotedPropertyName,
+                 {});
+ 
+-            property_stack_.emplace_back(ScanJsonPropertyKey(&cont));
++            property_stack_.emplace_back(ScanJsonPropertyKey(&cont.current()));
+             if constexpr (should_track_json_source) {
+               property_val_node_stack.emplace_back(Handle<Object>());
+             }
+@@ -1684,9 +1671,7 @@ MaybeHandle<Object> JsonParser<Char>::ParseJsonValue() {
+           }
+ 
+           Handle<Map> feedback;
+-          if (cont_stack.size() > 0 &&
+-              cont_stack.back().type() == JsonContinuation::kArrayElement &&
+-              cont_stack.back().index() < element_stack_.size() &&
++          if (cont.HasArrayFeedback(element_stack_.size()) &&
+               IsJSObject(*element_stack_.back())) {
+             Tagged<Map> maybe_feedback =
+                 Cast<JSObject>(*element_stack_.back())->map();
+@@ -1696,13 +1681,14 @@ MaybeHandle<Object> JsonParser<Char>::ParseJsonValue() {
+               feedback = handle(maybe_feedback, isolate_);
+             }
+           }
+-          value = BuildJsonObject<should_track_json_source>(cont, feedback);
++          value = BuildJsonObject<should_track_json_source>(cont.current(),
++                                                            feedback);
+           EXPECT_RETURN_ON_ERROR(
+               JsonToken::RBRACE,
+               MessageTemplate::kJsonParseExpectedCommaOrRBrace, {});
+           // Return the object.
++          size_t start = cont.current().index();
+           if constexpr (should_track_json_source) {
+-            size_t start = cont.index();
+             int num_properties =
+                 static_cast<int>(property_stack_.size() - start);
+             Handle<ObjectTwoHashTable> table =
+@@ -1722,20 +1708,13 @@ MaybeHandle<Object> JsonParser<Char>::ParseJsonValue() {
+                   isolate(), table, key,
+                   {property_val_node, property_snapshot});
+             }
+-            property_val_node_stack.resize(cont.index());
+-            DisallowGarbageCollection no_gc;
+-            Tagged<ObjectTwoHashTable> raw_table = *table;
+-            value = cont.scope.CloseAndEscape(value);
+-            val_node = cont.scope.CloseAndEscape(handle(raw_table, isolate_));
++            property_val_node_stack.resize(start);
++            std::tie(value, val_node) = cont.PopAndEscape(value, table);
+           } else {
+-            value = cont.scope.CloseAndEscape(value);
++            value = cont.PopAndEscape(value);
+           }
+-          property_stack_.resize(cont.index());
+-
+-          // Pop the continuation.
+-          cont = std::move(cont_stack.back());
+-          cont_stack.pop_back();
+-          // Consume to produced object.
++          property_stack_.resize(start);
++          // Consume the produced object.
+           continue;
+         }
+ 
+@@ -1748,13 +1727,13 @@ MaybeHandle<Object> JsonParser<Char>::ParseJsonValue() {
+           // Break to start producing the subsequent element value.
+           if (V8_LIKELY(Check<JsonToken::COMMA>())) break;
+ 
+-          value = BuildJsonArray(cont.index());
++          size_t start = cont.current().index();
++          value = BuildJsonArray(start);
+           EXPECT_RETURN_ON_ERROR(
+               JsonToken::RBRACK,
+               MessageTemplate::kJsonParseExpectedCommaOrRBrack, {});
+           // Return the array.
+           if constexpr (should_track_json_source) {
+-            size_t start = cont.index();
+             int num_elements = static_cast<int>(element_stack_.size() - start);
+             DirectHandle<FixedArray> val_node_and_snapshot_array =
+                 factory()->NewFixedArray(num_elements * 2);
+@@ -1767,17 +1746,13 @@ MaybeHandle<Object> JsonParser<Char>::ParseJsonValue() {
+               raw_val_node_and_snapshot_array->set(i * 2 + 1,
+                                                    *element_stack_[start + i]);
+             }
+-            element_val_node_stack.resize(cont.index());
+-            value = cont.scope.CloseAndEscape(value);
+-            val_node = cont.scope.CloseAndEscape(
+-                handle(raw_val_node_and_snapshot_array, isolate_));
++            element_val_node_stack.resize(start);
++            std::tie(value, val_node) =
++                cont.PopAndEscape(value, val_node_and_snapshot_array);
+           } else {
+-            value = cont.scope.CloseAndEscape(value);
++            value = cont.PopAndEscape(value);
+           }
+-          element_stack_.resize(cont.index());
+-          // Pop the continuation.
+-          cont = std::move(cont_stack.back());
+-          cont_stack.pop_back();
++          element_stack_.resize(start);
+           // Consume the produced array.
+           continue;
+         }
+diff --git a/src/json/json-parser.h b/src/json/json-parser.h
+index af58f3871ae1308db22b2ed7c3cdf41f711924ea..14e72956becffb14b69babfa6227cf53fea64b97 100644
+--- a/src/json/json-parser.h
++++ b/src/json/json-parser.h
+@@ -261,6 +261,86 @@ class JsonParser final {
+     uint32_t type_and_index_;
+   };
+ 
++  class JsonContinuations {
++   public:
++    explicit JsonContinuations(Isolate* isolate)
++        : isolate_(isolate), cont_(isolate, JsonContinuation::kReturn, 0) {
++      stack_.reserve(16);
++    }
++    ~JsonContinuations() {
++      while (!stack_.empty()) {
++        Pop();
++      }
++    }
++
++    JsonContinuations(const JsonContinuations&) = delete;
++    JsonContinuations& operator=(const JsonContinuations&) = delete;
++
++    void New(JsonContinuation::Type type, size_t index) {
++      stack_.emplace_back(std::move(cont_));
++      cont_ = JsonContinuation(isolate_, type, index);
++    }
++
++    template <typename T>
++    Handle<T> CloseAndEscape(Handle<T> value) {
++      return cont_.scope.CloseAndEscape(value);
++    }
++
++    template <typename T, typename U>
++    std::pair<Handle<T>, Handle<U>> CloseAndEscape(Handle<T> value,
++                                                   Handle<U> val_node) {
++      DisallowGarbageCollection no_gc;
++      Tagged<U> raw_val_node = *val_node;
++      Handle<T> escaped_value = cont_.scope.CloseAndEscape(value);
++      Handle<U> escaped_val_node =
++          cont_.scope.CloseAndEscape(handle(raw_val_node, isolate_));
++      return {escaped_value, escaped_val_node};
++    }
++
++    // Pops the current continuation (closing its HandleScope) and recreates the
++    // handle(s) in the restored parent HandleScope. Using CloseAndEscape
++    // followed by Pop would redundantly close the current HandleScope twice (or
++    // three times when escaping two handles).
++    template <typename T>
++    Handle<T> PopAndEscape(Handle<T> value) {
++      DisallowGarbageCollection no_gc;
++      Tagged<T> raw_value = *value;
++      Pop();
++      return handle(raw_value, isolate_);
++    }
++
++    template <typename T, typename U, template <typename> typename HandleType>
++      requires(std::is_convertible_v<HandleType<U>, DirectHandle<U>>)
++    std::pair<Handle<T>, Handle<U>> PopAndEscape(Handle<T> value,
++                                                 HandleType<U> val_node) {
++      DisallowGarbageCollection no_gc;
++      Tagged<T> raw_value = *value;
++      Tagged<U> raw_val_node = *val_node;
++      Pop();
++      return {handle(raw_value, isolate_), handle(raw_val_node, isolate_)};
++    }
++
++    JsonContinuation& current() { return cont_; }
++    const JsonContinuation& current() const { return cont_; }
++
++    bool HasArrayFeedback(size_t element_stack_size) const {
++      return !stack_.empty() &&
++             stack_.back().type() == JsonContinuation::kArrayElement &&
++             stack_.back().index() < element_stack_size;
++    }
++
++   private:
++    void Pop() {
++      DCHECK(!stack_.empty());
++      cont_ = std::move(stack_.back());
++      stack_.pop_back();
++    }
++
++    Isolate* isolate_;
++    std::vector<JsonContinuation> stack_;
++    JsonContinuation cont_;
++  };
++
+   JsonParser(Isolate* isolate, Handle<String> source,
+              std::optional<ScriptDetails> script_details);
+   ~JsonParser();
