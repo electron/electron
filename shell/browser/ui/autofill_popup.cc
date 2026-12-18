@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <memory>
+#include <utility>
 #include <vector>
 
 #include "base/i18n/rtl.h"
@@ -171,11 +172,12 @@ void AutofillPopup::CreateView(content::RenderFrameHost* frame_host,
 
   Hide();
 
-  // A Widget can outlive its NativeWidget during teardown.
-  // Do not create a child popup once the parent native view is gone.
+  // A Widget can outlive its NativeWidget during teardown, and non-OSR
+  // popups do not create a Widget when the parent window is hidden.
   views::Widget* parent_widget = parent->GetWidget();
   if (!parent_widget || parent_widget->IsClosed() ||
-      !parent_widget->GetNativeView()) {
+      !parent_widget->GetNativeView() ||
+      (!offscreen && !parent_widget->IsVisible())) {
     return;
   }
 
@@ -209,9 +211,8 @@ void AutofillPopup::Hide() {
     parent_->RemoveObserver(this);
     parent_ = nullptr;
   }
-  if (view_) {
-    view_->Hide();
-    view_ = nullptr;
+  if (AutofillPopupView* view = std::exchange(view_, nullptr)) {
+    view->Hide();
   }
 }
 
