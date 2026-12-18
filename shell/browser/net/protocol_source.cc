@@ -5,6 +5,7 @@
 #include "shell/browser/net/protocol_source.h"
 
 #include <algorithm>
+#include <memory>
 #include <string_view>
 #include <utility>
 
@@ -29,6 +30,7 @@
 #include "services/network/public/mojom/url_response_head.mojom.h"
 #include "shell/browser/net/asar/asar_url_loader.h"
 #include "shell/browser/net/electron_url_loader_factory.h"
+#include "shell/common/asar/archive.h"
 #include "shell/common/asar/asar_util.h"
 #include "shell/common/thread_restrictions.h"
 #include "url/gurl.h"
@@ -94,8 +96,16 @@ bool ParseRoute(const base::DictValue& dict,
   {
     ScopedAllowBlockingForElectron allow_blocking;
     base::FilePath archive, inside, real;
-    if (!asar::GetAsarArchivePath(route->root, &archive, &inside, true))
+    if (!asar::GetAsarArchivePath(route->root, &archive, &inside, true)) {
       archive = route->root;
+    } else if (!inside.empty()) {
+      // A root reached through a "link" entry is the entry it resolves to.
+      std::shared_ptr<asar::Archive> asar_archive =
+          asar::GetOrCreateAsarArchive(archive);
+      base::FilePath resolved;
+      if (asar_archive && asar_archive->ResolvePath(inside, &resolved))
+        inside = std::move(resolved);
+    }
     route->real_root = base::NormalizeFilePath(archive, &real)
                            ? real.Append(inside)
                            : route->root;
