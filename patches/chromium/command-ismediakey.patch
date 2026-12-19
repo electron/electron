@@ -39,10 +39,10 @@ index 609e46ffd02341dcb5188a08299aab2be73cfff1..9f532919895d135fcce15be3cd79b446
            NOTREACHED();
        }
 diff --git a/ui/base/accelerators/global_accelerator_listener/global_accelerator_listener_ozone.cc b/ui/base/accelerators/global_accelerator_listener/global_accelerator_listener_ozone.cc
-index 58c2c0758987f9ac380f1cbf47f9e604b241aa8f..f08cdeb2fd6388f395a107f381d70adce05908de 100644
+index 024c2df3e00c0bc626c5f2149b535a22950553f6..f1a408540fd4b3a2e74c508e0e8798d2944f1b46 100644
 --- a/ui/base/accelerators/global_accelerator_listener/global_accelerator_listener_ozone.cc
 +++ b/ui/base/accelerators/global_accelerator_listener/global_accelerator_listener_ozone.cc
-@@ -119,7 +119,8 @@ bool GlobalAcceleratorListenerOzone::StartListeningForAccelerator(
+@@ -112,7 +112,8 @@ bool GlobalAcceleratorListenerOzone::StartListeningForAccelerator(
    const bool registered =
        platform_global_shortcut_listener_->RegisterAccelerator(
            accelerator.key_code(), accelerator.IsAltDown(),
@@ -52,7 +52,7 @@ index 58c2c0758987f9ac380f1cbf47f9e604b241aa8f..f08cdeb2fd6388f395a107f381d70adc
    if (registered) {
      registered_hot_keys_.insert(accelerator);
    }
-@@ -134,14 +135,15 @@ void GlobalAcceleratorListenerOzone::StopListeningForAccelerator(
+@@ -127,14 +128,15 @@ void GlobalAcceleratorListenerOzone::StopListeningForAccelerator(
  
    platform_global_shortcut_listener_->UnregisterAccelerator(
        accelerator.key_code(), accelerator.IsAltDown(), accelerator.IsCtrlDown(),
@@ -70,7 +70,7 @@ index 58c2c0758987f9ac380f1cbf47f9e604b241aa8f..f08cdeb2fd6388f395a107f381d70adc
    int modifiers = 0;
    if (is_alt_down) {
      modifiers |= ui::EF_ALT_DOWN;
-@@ -152,6 +154,9 @@ void GlobalAcceleratorListenerOzone::OnKeyPressed(ui::KeyboardCode key_code,
+@@ -145,6 +147,9 @@ void GlobalAcceleratorListenerOzone::OnKeyPressed(ui::KeyboardCode key_code,
    if (is_shift_down) {
      modifiers |= ui::EF_SHIFT_DOWN;
    }

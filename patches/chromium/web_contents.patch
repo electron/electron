@@ -9,10 +9,10 @@ is needed for OSR.
 Originally landed in https://github.com/electron/libchromiumcontent/pull/226.
 
 diff --git a/content/browser/web_contents/web_contents_impl.cc b/content/browser/web_contents/web_contents_impl.cc
-index 62fb75a3ee65e25403fcbf57c6afec2f1ec844bc..5cfdafa02f489fb451a50688fb9c2675d3a934a0 100644
+index 36251dc2b8decef29a52600481ba96e2184c6cef..e1401bd3990dfd6d5aead987e94f70f519bb73bb 100644
 --- a/content/browser/web_contents/web_contents_impl.cc
 +++ b/content/browser/web_contents/web_contents_impl.cc
-@@ -4725,6 +4725,13 @@ void WebContentsImpl::Init(const WebContents::CreateParams& params,
+@@ -4720,6 +4720,13 @@ void WebContentsImpl::Init(const WebContents::CreateParams& params,
      }
    }
  
@@ -26,7 +26,7 @@ index 62fb75a3ee65e25403fcbf57c6afec2f1ec844bc..5cfdafa02f489fb451a50688fb9c2675
    std::unique_ptr<WebContentsViewDelegate> delegate =
        GetContentClient()->browser()->GetWebContentsViewDelegate(this);
  
-@@ -4735,6 +4742,7 @@ void WebContentsImpl::Init(const WebContents::CreateParams& params,
+@@ -4730,6 +4737,7 @@ void WebContentsImpl::Init(const WebContents::CreateParams& params,
      view_ = CreateWebContentsView(this, std::move(delegate),
                                    &render_view_host_delegate_view_);
    }
@@ -35,7 +35,7 @@ index 62fb75a3ee65e25403fcbf57c6afec2f1ec844bc..5cfdafa02f489fb451a50688fb9c2675
    CHECK(view_.get());
  
 diff --git a/content/public/browser/web_contents.h b/content/public/browser/web_contents.h
-index 966c02be8a7437e5e392c4331cce6637f7b70f4c..64e1aff6a408e4cf921a7c73d8c47f8fb8e5ca81 100644
+index 829056866529c7ef90b89e4fc97069dba185d806..e9c33b2814762cf80b9749332c49236f1d8fbed3 100644
 --- a/content/public/browser/web_contents.h
 +++ b/content/public/browser/web_contents.h
 @@ -140,12 +140,14 @@ class PrerenderHandle;

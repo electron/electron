@@ -9,7 +9,7 @@ focus node change via TextInputManager.
 chromium-bug: https://crbug.com/1369605
 
 diff --git a/content/browser/renderer_host/render_widget_host_view_aura.cc b/content/browser/renderer_host/render_widget_host_view_aura.cc
-index 34f786381aa2e41a931e81f51dbeaacddba23020..28f90df3dc26515e8d26bfc3e7385970873dfcf6 100644
+index 20faf4ca3f6f282a53741ac9f114c96e368155af..a4a9a87d7646591c970cc95cb824ecac8b9cfd02 100644
 --- a/content/browser/renderer_host/render_widget_host_view_aura.cc
 +++ b/content/browser/renderer_host/render_widget_host_view_aura.cc
 @@ -4358,6 +4358,12 @@ void RenderWidgetHostViewAura::FlushPendingSelectionClipboard() {
@@ -26,7 +26,7 @@ index 34f786381aa2e41a931e81f51dbeaacddba23020..28f90df3dc26515e8d26bfc3e7385970
      RenderWidgetHostViewAura* popup_child_host_view) {
    popup_child_host_view_ = popup_child_host_view;
 diff --git a/content/browser/renderer_host/render_widget_host_view_aura.h b/content/browser/renderer_host/render_widget_host_view_aura.h
-index 7fd400f4edf1ad54ef8989064233b0fe6b0c8298..7659a0cb4125db9ed387f624cfc5651aab2c988a 100644
+index f16f851be0ee83d7512dce24f1f5f2dceb97d50a..8ff9200c6fea0f8be68fd0c2f9ee088b3a53fe8a 100644
 --- a/content/browser/renderer_host/render_widget_host_view_aura.h
 +++ b/content/browser/renderer_host/render_widget_host_view_aura.h
 @@ -713,6 +713,8 @@ class CONTENT_EXPORT RenderWidgetHostViewAura
@@ -87,10 +87,10 @@ index 8fd4f621ab7310e05e42109c3a2e60a540e1aba2..bb1c89d6c31ec649a150b11d5e788220
    // The view with active text input state, i.e., a focused <input> element.
    // It will be nullptr if no such view exists. Note that the active view
 diff --git a/content/browser/web_contents/web_contents_impl.cc b/content/browser/web_contents/web_contents_impl.cc
-index 2ddd0c75b6c439c87178b80d6729f079d289cd84..7ec414215f06d1898c57ea7d97841f668395762d 100644
+index 6ff60b5d7d4130733ee604410c3452d4ca67e110..ebce11b68be8de3740e689532f805a18d7885b3f 100644
 --- a/content/browser/web_contents/web_contents_impl.cc
 +++ b/content/browser/web_contents/web_contents_impl.cc
-@@ -11932,7 +11932,7 @@ void WebContentsImpl::OnFocusedElementChangedInFrame(
+@@ -11918,7 +11918,7 @@ void WebContentsImpl::OnFocusedElementChangedInFrame(
      return;
    }
    RenderWidgetHostViewBase* root_view =

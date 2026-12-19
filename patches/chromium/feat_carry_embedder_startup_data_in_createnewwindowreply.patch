@@ -26,10 +26,10 @@ hook called before the new RenderFrame is created so it can be picked up
 by RenderFrameCreated() on the same call stack.
 
 diff --git a/content/browser/renderer_host/render_frame_host_impl.cc b/content/browser/renderer_host/render_frame_host_impl.cc
-index 3eba22408d04cb5dedcf9021094d3047dae0352a..daed644f7afbc44deb10d13aa56e91a437286459 100644
+index c2e4f7435bd9a21275185bbc3faad24a6d280a36..78df66168ece1056a60303ea07a7ca644ec2f75e 100644
 --- a/content/browser/renderer_host/render_frame_host_impl.cc
 +++ b/content/browser/renderer_host/render_frame_host_impl.cc
-@@ -11394,7 +11394,12 @@ void RenderFrameHostImpl::CreateNewWindow(
+@@ -11416,7 +11416,12 @@ void RenderFrameHostImpl::CreateNewWindow(
        new_main_rfh->GetSiteInstance()->browsing_instance_token(),
        delegate_->GetColorProviderColorMaps(),
        /*widget_screen_rect=*/std::nullopt,
@@ -44,7 +44,7 @@ index 3eba22408d04cb5dedcf9021094d3047dae0352a..daed644f7afbc44deb10d13aa56e91a4
    new_main_rfh->render_view_host()->RenderViewCreated(new_main_rfh);
  
 diff --git a/content/common/frame.mojom b/content/common/frame.mojom
-index 16e7eab296807d4e0b5de25321a16304f28d9958..476bca0ad60769c3df04bdee4a0ca368085b6b2a 100644
+index cc28813f565659ee1203fc5fb137a2744c4eb262..8564922ca0d325b98498c60ff5779ed599584c7e 100644
 --- a/content/common/frame.mojom
 +++ b/content/common/frame.mojom
 @@ -12,6 +12,7 @@ import "content/public/common/extra_mojo_js_features.mojom";
@@ -55,7 +55,7 @@ index 16e7eab296807d4e0b5de25321a16304f28d9958..476bca0ad60769c3df04bdee4a0ca368
  import "mojo/public/mojom/base/unguessable_token.mojom";
  import "skia/public/mojom/skcolor.mojom";
  import "services/network/public/mojom/content_security_policy.mojom";
-@@ -665,6 +666,14 @@ struct CreateNewWindowReply {
+@@ -653,6 +654,14 @@ struct CreateNewWindowReply {
    // Initial window geometry.
    gfx.mojom.Rect? widget_screen_rect;
    gfx.mojom.Rect? window_screen_rect;
@@ -148,10 +148,10 @@ index fa09fe97b16f45aadeb8c815b84535e91d1f4b6d..4179b6da5aaf7e289e58da082c5f6508
    // `outermost_origin` is only set if it is an extension scheme, otherwise
    // it will be null. It is null to avoid leaking unnecessary information into
 diff --git a/content/renderer/render_frame_impl.cc b/content/renderer/render_frame_impl.cc
-index 076695a05d8d01e7137437c7f0f9ae32f7272812..36260a4c02454a288572517692561d25c4a0c826 100644
+index 679af9d155c3ce0a1674fea953c9c52e50738e49..6d77c9af875c696bc13896da7dd7e02fe566fcb5 100644
 --- a/content/renderer/render_frame_impl.cc
 +++ b/content/renderer/render_frame_impl.cc
-@@ -6511,6 +6511,14 @@ WebView* RenderFrameImpl::CreateNewWindow(
+@@ -6510,6 +6510,14 @@ WebView* RenderFrameImpl::CreateNewWindow(
      return nullptr;
    }
  

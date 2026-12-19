@@ -73,10 +73,10 @@ index cba373664bec3a32abad6fe0396bd67b53b7e67f..13284f693f406cea171e450af7784a44
  
  #endif  // THIRD_PARTY_BLINK_PUBLIC_WEB_WEB_SCRIPT_EXECUTION_CALLBACK_H_
 diff --git a/third_party/blink/renderer/core/frame/local_frame.cc b/third_party/blink/renderer/core/frame/local_frame.cc
-index 5b9236d27a125277fbd0030ccb15483e08afdc4c..c6f88cdea0ea9700fb5de810016dc277601db3aa 100644
+index 6c9852d05664a030c96b64947dd2b51842b8de03..9ea19e271b9d4f8ce8777609fecbf288de373bee 100644
 --- a/third_party/blink/renderer/core/frame/local_frame.cc
 +++ b/third_party/blink/renderer/core/frame/local_frame.cc
-@@ -3536,6 +3536,7 @@ void LocalFrame::RequestExecuteScript(
+@@ -3537,6 +3537,7 @@ void LocalFrame::RequestExecuteScript(
      mojom::blink::EvaluationTiming evaluation_timing,
      mojom::blink::LoadEventBlockingOption blocking_option,
      WebScriptExecutionCallback callback,
@@ -84,7 +84,7 @@ index 5b9236d27a125277fbd0030ccb15483e08afdc4c..c6f88cdea0ea9700fb5de810016dc277
      BackForwardCacheAware back_forward_cache_aware,
      mojom::blink::WantResultOption want_result_option,
      mojom::blink::PromiseResultOption promise_behavior,
-@@ -3595,7 +3596,8 @@ void LocalFrame::RequestExecuteScript(
+@@ -3596,7 +3597,8 @@ void LocalFrame::RequestExecuteScript(
    PausableScriptExecutor::CreateAndRun(
        script_state, std::move(script_sources), execute_script_policy,
        user_gesture, evaluation_timing, blocking_option, want_result_option,
@@ -107,10 +107,10 @@ index 233f042c5e4c2a2aca2505a056a4e61232df93ef..564275a701cb9ae95b1eb5680c7850ea
                              mojom::blink::WantResultOption,
                              mojom::blink::PromiseResultOption,
 diff --git a/third_party/blink/renderer/core/frame/local_frame_mojo_handler.cc b/third_party/blink/renderer/core/frame/local_frame_mojo_handler.cc
-index 74052de913a5b3fffcf19a988ba5ddfbaf1965cf..f686055d48c53f1f92b4cca1fe88b0a13d79b171 100644
+index 0a662e3ccc06fe22bbee02bebd4fa4895dd91160..d6ab617ed37e452c44c1dd1c94d45da445c0bae8 100644
 --- a/third_party/blink/renderer/core/frame/local_frame_mojo_handler.cc
 +++ b/third_party/blink/renderer/core/frame/local_frame_mojo_handler.cc
-@@ -1047,6 +1047,7 @@ void LocalFrameMojoHandler::JavaScriptExecuteRequestInIsolatedWorld(
+@@ -1048,6 +1048,7 @@ void LocalFrameMojoHandler::JavaScriptExecuteRequestInIsolatedWorld(
              std::move(callback).Run(value ? std::move(*value) : base::Value());
            },
            std::move(callback)),

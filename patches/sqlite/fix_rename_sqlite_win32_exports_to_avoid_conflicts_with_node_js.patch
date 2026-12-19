@@ -10,13 +10,13 @@ the exported symbols in SQLite to avoid conflicts with Node.js.
 This should be upstreamed to SQLite.
 
 diff --git a/amalgamation/rename_exports.h b/amalgamation/rename_exports.h
-index fab03bcc430345f39b696545afe4d0b31688bbf7..af05b41f917d51aeccb0d280ae61e43af40953fd 100644
+index e3c90a1df2d9399d5543bc1b77fa7f36aae4850e..091fb104b9cb4624015ee372bc44748063c1255b 100644
 --- a/amalgamation/rename_exports.h
 +++ b/amalgamation/rename_exports.h
 @@ -385,6 +385,15 @@
- #define sqlite3session_patchset chrome_sqlite3session_patchset  // Lines 12071-12075
- #define sqlite3session_patchset_strm chrome_sqlite3session_patchset_strm  // Lines 13395-13399
- #define sqlite3session_table_filter chrome_sqlite3session_table_filter  // Lines 11839-11846
+ #define sqlite3session_patchset chrome_sqlite3session_patchset  // Lines 12150-12154
+ #define sqlite3session_patchset_strm chrome_sqlite3session_patchset_strm  // Lines 13474-13478
+ #define sqlite3session_table_filter chrome_sqlite3session_table_filter  // Lines 11898-11905
 +#define sqlite3_win32_write_debug chrome_sqlite3_win32_write_debug
 +#define sqlite3_win32_sleep chrome_sqlite3_win32_sleep
 +#define sqlite3_win32_is_nt chrome_sqlite3_win32_is_nt

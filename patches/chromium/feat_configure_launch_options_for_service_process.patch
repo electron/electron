@@ -441,7 +441,7 @@ index 18a070048449b2fb56996241c9cebc565f59dee9..9f77589c95ceb47b98fa9b8068c43aad
      // Whether or not to bind viz::mojom::Gpu to the utility process.
      bool allowed_gpu_;
 diff --git a/content/browser/service_host/utility_sandbox_delegate.cc b/content/browser/service_host/utility_sandbox_delegate.cc
-index 1d4538f01f135a6c0bd34f78594a0eea4a90c967..2bc336c8c3684abe5ecbeaecef365dc1981918e2 100644
+index fa61dabd65ee9bbb674bb43e2017fbc8602eb382..6a91847f0077b42d98a6a62d3f588863b6019033 100644
 --- a/content/browser/service_host/utility_sandbox_delegate.cc
 +++ b/content/browser/service_host/utility_sandbox_delegate.cc
 @@ -50,17 +50,19 @@ UtilitySandboxedProcessLauncherDelegate::
@@ -468,7 +468,7 @@ index 1d4538f01f135a6c0bd34f78594a0eea4a90c967..2bc336c8c3684abe5ecbeaecef365dc1
  #if DCHECK_IS_ON()
    bool supported_sandbox_type =
        sandbox_type_ == sandbox::mojom::Sandbox::kNoSandbox ||
-@@ -130,11 +132,28 @@ UtilitySandboxedProcessLauncherDelegate::GetSandboxType() {
+@@ -132,11 +134,28 @@ UtilitySandboxedProcessLauncherDelegate::GetSandboxType() {
    return sandbox_type_;
  }
  
@@ -499,7 +499,7 @@ index 1d4538f01f135a6c0bd34f78594a0eea4a90c967..2bc336c8c3684abe5ecbeaecef365dc1
  
  #if BUILDFLAG(USE_ZYGOTE)
  ZygoteCommunication* UtilitySandboxedProcessLauncherDelegate::GetZygote() {
-@@ -206,6 +225,9 @@ void UtilitySandboxedProcessLauncherDelegate::SetZygote(
+@@ -208,6 +227,9 @@ void UtilitySandboxedProcessLauncherDelegate::SetZygote(
  
  #if BUILDFLAG(IS_MAC)
  bool UtilitySandboxedProcessLauncherDelegate::DisclaimResponsibility() {
@@ -509,7 +509,7 @@ index 1d4538f01f135a6c0bd34f78594a0eea4a90c967..2bc336c8c3684abe5ecbeaecef365dc1
    if (sandbox_type_ == sandbox::mojom::Sandbox::kCdm) {
      return base::FeatureList::IsEnabled(kMacDisclaimCdmTccResponsibility) &&
             !base::IsCurrentProcessSelfResponsible();
-@@ -225,6 +247,11 @@ UtilitySandboxedProcessLauncherDelegate::GetProcessRequirement() {
+@@ -227,6 +249,11 @@ UtilitySandboxedProcessLauncherDelegate::GetProcessRequirement() {
  
    return std::nullopt;
  }

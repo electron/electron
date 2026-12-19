@@ -15,10 +15,10 @@ makes it defer main frames until the view is eventually shown. Key the
 decision off the host's visibility, as RenderWidgetHostViewMac does.
 
 diff --git a/content/browser/renderer_host/render_widget_host_impl.cc b/content/browser/renderer_host/render_widget_host_impl.cc
-index 2dab8ce1776793731bb94017ba4c913444931db2..5431cde252a292fdcfb62f7447ac7920deac6753 100644
+index 2a53b629b20f08115d621114603cbc38983ec955..4e705b452ac210ff7290b97a0fbedcbe56ea293c 100644
 --- a/content/browser/renderer_host/render_widget_host_impl.cc
 +++ b/content/browser/renderer_host/render_widget_host_impl.cc
-@@ -1019,6 +1019,10 @@ void RenderWidgetHostImpl::WasHidden() {
+@@ -1020,6 +1020,10 @@ void RenderWidgetHostImpl::WasHidden() {
      return;
    }
  
@@ -30,10 +30,10 @@ index 2dab8ce1776793731bb94017ba4c913444931db2..5431cde252a292fdcfb62f7447ac7920
    // Prompts should remain open and functional across tab switches.
    if (!delegate_ || !delegate_->IsWaitingForPointerLockPrompt(this)) {
 diff --git a/content/browser/renderer_host/render_widget_host_impl.h b/content/browser/renderer_host/render_widget_host_impl.h
-index 12ac006b80b0d3048e86612c612dc6a3b6c905c9..b2830eeb7305d1a891c15027a51faebf64a61e86 100644
+index 9744519f64f577062abd3358024c1690def7fbf0..57d08376ba8a2ab3e1ed01eb73cd1e54d73514fc 100644
 --- a/content/browser/renderer_host/render_widget_host_impl.h
 +++ b/content/browser/renderer_host/render_widget_host_impl.h
-@@ -1150,6 +1150,8 @@ class CONTENT_EXPORT RenderWidgetHostImpl
+@@ -1146,6 +1146,8 @@ class CONTENT_EXPORT RenderWidgetHostImpl
  
    base::TimeDelta GetHungRendererDelayForTesting();
  
@@ -43,7 +43,7 @@ index 12ac006b80b0d3048e86612c612dc6a3b6c905c9..b2830eeb7305d1a891c15027a51faebf
    // |routing_id| must not be IPC::mojom::kRoutingIdNone.
    // If this object outlives |delegate|, DetachDelegate() must be called when
 diff --git a/content/browser/renderer_host/render_widget_host_view_aura.cc b/content/browser/renderer_host/render_widget_host_view_aura.cc
-index 0c7759f033ec6db755d66330bb3f3b67e1b70b89..794d19c558a6aa5bb4c0fe9c739f7fb2b92df34e 100644
+index 759d2d03dc3b1e3d3c5f2644f928a6160c541794..db6d01f2a5c5a12284f05d2cf1f26671161cb79c 100644
 --- a/content/browser/renderer_host/render_widget_host_view_aura.cc
 +++ b/content/browser/renderer_host/render_widget_host_view_aura.cc
 @@ -881,7 +881,7 @@ void RenderWidgetHostViewAura::HideImpl() {
