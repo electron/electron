@@ -975,12 +975,15 @@ export const wrapFsWithAsar = (fs: Record<string, any>) => {
 
   // Paths outside archives keep fsPromises' own implementation, which does
   // not go through a callback request. The wrapper is async so that an
-  // invalid path (such as a non-file: URL) rejects rather than throws.
+  // invalid path (such as a non-file: URL) rejects rather than throws, and it
+  // awaits the inner promise instead of returning it: returning a promise
+  // from an async function resolves through a thenable job, which hides the
+  // caller's "at async" frame from the stack of a rejection.
   const { lstat: lstatPromise } = fs.promises;
   const promisifiedLstat = util.promisify(fs.lstat);
   fs.promises.lstat = async function (pathArgument: string, options: any) {
-    if (!splitPath(pathArgument).isAsar) return lstatPromise.apply(this, arguments);
-    return promisifiedLstat(pathArgument, options);
+    if (!splitPath(pathArgument).isAsar) return await lstatPromise.apply(this, arguments);
+    return await promisifiedLstat(pathArgument, options);
   };
 
   const { statSync } = fs;
@@ -1035,9 +1038,10 @@ export const wrapFsWithAsar = (fs: Record<string, any>) => {
 
   const { stat: statPromise } = fs.promises;
   const promisifiedStat = util.promisify(fs.stat);
+  // See the fs.promises.lstat wrapper above for why this awaits.
   fs.promises.stat = async function (pathArgument: string, options: any) {
-    if (!splitPath(pathArgument).isAsar) return statPromise.apply(this, arguments);
-    return promisifiedStat(pathArgument, options);
+    if (!splitPath(pathArgument).isAsar) return await statPromise.apply(this, arguments);
+    return await promisifiedStat(pathArgument, options);
   };
 
   // The on-disk real path of an archive file, per archive path. An archive is

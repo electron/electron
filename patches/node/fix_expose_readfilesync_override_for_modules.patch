@@ -20,16 +20,16 @@ index dae83758330667c012f0012b859137902047fe2d..82cf3dcf497184e7cfaf3466f12cd469
    V(performance_entry_callback, v8::Function)                                  \
    V(prepare_stack_trace_callback, v8::Function)                                \
 diff --git a/src/node_modules.cc b/src/node_modules.cc
-index f88fc461f4d602d23054feb9b11b109bd8e3c900..42a016baebcee5a2639052d43562a172550a9bc8 100644
+index ec7566f61872aee60826a798cea2d38c77cc772b..bee6a103f9829e11a1df4160a2c6f615cf2c82c7 100644
 --- a/src/node_modules.cc
 +++ b/src/node_modules.cc
-@@ -24,12 +24,14 @@ using v8::Array;
+@@ -24,11 +24,14 @@ using v8::Array;
  using v8::Boolean;
  using v8::Context;
  using v8::External;
 +using v8::Function;
  using v8::FunctionCallbackInfo;
- using v8::HandleScope;
++using v8::HandleScope;
  using v8::Integer;
  using v8::Isolate;
  using v8::Local;
@@ -38,7 +38,7 @@ index f88fc461f4d602d23054feb9b11b109bd8e3c900..42a016baebcee5a2639052d43562a172
  using v8::Name;
  using v8::NewStringType;
  using v8::Null;
-@@ -238,6 +240,7 @@ bool BindingData::ParsePackageJSON(Realm* realm,
+@@ -232,6 +235,7 @@ bool BindingData::ParsePackageJSON(Realm* realm,
  
  const BindingData::PackageConfig* BindingData::GetPackageJSON(
      Realm* realm, std::string_view path, ErrorContext* error_context) {
@@ -46,7 +46,7 @@ index f88fc461f4d602d23054feb9b11b109bd8e3c900..42a016baebcee5a2639052d43562a172
    auto binding_data = realm->GetBindingData<BindingData>();
  
    auto cache_entry = binding_data->package_configs_.find(path.data());
-@@ -255,8 +258,47 @@ const BindingData::PackageConfig* BindingData::GetPackageJSON(
+@@ -249,8 +253,47 @@ const BindingData::PackageConfig* BindingData::GetPackageJSON(
  
    PackageConfig package_config{};
    package_config.file_path = path;
@@ -95,7 +95,7 @@ index f88fc461f4d602d23054feb9b11b109bd8e3c900..42a016baebcee5a2639052d43562a172
    if (read_error < 0) {
      // No file at this path, a path component that is not a directory, or a
      // "package.json" that is itself a directory all mean there is no package
-@@ -291,6 +333,12 @@ const BindingData::PackageConfig* BindingData::GetPackageJSON(
+@@ -285,6 +328,12 @@ const BindingData::PackageConfig* BindingData::GetPackageJSON(
    return &*cached.first->second;
  }
  
@@ -108,7 +108,7 @@ index f88fc461f4d602d23054feb9b11b109bd8e3c900..42a016baebcee5a2639052d43562a172
  void BindingData::ReadPackageJSON(const FunctionCallbackInfo<Value>& args) {
    CHECK_GE(args.Length(), 1);  // path, [is_esm, base, specifier]
    CHECK(args[0]->IsString());  // path
-@@ -777,6 +825,8 @@ void SaveCompileCacheEntry(const FunctionCallbackInfo<Value>& args) {
+@@ -776,6 +825,8 @@ void SaveCompileCacheEntry(const FunctionCallbackInfo<Value>& args) {
  void BindingData::CreatePerIsolateProperties(IsolateData* isolate_data,
                                               Local<ObjectTemplate> target) {
    Isolate* isolate = isolate_data->isolate();
@@ -117,7 +117,7 @@ index f88fc461f4d602d23054feb9b11b109bd8e3c900..42a016baebcee5a2639052d43562a172
    SetMethod(isolate, target, "readPackageJSON", ReadPackageJSON);
    SetMethod(isolate, target, "parsePackageJSON", ParsePackageJSONBinding);
    SetMethod(isolate,
-@@ -857,6 +907,8 @@ void BindingData::CreatePerContextProperties(Local<Object> target,
+@@ -856,6 +907,8 @@ void BindingData::CreatePerContextProperties(Local<Object> target,
  
  void BindingData::RegisterExternalReferences(
      ExternalReferenceRegistry* registry) {

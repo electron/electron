@@ -8,7 +8,7 @@ resource path. This commit ensures that the TraverseParent function
 bails out if the parent path is outside of the resource path.
 
 diff --git a/src/node_modules.cc b/src/node_modules.cc
-index 42a016baebcee5a2639052d43562a172550a9bc8..07588bbfe475bdb03208ea2816f6f0ded86d8d60 100644
+index bee6a103f9829e11a1df4160a2c6f615cf2c82c7..d6cfece038d29e660cb42f1dc882f60d549a52ec 100644
 --- a/src/node_modules.cc
 +++ b/src/node_modules.cc
 @@ -424,8 +424,41 @@ const BindingData::PackageConfig* BindingData::TraverseParent(

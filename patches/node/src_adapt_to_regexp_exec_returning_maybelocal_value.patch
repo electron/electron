@@ -11,7 +11,7 @@ receive the result in a `Local<Object>`.
 Refs: https://chromium-review.googlesource.com/c/v8/v8/+/8794471
 
 diff --git a/src/node_url_pattern.cc b/src/node_url_pattern.cc
-index 63f01d58170fe2dd33fcb9bec97b1165e507b7e6..c6a4093baa47728c8d486189d6d15bceddd87396 100644
+index eac1d62f34d477da7c9ee6f91d6d4418a28b2c11..03561b7fd8a15591a5f5775b925a4d0fbdeae48b 100644
 --- a/src/node_url_pattern.cc
 +++ b/src/node_url_pattern.cc
 @@ -108,14 +108,14 @@ bool URLPatternRegexProvider::regex_match(std::string_view input,
