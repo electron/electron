@@ -47,8 +47,10 @@ constexpr uint32_t kAllResourceTypes = ~0u;
 // What makes a session's requests leave the direct renderer -> network path:
 // a webRequest listener that can block or modify them (routed through
 // ProxyingURLLoaderFactory on the UI thread), one that only observes them
-// (reported to the UI thread after the fact), an intercepted scheme, or an
-// --ignore-connections-limit domain. Written on the UI thread, read on IO.
+// (reported to the UI thread after the fact), or an intercepted scheme. Also
+// holds the --ignore-connections-limit domains, whose requests get
+// MAXIMUM_PRIORITY and LOAD_IGNORE_LIMITS on the IO thread before being routed
+// like any other request. Written on the UI thread, read on IO.
 class InterceptState : public base::RefCountedThreadSafe<InterceptState> {
  public:
   enum class Route { kDirect, kObserve, kProxy };
@@ -62,11 +64,15 @@ class InterceptState : public base::RefCountedThreadSafe<InterceptState> {
 
   Route RouteFor(const network::ResourceRequest& request) const;
 
+  // Whether |url| is on an --ignore-connections-limit domain, so its request
+  // gets MAXIMUM_PRIORITY and LOAD_IGNORE_LIMITS.
+  bool IgnoresConnectionsLimit(const GURL& url) const;
+
  private:
   friend class base::RefCountedThreadSafe<InterceptState>;
   ~InterceptState();
 
-  bool WantsURL(const GURL& url) const EXCLUSIVE_LOCKS_REQUIRED(lock_);
+  bool InterceptsScheme(const GURL& url) const EXCLUSIVE_LOCKS_REQUIRED(lock_);
 
   mutable base::Lock lock_;
   uint32_t blocking_types_ GUARDED_BY(lock_) = 0;
