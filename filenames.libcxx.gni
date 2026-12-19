@@ -1288,6 +1288,7 @@ libcxx_headers = [
   "//third_party/libc++/src/include/__pstl/backends/statpart/min_element.h",
   "//third_party/libc++/src/include/__pstl/backends/statpart/minmax_element.h",
   "//third_party/libc++/src/include/__pstl/backends/statpart/mismatch.h",
+  "//third_party/libc++/src/include/__pstl/backends/statpart/remove_if.h",
   "//third_party/libc++/src/include/__pstl/backends/statpart/reverse.h",
   "//third_party/libc++/src/include/__pstl/backends/statpart/search.h",
   "//third_party/libc++/src/include/__pstl/backends/statpart/search_n.h",
