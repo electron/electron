@@ -1,4 +1,14 @@
-import { app, BrowserWindow, ipcMain, net, protocol, session, type WebContents, webContents, View } from 'electron/main';
+import {
+  app,
+  BrowserWindow,
+  ipcMain,
+  net,
+  protocol,
+  session,
+  type WebContents,
+  webContents,
+  View
+} from 'electron/main';
 
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { WebSocketServer } from 'ws';
@@ -1077,14 +1087,21 @@ describe('webRequest module', () => {
     // and returns how many reached the server before the first could finish.
     async function concurrentSlowRequests(wc: WebContents, count: number) {
       const before = fs.existsSync(servedLog)
-        ? fs.readFileSync(servedLog, 'utf8').split('\n').filter((l) => l === '/slow').length
+        ? fs
+            .readFileSync(servedLog, 'utf8')
+            .split('\n')
+            .filter((l) => l === '/slow').length
         : 0;
       // no-store, so the HTTP cache doesn't serialize requests for one URL.
       await wc.executeJavaScript(
         `window.slowDone = Promise.all(Array.from({ length: ${count} }, () => fetch(${JSON.stringify(`${serverURL}/slow`)}, { cache: 'no-store' }).then(x => x.text()))); true`
       );
       await new Promise((resolve) => setTimeout(resolve, 700));
-      const reached = fs.readFileSync(servedLog, 'utf8').split('\n').filter((l) => l === '/slow').length - before;
+      const reached =
+        fs
+          .readFileSync(servedLog, 'utf8')
+          .split('\n')
+          .filter((l) => l === '/slow').length - before;
       await wc.executeJavaScript('window.slowDone');
       return reached;
     }
