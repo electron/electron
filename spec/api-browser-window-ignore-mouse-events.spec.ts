@@ -692,6 +692,35 @@ ifdescribe(hasRealInput && !process.env.ELECTRON_SKIP_NATIVE_MODULE_TESTS)(
         await settle();
         expect(await count(view, 'mouseleave')).toBe(1);
       });
+
+      // #51521: clearing hover after setIgnoreMouseEvents(false) used to depend
+      // on the cursor moving inside first. A forwarding window is click-through,
+      // so the OS believes the cursor is over the window below; clearing the
+      // style does not refresh that, and the TME_LEAVE arm taken at that moment
+      // is spent immediately, which leaves the real exit unreported.
+      //
+      // Repeated cycles, because toggling forwarding on hover is the pattern
+      // this has to survive; the failure was intermittent, so one cycle would be
+      // a weak check anyway.
+      it('clears hover when the cursor leaves straight after setIgnoreMouseEvents(false) (#51521)', { timeout: 90000 }, async () => {
+        const w = await createForwardingWindow();
+
+        for (let i = 0; i < 3; i++) {
+          // Nudge in until the page reports hover: this arms the cycle without
+          // depending on a single move, which a deferred flush can coalesce or
+          // deliver across the previous cycle's boundary.
+          await nudgeUntil(TARGET_CENTER, () => isHovered(w));
+
+          w.setIgnoreMouseEvents(false);
+          // One jump, so the window never gets a real move while the cursor is
+          // still inside it.
+          await moveTo(OUTSIDE);
+          await waitUntil(async () => !(await isHovered(w)));
+
+          w.setIgnoreMouseEvents(true, { forward: true });
+          await moveTo(OUTSIDE);
+        }
+      });
     });
   }
 );
