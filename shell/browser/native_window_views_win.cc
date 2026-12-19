@@ -8,6 +8,7 @@
 #include <dwmapi.h>
 #include <shellapi.h>
 #include <wrl/client.h>
+#include <vector>
 
 #include "base/functional/bind.h"
 #include "base/logging.h"
@@ -765,6 +766,8 @@ void NativeWindowViews::SetForwardMouseMessages(bool forward) {
   if (forward && !forwarding_mouse_messages_) {
     forwarding_mouse_messages_ = true;
     forwarding_windows_->insert(this);
+    // The hook reports the exit while forwarding, so a pending wait is over.
+    waiting_for_exit_windows_->erase(this);
 
     // The hook's first sample can already be outside the window, in which case
     // the leave that ends a hover state present when forwarding was enabled
@@ -792,29 +795,19 @@ void NativeWindowViews::SetForwardMouseMessages(bool forward) {
     pending_forwarded_point_.reset();
     cursor_inside_window_ = false;
 
-    // The leaves swallowed above ended the one-shot OS tracking (see
-    // |RearmMouseLeaveTracking|). Re-arm it now that nothing consumes the leave
-    // anymore, otherwise a later genuine leave is never reported and elements
-    // stay stuck in their hovered state after setIgnoreMouseEvents(false).
+    // A forwarding window is click-through, so the OS believes the cursor is
+    // over whatever is below it. Clearing the style does not refresh that, so a
+    // TME_LEAVE arm taken now reports a leave immediately -- for a window the
+    // cursor is not over -- and Chromium discards it without re-arming. While
+    // the cursor is still inside, watch for the exit with the hook instead.
     // See https://github.com/electron/electron/issues/51521.
-    RearmMouseLeaveTracking(GetAcceleratedWidget(), TME_LEAVE);
-
-    if (forwarding_windows_->empty()) {
-      // If UnhookWindowsHookEx fails, the hook is still installed in the
-      // system. Leave |mouse_hook_| pointing at the existing hook so that a
-      // subsequent SetForwardMouseMessages(true) reuses it instead of
-      // installing a duplicate hook.
-      if (UnhookWindowsHookEx(mouse_hook_)) {
-        mouse_hook_ = nullptr;
-      } else {
-        const DWORD error = ::GetLastError();
-        if (error == ERROR_INVALID_HOOK_HANDLE) {
-          mouse_hook_ = nullptr;
-        } else {
-          LOG(WARNING) << "Failed to unhook low-level mouse hook: "
-                       << logging::SystemErrorCodeToString(error);
-        }
-      }
+    HWND hwnd = GetAcceleratedWidget();
+    RearmMouseLeaveTracking(hwnd, TME_LEAVE);
+    POINT cursor = {};
+    const bool inside_at_disable = hwnd && ::GetCursorPos(&cursor) &&
+                                   PointToClientAndInRect(hwnd, &cursor);
+    if (inside_at_disable) {
+      waiting_for_exit_windows_->insert(this);
     }
   }
 }
@@ -837,6 +830,52 @@ bool NativeWindowViews::ShouldSwallowForwardedMouseLeave() const {
   return PointToClientAndInRect(hwnd, &cursor);
 }
 
+void NativeWindowViews::OnWaitingForExitMouseMove(
+    const gfx::Point& screen_point) {
+  HWND hwnd = GetAcceleratedWidget();
+  if (!hwnd) {
+    return;
+  }
+
+  POINT client_point = {screen_point.x(), screen_point.y()};
+  const bool still_inside = PointToClientAndInRect(hwnd, &client_point);
+  if (still_inside) {
+    return;  // Still inside the window, nothing to report yet.
+  }
+
+  waiting_for_exit_windows_->erase(this);
+  // Deliver from a task, never from inside the hook callback. The leave carries
+  // the exit position, not the last position inside: the renderer keeps the
+  // last position it was told about, and a leave that still claims to be over
+  // the page would swallow the next move to that point.
+  const gfx::Point leave_point(client_point.x, client_point.y);
+  base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+      FROM_HERE,
+      base::BindOnce(
+          [](base::WeakPtr<NativeWindowViews> self, gfx::Point point) {
+            if (self) {
+              self->DeliverExitLeave(point);
+            }
+          },
+          mouse_forwarding_weak_factory_.GetWeakPtr(), leave_point));
+}
+
+void NativeWindowViews::DeliverExitLeave(const gfx::Point& leave_point) {
+  aura::Window* window = GetNativeWindow();
+  if (!window) {
+    return;
+  }
+
+  auto* desktop_window_tree_host =
+      static_cast<ElectronDesktopWindowTreeHostWin*>(window->GetHost());
+  if (!desktop_window_tree_host) {
+    return;
+  }
+
+  desktop_window_tree_host->DispatchSyntheticMouseMessage(WM_MOUSELEAVE,
+                                                          leave_point);
+}
+
 LRESULT CALLBACK NativeWindowViews::MouseHookProc(int n_code,
                                                   WPARAM w_param,
                                                   LPARAM l_param) {
@@ -850,6 +889,16 @@ LRESULT CALLBACK NativeWindowViews::MouseHookProc(int n_code,
     const gfx::Point screen_point(hook_point.x, hook_point.y);
     for (auto* window : *forwarding_windows_) {
       window->OnForwardedMouseMove(screen_point);
+    }
+    // Windows that stopped forwarding with the cursor still inside learn about
+    // the exit here too. Iterate a copy, since the callback removes the window
+    // from the set.
+    if (!waiting_for_exit_windows_->empty()) {
+      const std::vector<NativeWindowViews*> waiting(
+          waiting_for_exit_windows_->begin(), waiting_for_exit_windows_->end());
+      for (auto* window : waiting) {
+        window->OnWaitingForExitMouseMove(screen_point);
+      }
     }
   }
 
