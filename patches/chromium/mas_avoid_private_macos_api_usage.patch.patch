@@ -1228,7 +1228,7 @@ index a1068589ad844518038ee7bc15a3de9bc5cba525..1ff781c49f086ec8015c7d3c44567dbe
  
  }  // namespace content
 diff --git a/content/test/BUILD.gn b/content/test/BUILD.gn
-index 5ad329cd2a6381fd8a46f3538d851b9011d69af3..b4d0795d8cc29327260eda94f33dc686ab4cec90 100644
+index 7b64b96e882169fcb5b6ccc04c1db48f29362fd9..d7c39adca33b77fd978d607909d1a6f5e91bab9a 100644
 --- a/content/test/BUILD.gn
 +++ b/content/test/BUILD.gn
 @@ -646,6 +646,7 @@ static_library("test_support") {
@@ -1248,7 +1248,7 @@ index 5ad329cd2a6381fd8a46f3538d851b9011d69af3..b4d0795d8cc29327260eda94f33dc686
  }
  
  mojom("content_test_mojo_bindings") {
-@@ -2069,6 +2072,7 @@ test("content_browsertests") {
+@@ -2068,6 +2071,7 @@ test("content_browsertests") {
      "//ui/shell_dialogs",
      "//ui/snapshot",
      "//ui/webui:test_support",
@@ -1256,7 +1256,7 @@ index 5ad329cd2a6381fd8a46f3538d851b9011d69af3..b4d0795d8cc29327260eda94f33dc686
    ]
  
    if (!(is_chromeos && target_cpu == "arm64" && current_cpu == "arm")) {
-@@ -3503,6 +3507,7 @@ test("content_unittests") {
+@@ -3502,6 +3506,7 @@ test("content_unittests") {
      "//ui/touch_selection",
      "//ui/webui:test_support",
      "//url",
@@ -2465,7 +2465,7 @@ index 84060d2c442e2786e12d9837e0128bc4536d7d0b..933f2020ae89a02a39e21a7115b5f651
      // enough.
      return PlatformFontMac::SystemFontType::kGeneral;
 diff --git a/ui/views/BUILD.gn b/ui/views/BUILD.gn
-index 8b9b3c0c48cb1b512b0101fb3f83a6c19004e6ce..1de2519cabecdb6c18a092afcf8ec7b49c2e2faa 100644
+index f27deaa8f4f705fcd4390444b03043284995fd1f..e8ef1d33e02b7738db3e9ca9b63a639eee98d315 100644
 --- a/ui/views/BUILD.gn
 +++ b/ui/views/BUILD.gn
 @@ -798,6 +798,8 @@ component("views") {

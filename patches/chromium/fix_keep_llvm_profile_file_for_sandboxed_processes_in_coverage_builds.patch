@@ -22,7 +22,7 @@ skipping the filter altogether, as sanitizer builds do.
 This should be upstreamed.
 
 diff --git a/sandbox/win/src/broker_services.cc b/sandbox/win/src/broker_services.cc
-index 64f1384a5c26d21ae999c6977b198472ca0d7047..4b75f0fdf4c5a69fbbefed2bf5f2012efdd4927a 100644
+index 553e5babe6e9033d8ded712a796209a36817a341..617a957435e4085d9ef7d5fe950cce984b05eaa5 100644
 --- a/sandbox/win/src/broker_services.cc
 +++ b/sandbox/win/src/broker_services.cc
 @@ -11,6 +11,7 @@
@@ -33,7 +33,7 @@ index 64f1384a5c26d21ae999c6977b198472ca0d7047..4b75f0fdf4c5a69fbbefed2bf5f2012e
  #include "base/memory/ptr_util.h"
  #include "base/notreached.h"
  #include "base/task/thread_pool.h"
-@@ -323,13 +324,19 @@ std::wstring CreateFilteredEnvironment() {
+@@ -322,13 +323,19 @@ std::wstring CreateFilteredEnvironment() {
    //    operation and tests.
    //  * "LOCALAPPDATA": Needed for App Container processes.
    //  * "CHROME_CRASHPAD_PIPE_NAME": Needed for crashpad.

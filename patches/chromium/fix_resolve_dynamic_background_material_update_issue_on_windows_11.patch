@@ -36,10 +36,10 @@ index a59b329b6b2691a2dddcb960885614201c15cebf..10ee44199e511f4b843b28b8cdd11b36
    // Overridden from DesktopWindowTreeHost:
    void Init(const Widget::InitParams& params) override;
 diff --git a/ui/views/win/hwnd_message_handler.cc b/ui/views/win/hwnd_message_handler.cc
-index 87d785ac589caffb9f60438535ba83bd397ed103..4cbf8630f26eae62ed639b65492a27c225979836 100644
+index 035845b7c4023941d8b2f30f71218efc931f19d6..ae257b644b5aa809d08029c6387396e336505684 100644
 --- a/ui/views/win/hwnd_message_handler.cc
 +++ b/ui/views/win/hwnd_message_handler.cc
-@@ -1184,13 +1184,13 @@ void HWNDMessageHandler::FrameTypeChanged() {
+@@ -1186,13 +1186,13 @@ void HWNDMessageHandler::FrameTypeChanged() {
  
  void HWNDMessageHandler::PaintAsActiveChanged() {
    if (!delegate_->HasNonClientView() || !delegate_->CanActivate() ||
@@ -55,7 +55,7 @@ index 87d785ac589caffb9f60438535ba83bd397ed103..4cbf8630f26eae62ed639b65492a27c2
  }
  
  void HWNDMessageHandler::SetWindowIcons(const gfx::ImageSkia& window_icon,
-@@ -1284,7 +1284,14 @@ void HWNDMessageHandler::SizeConstraintsChanged() {
+@@ -1286,7 +1286,14 @@ void HWNDMessageHandler::SizeConstraintsChanged() {
    //   allowing ui::GetResizableFrameThickness() to be used consistently when
    //   removing the visible system frame.
    const bool had_caption_on_init = window_style() & WS_CAPTION;
@@ -71,7 +71,7 @@ index 87d785ac589caffb9f60438535ba83bd397ed103..4cbf8630f26eae62ed639b65492a27c2
    const bool can_maximize = can_resize && delegate_->CanMaximize();
  
    auto set_style_func = [&style](LONG bit, bool should_set) {
-@@ -2021,11 +2028,16 @@ void HWNDMessageHandler::ResetWindowRegion(bool force, bool redraw) {
+@@ -2023,11 +2030,16 @@ void HWNDMessageHandler::ResetWindowRegion(bool force, bool redraw) {
    // through, but that isn't the case when using Direct3D to draw transparent
    // windows. So we route translucent windows throught to the delegate to
    // allow for a custom hit mask.
@@ -89,7 +89,7 @@ index 87d785ac589caffb9f60438535ba83bd397ed103..4cbf8630f26eae62ed639b65492a27c2
      return;
    }
  
-@@ -2783,17 +2795,18 @@ LRESULT HWNDMessageHandler::OnNCActivate(UINT message,
+@@ -2785,17 +2797,18 @@ LRESULT HWNDMessageHandler::OnNCActivate(UINT message,
      delegate_->SchedulePaint();
    }
  
