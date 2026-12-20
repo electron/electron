@@ -44,6 +44,26 @@ a bug if it can be reproduced.
 
 See [How to create a Minimal, Complete, and Verifiable example](https://stackoverflow.com/help/mcve).
 
+### Create a minimal reproduction
+
+A small reproduction helps maintainers determine whether the behavior comes from Electron or the
+application. It also gives them a way to verify a fix.
+
+When possible, use [Electron Fiddle](https://www.electronjs.org/fiddle) to prepare the example:
+
+1. Select the Electron version that exhibits the issue and note the operating system in the report.
+2. Remove unrelated code and dependencies until only the steps that trigger the issue remain.
+3. Describe the steps, the expected behavior, and the actual behavior. Save the Fiddle as a GitHub
+   Gist and link it in the report.
+
+For example, if a window opens blank, a Fiddle with one `BrowserWindow` and a local HTML file
+can help show whether the problem occurs during loading. Include an example like this when the
+steps alone do not make the behavior clear.
+
+Remove credentials and other private data before sharing the example. If the issue cannot be
+reproduced in Fiddle, explain why and provide a small standalone project with the files and
+commands needed to reproduce it.
+
 ## Triaging a Bug Report
 
 It's common for open issues to involve discussion. Some contributors may
