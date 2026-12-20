@@ -1,0 +1,352 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: David Roger <droger@chromium.org>
+Date: Tue, 8 Dec 2026 02:08:40 -0800
+Subject: [network] Strip Authorization on cross-origin redirects
+
+Cross-origin Authorization stripping per WHATWG Fetch
+(https://fetch.spec.whatwg.org/#http-redirect-fetch) previously ran only
+in Blink and content's keepalive loader, leaving SimpleURLLoader callers
+(e.g., Gaia/OAuth fetchers) and direct URLLoader users forwarding
+Authorization across cross-origin redirects.
+
+Strip Authorization in CorsURLLoader on non-navigation cross-origin
+redirects behind an enabled-by-default kill switch. Append it to removed
+headers before caller overrides so in-place and restarted redirects drop
+the header without spurious preflights while still allowing explicit
+replacements.
+
+Exclude kNavigate requests because browser navigations and WebView apply
+their own redirect header policies (e.g., same-eTLD+1 in WebView). Keep
+Blink and keepalive copies because interceptors above CorsURLLoader
+(ServiceWorker, WebRequest, DevTools) can synthesize redirects via a new
+loader.
+
+Also generalize ContainsUserAgentHeaderName() to ContainsHeaderName() in
+header_util for reuse.
+
+Fixed: 566937171
+Test: services_unittests --gtest_filter=*CorsURLLoader*:HeaderUtilTest.*:SimpleURLLoaderAuthorizationRedirectTest.*
+Change-Id: Iaab43a69d24ba4e5315aab0de42a48527e49221b
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8888553
+Reviewed-by: Kenichi Ishibashi <bashi@chromium.org>
+Commit-Queue: David Roger <droger@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#1765575}
+
+Electron adaptation notes (43-x-y, Chromium 150.0.7871.250): This branch predates the upstream CL that added ContainsUserAgentHeaderName() and the User-Agent removal handling in CorsURLLoader::FollowRedirect(), so ContainsHeaderName() is added fresh to header_util.{h,cc} (with HeaderUtilTest.ContainsHeaderName as a new test) and the User-Agent block is not added. kAvoidCorsURLLoaderRestartOnRedirect and the removed-header validation in FollowRedirect() do not exist here, so only the Authorization stripping is inserted next to the existing removed_headers loop; the in-place network_loader_->FollowRedirect() and StartRequest() restart paths it feeds are the same as upstream. The new CorsURLLoader unit tests are omitted because they depend on CorsURLLoader test infrastructure (TestURLLoaderImpl, first_loader()/current_loader(), follow_redirect_count(), last_headers_update_params(), ParameterizedCorsURLLoaderTest) that does not exist at this version, and the test-only extra_cors_exempt_headers constructor parameter is dropped with them. The end-to-end SimpleURLLoaderAuthorizationRedirectTest is kept. The production change to CorsURLLoader and the kStripAuthorizationOnCrossOriginRedirect feature are otherwise as upstream.
+
+diff --git a/services/network/cors/cors_url_loader.cc b/services/network/cors/cors_url_loader.cc
+index da595fe0730d1717dec8ce46ef2aa85d2a3e4e5d..f90c7bef1505b43ab164494501c875a64ab9d40c 100644
+--- a/services/network/cors/cors_url_loader.cc
++++ b/services/network/cors/cors_url_loader.cc
+@@ -7,11 +7,14 @@
+ #include <algorithm>
+ #include <optional>
+ #include <sstream>
++#include <string>
+ #include <utility>
++#include <vector>
+ 
+ #include "base/containers/flat_set.h"
+ #include "base/dcheck_is_on.h"
+ #include "base/debug/dump_without_crashing.h"
++#include "base/feature_list.h"
+ #include "base/functional/bind.h"
+ #include "base/metrics/histogram_functions.h"
+ #include "base/strings/strcat.h"
+@@ -60,6 +63,7 @@
+ #include "services/network/url_loader.h"
+ #include "services/network/url_loader_factory.h"
+ #include "services/network/url_loader_util.h"
++#include "url/origin.h"
+ #include "url/scheme_host_port.h"
+ #include "url/url_util.h"
+ 
+@@ -446,6 +450,8 @@ void CorsURLLoader::FollowRedirect(
+   }
+ 
+   deferred_redirect_url_.reset();
++  const bool should_strip_authorization =
++      std::exchange(should_strip_authorization_on_redirect_, false);
+ 
+   // When the redirect mode is "error", the client is not expected to
+   // call this function. Let's abort the request.
+@@ -484,6 +490,28 @@ void CorsURLLoader::FollowRedirect(
+     return;
+   }
+ 
++  // Strip the `Authorization` header on cross-origin redirects per WHATWG
++  // Fetch's HTTP-redirect fetch algorithm:
++  // https://fetch.spec.whatwg.org/#http-redirect-fetch
++  //
++  // Appending to `removed_headers` (rather than only mutating `request_` or
++  // calling `HttpRequestHeadersUpdateParams::RemoveHeader()`) propagates the
++  // removal to `network_loader_->FollowRedirect()` on the in-place path,
++  // clears `request_` in the loop below for restarts and preflights, and still
++  // lets callers explicitly set a new `Authorization` header for the redirect
++  // target via `modified_headers` or `modified_cors_exempt_headers`.
++  //
++  // Note: Client-side stripping in Blink's `ResourceLoader` and
++  // `content::KeepAliveURLLoader` is still required because synthetic
++  // redirectors above `CorsURLLoader` (e.g. `ServiceWorkerSubresourceLoader`,
++  // `WebRequestProxyingURLLoaderFactory`, `DevToolsURLLoaderInterceptor`) can
++  // create a fresh loader without calling `FollowRedirect()`.
++  if (should_strip_authorization &&
++      !ContainsHeaderName(headers_update_params.removed_headers,
++                          net::HttpRequestHeaders::kAuthorization)) {
++    headers_update_params.removed_headers.push_back(
++        net::HttpRequestHeaders::kAuthorization);
++  }
+   for (const auto& name : headers_update_params.removed_headers) {
+     request_.headers.RemoveHeader(name);
+     request_.cors_exempt_headers.RemoveHeader(name);
+@@ -745,6 +773,17 @@ void CorsURLLoader::OnReceiveRedirect(const net::RedirectInfo& redirect_info,
+   }
+ 
+   timing_allow_failed_flag_ = !PassesTimingAllowOriginCheck(*response_head);
++  // Exclude navigation requests: browser navigations and WebView manage
++  // redirect header stripping themselves, and renderer-initiated `kNavigate`
++  // requests cannot call `FollowRedirect()`.
++  should_strip_authorization_on_redirect_ =
++      request_.mode != mojom::RequestMode::kNavigate &&
++      (request_.headers.HasHeader(net::HttpRequestHeaders::kAuthorization) ||
++       request_.cors_exempt_headers.HasHeader(
++           net::HttpRequestHeaders::kAuthorization)) &&
++      !url::IsSameOriginWith(last_response_url_, redirect_info.new_url) &&
++      base::FeatureList::IsEnabled(
++          features::kStripAuthorizationOnCrossOriginRedirect);
+   last_response_url_ = redirect_info.new_url;
+ 
+   if (request_.redirect_mode == mojom::RedirectMode::kManual) {
+diff --git a/services/network/cors/cors_url_loader.h b/services/network/cors/cors_url_loader.h
+index 05525ec23256458d673ecf9aef18664073772091..a361326a4d97f285b4e58e638057dffe4e0ef57f 100644
+--- a/services/network/cors/cors_url_loader.h
++++ b/services/network/cors/cors_url_loader.h
+@@ -269,6 +269,14 @@ class COMPONENT_EXPORT(NETWORK_SERVICE) CorsURLLoader
+   // forwarding_client_ to call FollowRedirect.
+   std::unique_ptr<GURL> deferred_redirect_url_;
+ 
++  // True when `Authorization` should be stripped on the currently deferred
++  // redirect. Computed in `OnReceiveRedirect()` from `last_response_url_`
++  // rather than `request_.url` or `redirect_info_` in `FollowRedirect()`,
++  // because `kManual` redirects return early without updating `redirect_info_`
++  // (leaving `request_.url` empty after the first hop) and may censor
++  // `deferred_redirect_url_`.
++  bool should_strip_authorization_on_redirect_ = false;
++
+   // Corresponds to the Fetch spec, https://fetch.spec.whatwg.org/.
+   bool fetch_cors_flag_ = false;
+ 
+diff --git a/services/network/public/cpp/features.cc b/services/network/public/cpp/features.cc
+index 3d7378602ecb01937d3f9efcfcadb4ea0cdd6115..35e4ed6cf3079d8160d53b4a13244222bc02a868 100644
+--- a/services/network/public/cpp/features.cc
++++ b/services/network/public/cpp/features.cc
+@@ -426,6 +426,9 @@ BASE_FEATURE(kFrameAncestorsHeader, base::FEATURE_DISABLED_BY_DEFAULT);
+ 
+ BASE_FEATURE(kUpdateRequestForCorsRedirect, base::FEATURE_ENABLED_BY_DEFAULT);
+ 
++BASE_FEATURE(kStripAuthorizationOnCrossOriginRedirect,
++             base::FEATURE_ENABLED_BY_DEFAULT);
++
+ // https://github.com/patcg-individual-drafts/topics
+ // Kill switch for the Topics API.
+ BASE_FEATURE(kBrowsingTopics, base::FEATURE_ENABLED_BY_DEFAULT);
+diff --git a/services/network/public/cpp/features.h b/services/network/public/cpp/features.h
+index e80221adb226fd4c32b935882bc75032fa97e22b..06f0e5a9a6ca0dab2ea64049392a65f7a26072cc 100644
+--- a/services/network/public/cpp/features.h
++++ b/services/network/public/cpp/features.h
+@@ -193,6 +193,14 @@ BASE_DECLARE_FEATURE(kFrameAncestorsHeader);
+ COMPONENT_EXPORT(NETWORK_CPP_FLAGS_AND_SWITCHES)
+ BASE_DECLARE_FEATURE(kUpdateRequestForCorsRedirect);
+ 
++// https://crbug.com/566937171
++// Kill switch. Strips the `Authorization` request header when following a
++// non-navigation cross-origin HTTP redirect in `CorsURLLoader`, matching WHATWG
++// Fetch's HTTP-redirect fetch algorithm:
++// https://fetch.spec.whatwg.org/#http-redirect-fetch
++COMPONENT_EXPORT(NETWORK_CPP_FLAGS_AND_SWITCHES)
++BASE_DECLARE_FEATURE(kStripAuthorizationOnCrossOriginRedirect);
++
+ COMPONENT_EXPORT(NETWORK_CPP_FLAGS_AND_SWITCHES)
+ BASE_DECLARE_FEATURE(kBrowsingTopics);
+ 
+diff --git a/services/network/public/cpp/header_util.cc b/services/network/public/cpp/header_util.cc
+index 71b841e55eff1de855eef9926a0b96b8b0fbf35d..7a5ac9d99c3765f50a246b154876a5ff2ccea0ba 100644
+--- a/services/network/public/cpp/header_util.cc
++++ b/services/network/public/cpp/header_util.cc
+@@ -4,8 +4,10 @@
+ 
+ #include "services/network/public/cpp/header_util.h"
+ 
++#include <algorithm>
+ #include <map>
+ #include <string>
++#include <string_view>
+ #include <vector>
+ 
+ #include "base/containers/fixed_flat_map.h"
+@@ -236,6 +238,14 @@ bool ContainsForbiddenSecurityHeader(net::HttpRequestHeaders& headers) {
+   return false;
+ }
+ 
++bool ContainsHeaderName(base::span<const std::string> header_names,
++                        std::string_view header_name) {
++  return std::ranges::any_of(
++      header_names, [header_name](const std::string& name) {
++        return base::EqualsCaseInsensitiveASCII(name, header_name);
++      });
++}
++
+ mojom::ReferrerPolicy ParseReferrerPolicy(
+     const net::HttpResponseHeaders& response_headers) {
+   using enum net::ReferrerPolicy;
+diff --git a/services/network/public/cpp/header_util.h b/services/network/public/cpp/header_util.h
+index a24931adec488048792f7771659eda036b7230ce..47091e2e2d3b7ae8feae22deaf9ada52e02a9257 100644
+--- a/services/network/public/cpp/header_util.h
++++ b/services/network/public/cpp/header_util.h
+@@ -5,9 +5,11 @@
+ #ifndef SERVICES_NETWORK_PUBLIC_CPP_HEADER_UTIL_H_
+ #define SERVICES_NETWORK_PUBLIC_CPP_HEADER_UTIL_H_
+ 
++#include <string>
+ #include <string_view>
+ 
+ #include "base/component_export.h"
++#include "base/containers/span.h"
+ #include "services/network/public/mojom/referrer_policy.mojom.h"
+ 
+ class GURL;
+@@ -43,6 +45,12 @@ bool AreRequestHeadersSafe(const net::HttpRequestHeaders& request_headers);
+ COMPONENT_EXPORT(NETWORK_CPP)
+ bool ContainsForbiddenSecurityHeader(net::HttpRequestHeaders& headers);
+ 
++// Returns whether `header_names` contains `header_name`, compared
++// case-insensitively.
++COMPONENT_EXPORT(NETWORK_CPP)
++bool ContainsHeaderName(base::span<const std::string> header_names,
++                        std::string_view header_name);
++
+ // Parses the referrer policy header if present. Returns
+ // mojom::ReferrerPolicy::kDefault if the header is absent.
+ COMPONENT_EXPORT(NETWORK_CPP)
+diff --git a/services/network/public/cpp/header_util_unittest.cc b/services/network/public/cpp/header_util_unittest.cc
+index 8d50dd656bf0024e1e6097fdd1b6df18be855407..71134d85698e8d522fd589700a2401391b073650 100644
+--- a/services/network/public/cpp/header_util_unittest.cc
++++ b/services/network/public/cpp/header_util_unittest.cc
+@@ -363,4 +363,13 @@ TEST(HeaderUtilTest, ContainsForbiddenSecurityHeader_SecAdAuction_Truncation) {
+   EXPECT_TRUE(ContainsForbiddenSecurityHeader(headers));
+ }
+ 
++TEST(HeaderUtilTest, ContainsHeaderName) {
++  EXPECT_FALSE(ContainsHeaderName({}, "User-Agent"));
++  EXPECT_FALSE(ContainsHeaderName({"Accept", "User-Agentx", ""}, "User-Agent"));
++  EXPECT_TRUE(ContainsHeaderName({"User-Agent"}, "User-Agent"));
++  EXPECT_TRUE(ContainsHeaderName({"Accept", "user-agent"}, "User-Agent"));
++  EXPECT_TRUE(ContainsHeaderName({"uSeR-aGeNt"}, "User-Agent"));
++  EXPECT_TRUE(ContainsHeaderName({"Authorization"}, "authorization"));
++}
++
+ }  // namespace network
+diff --git a/services/network/public/cpp/simple_url_loader_unittest.cc b/services/network/public/cpp/simple_url_loader_unittest.cc
+index f2f2cce39d233a2e286dfd7b8fe405d68c889724..d173b0fc4ff88cb0f418fceb0a6ab0824df2162c 100644
+--- a/services/network/public/cpp/simple_url_loader_unittest.cc
++++ b/services/network/public/cpp/simple_url_loader_unittest.cc
+@@ -6,6 +6,7 @@
+ 
+ #include <stdint.h>
+ 
++#include <atomic>
+ #include <list>
+ #include <memory>
+ #include <optional>
+@@ -50,6 +51,7 @@
+ #include "mojo/public/cpp/system/data_pipe.h"
+ #include "net/base/mock_network_change_notifier.h"
+ #include "net/base/network_change_notifier.h"
++#include "net/http/http_request_headers.h"
+ #include "net/http/http_response_headers.h"
+ #include "net/http/http_status_code.h"
+ #include "net/http/http_util.h"
+@@ -75,6 +77,7 @@
+ #include "testing/gmock/include/gmock/gmock.h"
+ #include "testing/gtest/include/gtest/gtest.h"
+ #include "url/gurl.h"
++#include "url/origin.h"
+ 
+ #if BUILDFLAG(IS_ANDROID)
+ #include "base/android/radio_utils.h"
+@@ -4056,5 +4059,75 @@ TEST_P(SimpleURLLoaderTest, DeleteInDownloadProgressCallback2) {
+   run_loop.Run();
+ }
+ 
++class SimpleURLLoaderAuthorizationRedirectTest : public SimpleURLLoaderTestBase,
++                                                 public testing::Test {};
++
++// End-to-end check through NetworkContext -> CorsURLLoaderFactory -> URLLoader
++// that Authorization is preserved on same-origin redirects (A/1 -> A/2) and
++// stripped permanently after a cross-origin redirect even when redirected back
++// to the initial origin (A -> B -> A).
++TEST_F(SimpleURLLoaderAuthorizationRedirectTest,
++       CrossOriginRedirectStripsAuthorizationHeader) {
++  const GURL echo_url = test_server_.GetURL("/echoheader?Authorization");
++
++  // Same-origin redirect (A/1 -> A/2) preserves Authorization.
++  {
++    auto request = std::make_unique<network::ResourceRequest>();
++    request->url = test_server_.GetURL("/server-redirect?" + echo_url.spec());
++    request->headers.SetHeader(net::HttpRequestHeaders::kAuthorization,
++                               "Bearer secret");
++    SimpleLoaderTestHelper helper(
++        std::move(request), SimpleLoaderTestHelper::DownloadType::TO_STRING,
++        /*url_loader_factory_for_in_progress_load=*/nullptr);
++    helper.StartSimpleLoaderAndWait(url_loader_factory_.get());
++    EXPECT_EQ(net::OK, helper.simple_url_loader()->NetError());
++    ASSERT_TRUE(helper.response_body());
++    EXPECT_EQ("Bearer secret", *helper.response_body());
++  }
++
++  // Cross-origin redirect returning to the initial origin (A -> B -> A) strips
++  // Authorization on the wire for both B and the second A hop.
++  base::ScopedAllowBlockingForTesting allow_blocking;
++  std::atomic<bool> cross_origin_hop_received{false};
++  std::atomic<bool> cross_origin_saw_authorization{false};
++  net::test_server::EmbeddedTestServer cross_origin_server;
++  cross_origin_server.RegisterRequestHandler(base::BindLambdaForTesting(
++      [&](const net::test_server::HttpRequest& request)
++          -> std::unique_ptr<net::test_server::HttpResponse> {
++        if (request.GetURL().path() != "/bounce") {
++          return nullptr;
++        }
++        cross_origin_hop_received.store(true);
++        cross_origin_saw_authorization.store(
++            request.headers.contains(net::HttpRequestHeaders::kAuthorization));
++        auto response = std::make_unique<net::test_server::BasicHttpResponse>();
++        response->set_code(net::HTTP_FOUND);
++        response->AddCustomHeader("Location", echo_url.spec());
++        return response;
++      }));
++  ASSERT_TRUE(cross_origin_server.Start());
++
++  const GURL bounce_url = cross_origin_server.GetURL("/bounce");
++  ASSERT_NE(url::Origin::Create(test_server_.base_url()),
++            url::Origin::Create(bounce_url));
++
++  auto request = std::make_unique<network::ResourceRequest>();
++  request->url = test_server_.GetURL("/server-redirect?" + bounce_url.spec());
++  request->headers.SetHeader(net::HttpRequestHeaders::kAuthorization,
++                             "Bearer secret");
++  SimpleLoaderTestHelper helper(
++      std::move(request), SimpleLoaderTestHelper::DownloadType::TO_STRING,
++      /*url_loader_factory_for_in_progress_load=*/nullptr);
++  helper.StartSimpleLoaderAndWait(url_loader_factory_.get());
++
++  EXPECT_EQ(net::OK, helper.simple_url_loader()->NetError());
++  EXPECT_TRUE(cross_origin_hop_received.load());
++  EXPECT_FALSE(cross_origin_saw_authorization.load());
++  ASSERT_TRUE(helper.response_body());
++  EXPECT_EQ("None", *helper.response_body());
++
++  ASSERT_TRUE(cross_origin_server.ShutdownAndWaitUntilComplete());
++}
++
+ }  // namespace
+ }  // namespace network
