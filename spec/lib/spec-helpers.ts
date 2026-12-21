@@ -161,7 +161,11 @@ export function createTempDir(prefix = 'electron-spec-'): string {
   return dir;
 }
 
-export async function startRemoteControlApp(extraArgs: string[] = [], options?: childProcess.SpawnOptionsWithoutStdio) {
+export async function startRemoteControlApp(
+  extraArgs: string[] = [],
+  options?: childProcess.SpawnOptionsWithoutStdio,
+  execPath = process.execPath
+) {
   const appPath = path.join(import.meta.dirname, '..', 'fixtures', 'apps', 'remote-control');
   // The app quits by itself after --remote-app-timeout (30s unless given) in
   // case nothing stops it. A test can run for longer than that (sanitizer
@@ -182,7 +186,7 @@ export async function startRemoteControlApp(extraArgs: string[] = [], options?: 
     ? []
     : [`--user-data-dir=${createTempDir('electron-rc-')}`];
   const appProcess = childProcess.spawn(
-    process.execPath,
+    execPath,
     [appPath, ...ciGpuArgs, ...userDataArgs, ...timeoutArgs, ...extraArgs],
     options
   );
