@@ -32,7 +32,7 @@ index dad4fbbf16f060a76bc7842135506f30aed7ffc0..d874d4b1e4079b392ba7652ea6bfc7de
        "NCRYPTO_ENGINE_COMPAT=1",
        "OPENSSL_SUPPRESS_DEPRECATED",
 diff --git a/unofficial.gni b/unofficial.gni
-index 102fceb9cee119b1a2359de35bed1043ad78be35..f9326ace1628d4b6733f15c5f348448fd11a22bd 100644
+index 5647d2f1718161698add4b069b526dbe251ba59a..b7d2ca76b938036ea0d00d0ad9bec7094eb80fb4 100644
 --- a/unofficial.gni
 +++ b/unofficial.gni
 @@ -154,7 +154,10 @@ template("node_gn_build") {
