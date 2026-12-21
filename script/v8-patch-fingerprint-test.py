@@ -116,7 +116,7 @@ class RepositoryTests(unittest.TestCase):
       additional = patches / 'additional.patch'
       additional.write_text('additional exported patch\n', encoding='utf-8')
       manifest.write_text('example.patch\nadditional.patch\n', encoding='utf-8')
-      self.assertIn(str(additional), json.loads(run_main('--inputs')))
+      self.assertIn(additional.as_posix(), json.loads(run_main('--inputs')))
 
   def test_non_ancestor_has_actionable_error(self):
     self.git('checkout', '--quiet', '--orphan', 'unrelated')
