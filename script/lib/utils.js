@@ -153,11 +153,13 @@ function getDepotToolsEnv() {
     throw new Error("Couldn't find depot_tools, ensure it's on your PATH");
   }
 
+  // Wrap the code in double quotes, because cmd.exe, which `shell: true` uses
+  // on Windows, doesn't treat single quotes as quotes.
   const result = childProcess.spawnSync(
     'python3',
     [
       '-c',
-      '\'from lib.util import get_chromium_buildtools_path_value; print(get_chromium_buildtools_path_value() or "")\''
+      '"from lib.util import get_chromium_buildtools_path_value; print(get_chromium_buildtools_path_value() or \'\')"'
     ],
     { env: depotToolsEnv, shell: true, encoding: 'utf8', cwd: path.join(ELECTRON_DIR, 'script') }
   );
