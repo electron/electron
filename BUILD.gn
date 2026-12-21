@@ -2249,6 +2249,22 @@ dist_zip("hunspell_dictionaries_zip") {
   outputs = [ "$root_build_dir/hunspell_dictionaries.zip" ]
 }
 
+# Chromium's hyphenation dictionaries, for apps to put next to resources.pak.
+copy("hyphen_data_license") {
+  sources = [ "//third_party/hyphenation-patterns/LICENSE" ]
+  outputs = [ "$root_out_dir/hyphen-data/{{source_file_part}}" ]
+}
+
+dist_zip("hyphen_data_zip") {
+  data_deps = [
+    ":hyphen_data_license",
+    "//third_party/hyphenation-patterns:bundle_hyphen_data",
+  ]
+  deps = data_deps
+
+  outputs = [ "$root_build_dir/hyphen_data.zip" ]
+}
+
 dist_zip("electron_xcache_zip") {
   data_deps = [
     ":electron_xcache",
@@ -2334,6 +2350,10 @@ group("electron") {
   if (is_debug || dcheck_always_on) {
     data_deps = [ ":v8_code_cache_spec_assets" ]
   }
+  if ((is_debug || dcheck_always_on) && (is_linux || is_win)) {
+    # The hyphenation spec reads these next to the executable.
+    data_deps += [ "//third_party/hyphenation-patterns:bundle_hyphen_data" ]
+  }
 }
 
 ##### node_headers
@@ -2408,6 +2428,10 @@ group("testing_build") {
   if (is_debug || dcheck_always_on) {
     data_deps = [ ":v8_code_cache_spec_assets" ]
   }
+  if ((is_debug || dcheck_always_on) && (is_linux || is_win)) {
+    # The hyphenation spec reads these next to the executable.
+    data_deps += [ "//third_party/hyphenation-patterns:bundle_hyphen_data" ]
+  }
   if (!is_mas_build) {
     public_deps += [ ":electron_xcache_zip" ]
   }
@@ -2421,6 +2445,7 @@ group("release_build") {
   if (is_linux) {
     public_deps += [
       ":hunspell_dictionaries_zip",
+      ":hyphen_data_zip",
       ":libcxx_headers_zip",
       ":libcxx_objects_zip",
       ":libcxxabi_headers_zip",

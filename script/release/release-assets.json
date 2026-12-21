@@ -38,6 +38,7 @@
     "electron-api.json",
     "electron.d.ts",
     "hunspell_dictionaries.zip",
+    "hyphen_data.zip",
     "libcxx_headers.zip",
     "libcxxabi_headers.zip",
     "libcxx-objects-${version}-linux-arm64.zip",
