@@ -809,6 +809,19 @@ describe('app module', () => {
         await once(w.webContents, 'did-fail-load');
       });
     });
+
+    it('still emits on app with the url after a webContents listener answers', async () => {
+      const w = new BrowserWindow({ show: false });
+      w.webContents.on('certificate-error', (event, url, error, certificate, callback) => {
+        event.preventDefault();
+        callback(false);
+      });
+      const emitted = once(app, 'certificate-error');
+      w.loadURL(secureUrl);
+      const [, webContents, url] = await emitted;
+      expect(webContents).toBe(w.webContents);
+      expect(new URL(url).origin).toBe(new URL(secureUrl).origin);
+    });
   });
 
   // xdescribe('app.importCertificate', () => {
