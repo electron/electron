@@ -19,6 +19,16 @@ app.whenReady().then(() => {
 
 ## Electron CLI Flags
 
+### --app=`path`
+
+Selects the application path for the default Electron launcher at startup.
+
+For example, `electron --app="./my app"` launches the same application as
+`electron "./my app"`. The main process still receives `--app=./my app` in
+`process.argv`.
+
+When you launch a packaged app directly, its executable loads the bundled app.
+
 ### --auth-server-whitelist=`url`
 
 A comma-separated list of servers for which integrated authentication is enabled.
