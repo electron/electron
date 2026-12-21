@@ -140,7 +140,7 @@ class FileSelectHelper : public base::RefCountedThreadSafe<
   // Finish the PerformContentAnalysisIfNeeded() handling after the
   // deep scanning checks have been performed.  Deep scanning may change the
   // list of files chosen by the user, so the list of files passed here may be
-  // a subset of of the files passed to PerformContentAnalysisIfNeeded().
+  // a subset of the files passed to PerformContentAnalysisIfNeeded().
   void NotifyListenerAndEnd(
       std::vector<blink::mojom::FileChooserFileInfoPtr> list);
 
