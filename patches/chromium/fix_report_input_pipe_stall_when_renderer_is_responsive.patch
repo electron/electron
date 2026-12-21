@@ -1,0 +1,187 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: benjaminfrombe <benjamin@plusmore.net>
+Date: Fri, 28 Nov 2026 14:30:00 +0000
+Subject: fix: report a wedged input pipe when the renderer is responsive
+
+The input ack hang monitor escalates to RendererUnresponsive only when
+its PingMainThread probe times out. When the input path is wedged but
+the renderer main thread is alive, the ping always succeeds, so the
+monitor loops monitoring -> pinging -> ping ack -> restart forever while
+dispatched input events are never received or acked. No unresponsive
+event is emitted and all input stays dead until the WebContents is
+reloaded.
+
+We observed this in a packaged Electron 45 app on macOS: after an app
+switch, the browser process forwards input (ForwardMouseEvent /
+ForwardKeyboardEvent, InputEventSentBlocking posted immediately before
+the mojo DispatchEvent) while the renderer receives nothing, its main
+thread healthy and pumping tasks, for minutes on end.
+
+Bound the loop: if several consecutive monitoring cycles complete with
+the main thread answering pings while the in-flight event count never
+decreases, report the stall through the existing
+delegate_->OnInputEventAckTimeout() path so apps get the unresponsive
+event and can recover, and reset the lost in-flight accounting so later
+events can restart the monitoring cycle.
+
+diff --git a/components/input/render_input_router.cc b/components/input/render_input_router.cc
+index e2f6675231bb0..2f8a2f7c6f16e 100644
+--- a/components/input/render_input_router.cc
++++ b/components/input/render_input_router.cc
+@@ -451,7 +451,12 @@ void RenderInputRouter::IncrementInFlightEventCount() {
+ 
+ void RenderInputRouter::DecrementInFlightEventCount(
+     blink::mojom::InputEventResultSource ack_source) {
+-  --in_flight_event_count_;
++  ping_ack_cycles_without_input_ack_ = 0;
++  // The count can be reset by the input-pipe stall handling in OnPingAck;
++  // a late ack for a dropped event must not drive it negative.
++  if (in_flight_event_count_ > 0) {
++    --in_flight_event_count_;
++  }
+   if (in_flight_event_count_ <= 0) {
+     // Cancel pending hung renderer checks since the renderer is
+     // responsive.
+@@ -476,6 +481,30 @@ void RenderInputRouter::OnPingAck() {
+   }
+ 
+   // The main thread executed the ping task. It is responsive.
++  if (in_flight_event_count_ > 0) {
++    ++ping_ack_cycles_without_input_ack_;
++  } else {
++    ping_ack_cycles_without_input_ack_ = 0;
++  }
++
++  // If several monitoring cycles pass with the main thread answering pings
++  // while input events still go un-acked, the input path is wedged rather
++  // than the renderer being hung. Report the stall so the embedder can
++  // recover (e.g. by reloading), and drop the lost in-flight accounting so
++  // later events can restart the monitoring cycle.
++  constexpr int kMaxPingAckCyclesWithoutInputAck = 3;
++  if (ping_ack_cycles_without_input_ack_ >= kMaxPingAckCyclesWithoutInputAck) {
++    ping_ack_cycles_without_input_ack_ = 0;
++    in_flight_event_count_ = 0;
++    input_event_ack_timeout_.Stop();
++    hang_monitor_timer_state_ = HangMonitorTimerState::kStopped;
++    delegate_->OnInputEventAckTimeout(
++        /* ack_timeout_ts= */ base::TimeTicks::Now());
++    // Do not add code after this since the Delegate may delete this
++    // RenderInputRouter in RendererUnresponsive.
++    return;
++  }
++
+   RestartInputEventAckTimeoutIfNecessary();
+ }
+ 
+diff --git a/components/input/render_input_router.h b/components/input/render_input_router.h
+index 9cf04c2f3a9d2..226a773bf098f 100644
+--- a/components/input/render_input_router.h
++++ b/components/input/render_input_router.h
+@@ -224,6 +224,11 @@ class COMPONENT_EXPORT(INPUT) RenderInputRouter
+ 
+   void StartInputEventAckTimeoutForTesting() { StartInputEventAckTimeout(); }
+ 
++  // Runs the ping-ack handling directly, for tests of the input-pipe stall
++  // detection: a mocked WidgetInputHandler never invokes the PingMainThread
++  // callback on its own.
++  void OnPingAckForTesting() { OnPingAck(); }
++
+  private:
+   friend content::MockRenderInputRouter;
+ 
+@@ -251,6 +256,11 @@ class COMPONENT_EXPORT(INPUT) RenderInputRouter
+   // by the renderer.
+   int in_flight_event_count_ = 0;
+ 
++  // Number of consecutive hang-monitor cycles in which the renderer main
++  // thread answered PingMainThread but no input event was acked. Used to
++  // detect an input pipe that is wedged while the renderer is responsive.
++  int ping_ack_cycles_without_input_ack_ = 0;
++
+   bool is_blocked_ = false;
+ 
+   base::OneShotTimer input_event_ack_timeout_;
+diff --git a/content/browser/renderer_host/render_widget_host_unittest.cc b/content/browser/renderer_host/render_widget_host_unittest.cc
+index 4044e56425597..70f98a71e5aeb 100644
+--- a/content/browser/renderer_host/render_widget_host_unittest.cc
++++ b/content/browser/renderer_host/render_widget_host_unittest.cc
+@@ -2062,6 +2062,79 @@ TEST_F(RenderWidgetHostTest, ShowingUnresponsiveWidgetRestartsAckTimeout) {
+   EXPECT_EQ(0, delegate_->renderer_responsive_count());
+ }
+ 
++// A wedged input pipe with a responsive renderer: the renderer main thread
++// keeps answering the PingMainThread probe while dispatched input events are
++// never acked. After several consecutive monitoring cycles the input router
++// must report the stall through the delegate's OnInputEventAckTimeout instead
++// of looping monitoring -> pinging -> ping ack forever.
++TEST_F(RenderWidgetHostTest, InputPipeStallReportedAfterConsecutivePingAcks) {
++  auto* input_router = host_->GetRenderInputRouter();
++
++  SimulateKeyboardEvent(WebInputEvent::Type::kRawKeyDown);
++  // Keep the dispatched messages alive: destroying them acks the events
++  // (DispatchedEventMessage's destructor runs the callback), which would
++  // defeat the stall scenario under test.
++  MockWidgetInputHandler::MessageVector dispatched_events =
++      host_->mock_render_input_router()->GetAndResetDispatchedMessages();
++  ASSERT_EQ(1u, dispatched_events.size());
++  EXPECT_EQ(1, input_router->in_flight_event_count());
++  for (int i = 0; i < 3; ++i) {
++    task_environment_.FastForwardBy(input::kHungRendererDelay);
++    EXPECT_FALSE(delegate_->unresponsive_timer_fired());
++    input_router->OnPingAckForTesting();
++  }
++  EXPECT_TRUE(delegate_->unresponsive_timer_fired());
++  EXPECT_TRUE(host_->IsCurrentlyUnresponsive());
++  EXPECT_EQ(0, input_router->in_flight_event_count());
++
++  // The lost in-flight accounting was reset and the monitor stopped: the
++  // unresponsive state is reported exactly once, with no new input events.
++  delegate_->reset_unresponsive_timer_fired();
++  task_environment_.FastForwardBy(input::kHungRendererDelay +
++                                  input::kHungRendererPingTimeout);
++  EXPECT_FALSE(delegate_->unresponsive_timer_fired());
++}
++
++// A renderer ack for the pending input event resets the input-pipe stall
++// accounting: only consecutive unanswered cycles count towards the threshold.
++TEST_F(RenderWidgetHostTest, InputAckResetsInputPipeStallCounter) {
++  auto* input_router = host_->GetRenderInputRouter();
++
++  SimulateKeyboardEvent(WebInputEvent::Type::kRawKeyDown);
++
++  // Two full ping cycles without an ack: below the stall threshold.
++  EXPECT_EQ(1, input_router->in_flight_event_count());
++  for (int i = 0; i < 2; ++i) {
++    task_environment_.FastForwardBy(input::kHungRendererDelay);
++    ASSERT_FALSE(delegate_->unresponsive_timer_fired());
++    input_router->OnPingAckForTesting();
++  }
++
++  // The renderer acks the pending event: the stall accounting must reset.
++  MockWidgetInputHandler::MessageVector dispatched_events =
++      host_->mock_render_input_router()->GetAndResetDispatchedMessages();
++  ASSERT_EQ(1u, dispatched_events.size());
++  ASSERT_TRUE(dispatched_events[0]->ToEvent());
++  dispatched_events[0]->ToEvent()->CallCallback(
++      blink::mojom::InputEventResultState::kConsumed);
++  EXPECT_FALSE(delegate_->unresponsive_timer_fired());
++
++  // A new event starts a fresh monitoring cycle; two more unanswered ping
++  // cycles stay below the threshold.
++  SimulateKeyboardEvent(WebInputEvent::Type::kRawKeyDown);
++  for (int i = 0; i < 2; ++i) {
++    task_environment_.FastForwardBy(input::kHungRendererDelay);
++    ASSERT_FALSE(delegate_->unresponsive_timer_fired());
++    input_router->OnPingAckForTesting();
++  }
++  EXPECT_FALSE(delegate_->unresponsive_timer_fired());
++
++  // The third consecutive cycle reports the stall.
++  task_environment_.FastForwardBy(input::kHungRendererDelay);
++  input_router->OnPingAckForTesting();
++  EXPECT_TRUE(delegate_->unresponsive_timer_fired());
++}
++
+ // Test that the hang monitor catches two input events but only one ack.
+ // This can happen if the second input event causes the renderer to hang.
+ // This test will catch a regression of crbug.com/111185.
