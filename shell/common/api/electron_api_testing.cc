@@ -8,6 +8,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -72,6 +73,11 @@
 #include <CoreFoundation/CoreFoundation.h>
 #elif BUILDFLAG(IS_WIN)
 #include <windows.h>
+
+#include "base/strings/string_util_win.h"
+#include "base/win/scoped_hstring.h"
+#include "shell/browser/notifications/notification_delegate.h"
+#include "shell/browser/notifications/win/windows_toast_notification.h"
 #endif
 
 namespace {
@@ -650,6 +656,79 @@ v8::Local<v8::Value> GetVideoPictureInPictureLayoutForTesting(
   return result.GetHandle();
 }
 
+#if BUILDFLAG(IS_WIN)
+namespace winui = ABI::Windows::UI::Notifications;
+using electron::ToastEventHandler;
+
+class ToastActivatedEventArgs final
+    : public RuntimeClass<RuntimeClassFlags<Microsoft::WRL::WinRt>,
+                          winui::IToastActivatedEventArgs> {
+ public:
+  explicit ToastActivatedEventArgs(std::wstring_view arguments)
+      : arguments_(base::win::ScopedHString::Create(arguments)) {}
+
+  IFACEMETHODIMP get_Arguments(HSTRING* value) override {
+    return WindowsDuplicateString(arguments_.get(), value);
+  }
+
+ private:
+  base::win::ScopedHString arguments_;
+};
+
+class ToastDismissedEventArgs final
+    : public RuntimeClass<RuntimeClassFlags<Microsoft::WRL::WinRt>,
+                          winui::IToastDismissedEventArgs> {
+ public:
+  IFACEMETHODIMP get_Reason(winui::ToastDismissalReason* reason) override {
+    *reason = winui::ToastDismissalReason_UserCanceled;
+    return S_OK;
+  }
+};
+
+class ToastEventProbe final : public electron::NotificationDelegate {
+ public:
+  void NotificationClick() override { events.emplace_back("click"); }
+  void NotificationClosed(const std::string& reason) override {
+    events.push_back("close:" + reason);
+  }
+
+  std::vector<std::string> events;
+  electron::WindowsToastNotification notification{this, nullptr};
+};
+
+v8::Local<v8::Promise> DispatchToastActivationForTesting(
+    v8::Isolate* isolate,
+    bool has_system_dismiss,
+    const std::u16string& arguments,
+    const std::string& dismissal_order) {
+  gin_helper::Promise<std::vector<std::string>> promise(isolate);
+  auto handle = promise.GetHandle();
+  auto probe = std::make_unique<ToastEventProbe>();
+  auto* notification = &probe->notification;
+  auto handler = Make<ToastEventHandler>(notification, has_system_dismiss);
+  auto dismissed = Make<ToastDismissedEventArgs>();
+  if (dismissal_order == "before") {
+    handler->Invoke(nullptr, dismissed.Get());
+  }
+
+  auto args = Make<ToastActivatedEventArgs>(base::AsWStringView(arguments));
+  handler->Invoke(nullptr, args.Get());
+  if (dismissal_order == "after") {
+    handler->Invoke(nullptr, dismissed.Get());
+  }
+
+  // Resolve after the notifications posted by the WinRT handler are delivered.
+  auto resolve = base::BindOnce(
+      [](gin_helper::Promise<std::vector<std::string>> promise,
+         std::unique_ptr<ToastEventProbe> probe) {
+        promise.Resolve(probe->events);
+      },
+      std::move(promise), std::move(probe));
+  content::GetUIThreadTaskRunner({})->PostTask(FROM_HERE, std::move(resolve));
+  return handle;
+}
+#endif
+
 void Initialize(v8::Local<v8::Object> exports,
                 v8::Local<v8::Value> unused,
                 v8::Local<v8::Context> context,
@@ -708,6 +787,10 @@ void Initialize(v8::Local<v8::Object> exports,
   dict.SetMethod<&SetSystemPickerStubForTesting>(
       "setSystemPickerStubForTesting");
   dict.SetMethod<&GetSystemPickerStubOpenCount>("getSystemPickerStubOpenCount");
+#if BUILDFLAG(IS_WIN)
+  dict.SetMethod<&DispatchToastActivationForTesting>(
+      "dispatchToastActivationForTesting");
+#endif
 }
 
 }  // namespace
