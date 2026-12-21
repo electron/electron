@@ -472,12 +472,18 @@ bool Converter<blink::DeviceEmulationParams>::FromV8(
   std::string screen_type;
   if (dict.Get("screenPosition", &screen_type)) {
     screen_type = base::ToLowerASCII(screen_type);
-    if (screen_type == "mobile")
+    if (screen_type == "mobile") {
       out->screen_type = blink::mojom::EmulatedScreenType::kMobile;
-    else if (screen_type == "desktop")
+      // Blink doesn't enable <meta name="viewport"> processing or text
+      // autosizing for mobile emulation on its own, so request them like
+      // DevTools' Emulation.setDeviceMetricsOverride does for mobile: true.
+      out->force_viewport_meta = true;
+      out->force_text_size_adjust = true;
+    } else if (screen_type == "desktop") {
       out->screen_type = blink::mojom::EmulatedScreenType::kDesktop;
-    else
+    } else {
       return false;
+    }
   }
 
   dict.Get("screenSize", &out->screen_size);

@@ -3419,6 +3419,29 @@ describe('webContents module', { retry: 0 }, () => {
       }).catch(() => {});
       expect(metrics).toEqual(original);
     });
+
+    it('applies the page\'s viewport meta tag when emulating a mobile screen', async () => {
+      const w = new BrowserWindow({ show: false, width: 800, height: 600 });
+      await w.loadURL(
+        'data:text/html,<meta name="viewport" content="width=device-width, initial-scale=1"><p>mobile</p>'
+      );
+      const getInnerWidth = () => w.webContents.executeJavaScript('window.innerWidth');
+
+      w.webContents.enableDeviceEmulation({
+        screenPosition: 'mobile',
+        screenSize: { width: 390, height: 844 },
+        viewSize: { width: 390, height: 844 },
+        deviceScaleFactor: 3,
+        scale: 1
+      });
+      let innerWidth = await getInnerWidth();
+      await waitUntil(async () => {
+        innerWidth = await getInnerWidth();
+        return innerWidth === 390;
+      }).catch(() => {});
+      // Without viewport meta processing the page lays out at the default 980px
+      expect(innerWidth).toBe(390);
+    });
   });
 
   describe('setImageAnimationPolicy()', { tags: ['serial'] }, () => {
