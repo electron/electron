@@ -68,6 +68,7 @@ class ElectronMenuModel : public ui::MenuModel {
     virtual bool GetAccelerator(ui::Accelerator* accelerator) const = 0;
     virtual bool ShouldRegisterAccelerator() const = 0;
     virtual bool WorksWhenHidden() const = 0;
+    virtual bool ShouldCloseMenuOnClick() const = 0;
     virtual bool IsChecked() const = 0;
     virtual bool IsEnabled() const = 0;
     virtual bool IsVisible() const = 0;
@@ -120,6 +121,7 @@ class ElectronMenuModel : public ui::MenuModel {
                                   ui::Accelerator* accelerator) const;
   bool ShouldRegisterAcceleratorAt(size_t index) const;
   bool WorksWhenHiddenAt(size_t index) const;
+  bool ShouldCloseMenuOnClickAt(size_t index) const;
 #if BUILDFLAG(IS_MAC)
   bool GetSharingItemAt(size_t index, SharingItem* item) const;
   // The SharingItem of this menu as a whole.

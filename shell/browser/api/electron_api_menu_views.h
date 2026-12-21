@@ -10,6 +10,7 @@
 #include "base/containers/flat_map.h"
 #include "gin/weak_cell.h"
 #include "shell/browser/api/electron_api_menu.h"
+#include "shell/browser/ui/views/menu_model_adapter.h"
 #include "ui/views/controls/menu/menu_runner.h"
 
 namespace electron::api {
@@ -35,8 +36,21 @@ class MenuViews : public Menu {
  private:
   void OnClosed(int32_t window_id, base::OnceClosure callback);
 
+  struct OpenPopup {
+    OpenPopup();
+    OpenPopup(OpenPopup&&);
+    OpenPopup& operator=(OpenPopup&&);
+    ~OpenPopup();
+
+    // Declared first so it outlives |runner|, whose items use it as delegate.
+    std::unique_ptr<electron::MenuModelAdapter> adapter;
+    std::unique_ptr<views::MenuRunner> runner;
+  };
+
+  static void ReleasePopup(OpenPopup popup);
+
   // window ID -> open context menu
-  base::flat_map<int32_t, std::unique_ptr<views::MenuRunner>> menu_runners_;
+  base::flat_map<int32_t, OpenPopup> open_popups_;
 
   gin::WeakCellFactory<MenuViews> weak_cell_factory_{this};
 };

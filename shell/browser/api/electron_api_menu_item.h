@@ -106,6 +106,7 @@ class MenuItem final : public gin::Wrappable<MenuItem>,
   bool GetAccelerator(ui::Accelerator* accelerator) const override;
   bool ShouldRegisterAccelerator() const override;
   bool WorksWhenHidden() const override;
+  bool ShouldCloseMenuOnClick() const override;
   bool IsChecked() const override;
   bool IsEnabled() const override;
   bool IsVisible() const override;
@@ -177,6 +178,7 @@ class MenuItem final : public gin::Wrappable<MenuItem>,
   bool visible_ = true;
   bool checked_ = false;
   bool works_when_hidden_ = true;
+  bool close_menu_on_click_ = true;
   bool register_accelerator_ = true;
   bool has_accelerator_ = false;
   std::string accelerator_string_;

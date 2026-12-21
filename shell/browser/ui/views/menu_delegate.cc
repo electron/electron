@@ -56,8 +56,19 @@ void MenuDelegate::ExecuteCommand(int id) {
 }
 
 void MenuDelegate::ExecuteCommand(int id, int mouse_event_flags) {
-  observers_.Notify(&Observer::OnBeforeExecuteCommand);
+  // Restoring focus to the window would dismiss a menu that should stay open.
+  if (id != command_keeping_menu_open_)
+    observers_.Notify(&Observer::OnBeforeExecuteCommand);
+  command_keeping_menu_open_ = -1;
   adapter_->ExecuteCommand(id, mouse_event_flags);
+}
+
+bool MenuDelegate::ShouldExecuteCommandWithoutClosingMenu(int id,
+                                                          const ui::Event& e) {
+  const bool keep_open =
+      adapter_->ShouldExecuteCommandWithoutClosingMenu(id, e);
+  command_keeping_menu_open_ = keep_open ? id : -1;
+  return keep_open;
 }
 
 bool MenuDelegate::IsTriggerableEvent(views::MenuItemView* source,
