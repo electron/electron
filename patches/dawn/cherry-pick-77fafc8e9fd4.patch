@@ -29,10 +29,10 @@ Absi32_ConstantFoldedIntoOOBVectorAccess test from the pre-image was not
 added).
 
 diff --git a/src/dawn/native/Toggles.cpp b/src/dawn/native/Toggles.cpp
-index d34a6cbb38d1b65b325e6af72a7aeeefda79807f..732312211a4585233b37421319bbe749f8acedc9 100644
+index 206069d7ad137148da8f3290d9b3c034169908f0..fb70dd20e7fdba932c195c3813bb0105144346e2 100644
 --- a/src/dawn/native/Toggles.cpp
 +++ b/src/dawn/native/Toggles.cpp
-@@ -1022,6 +1022,11 @@ static constexpr ToggleEnumAndInfoList kToggleNameAndInfoList = {{
+@@ -1017,6 +1017,11 @@ static constexpr ToggleEnumAndInfoList kToggleNameAndInfoList = {{
        "emitting OpCompositeConstruct. Works around a shader compiler bug in Qualcomm's "
        "proprietary Adreno Vulkan driver.",
        "https://crbug.com/590811404", ToggleStage::Device}},
@@ -45,10 +45,10 @@ index d34a6cbb38d1b65b325e6af72a7aeeefda79807f..732312211a4585233b37421319bbe749
      // Comment to separate the }} so it is clearer what to copy-paste to add a toggle.
  }};
 diff --git a/src/dawn/native/Toggles.h b/src/dawn/native/Toggles.h
-index cced2c4a1b63416b56b070287c4a5666beaa39c2..8e88d6a81db9c81a26cca4127d9253e38663e5ee 100644
+index 66ae73047ee1eb5ebc3cad7c6b19f4cb87b2765c..eb70cfce3df7a5283210816ccb510d050f6d4726 100644
 --- a/src/dawn/native/Toggles.h
 +++ b/src/dawn/native/Toggles.h
-@@ -243,6 +243,7 @@ enum class Toggle {
+@@ -242,6 +242,7 @@ enum class Toggle {
      VulkanGuardControlFlowConditions,
      GLLimitTextureImageUnitsTo13,
      VulkanPolyfillNestedAggregateConstruct,
@@ -84,10 +84,10 @@ index ff079c4e310900c7fbcdb0823360b50d138db53f..0b6e37b882dc4d7c8567117d4ca67ddf
      // If the size or alignment of the vertex and fragment stage immediate variables differ (e.g.,
      // the vertex shader immediates contain a vec4 and the fragment shader do not), the generated
 diff --git a/src/dawn/native/vulkan/PhysicalDeviceVk.cpp b/src/dawn/native/vulkan/PhysicalDeviceVk.cpp
-index 144f0c1090587801b608da4fe910b213a0b39894..ec08396da198cd5dd86931cbc2b5f628995ce7d4 100644
+index 7397516a6911c92b0728b3b04abbceb63e5cbc97..313f83725853d4dd4732dd089fa77be827e66e1e 100644
 --- a/src/dawn/native/vulkan/PhysicalDeviceVk.cpp
 +++ b/src/dawn/native/vulkan/PhysicalDeviceVk.cpp
-@@ -1103,6 +1103,10 @@ void PhysicalDevice::SetupBackendDeviceToggles(dawn::platform::Platform* platfor
+@@ -1093,6 +1093,10 @@ void PhysicalDevice::SetupBackendDeviceToggles(dawn::platform::Platform* platfor
          // OpCompositeConstruct instructions.
          // TODO(crbug.com/590811404): Gate this on driver version once a fixed driver is available.
          deviceToggles->Default(Toggle::VulkanPolyfillNestedAggregateConstruct, true);
@@ -99,7 +99,7 @@ index 144f0c1090587801b608da4fe910b213a0b39894..ec08396da198cd5dd86931cbc2b5f628
  
      if (IsPixel10() || IsAndroidSamsung()) {
 diff --git a/src/dawn/native/vulkan/ShaderModuleVk.cpp b/src/dawn/native/vulkan/ShaderModuleVk.cpp
-index 4f9425a2434e8a01f78a7e4cb1b4584903af8928..704bf8f07e4c11b9b2047aea3ed9a97171fc93e0 100644
+index 25cd6ba7890378521e0bf53ee7ca6e5940fe9268..a353a38e17a669ed230d0c17ca3338d4d5272bdd 100644
 --- a/src/dawn/native/vulkan/ShaderModuleVk.cpp
 +++ b/src/dawn/native/vulkan/ShaderModuleVk.cpp
 @@ -370,6 +370,7 @@ ResultOrError<ShaderModule::ModuleAndSpirv> ShaderModule::GetHandleAndSpirv(
@@ -109,7 +109,7 @@ index 4f9425a2434e8a01f78a7e4cb1b4584903af8928..704bf8f07e4c11b9b2047aea3ed9a971
 +    req.tintOptions.workarounds.polyfill_pow = GetDevice()->IsToggleEnabled(Toggle::PolyfillPow);
      req.tintOptions.workarounds.fork_explicit_layout_matrix_structs =
          GetDevice()->IsToggleEnabled(Toggle::VulkanForkExplicitLayoutMatrixStructs);
-     req.tintOptions.workarounds.disguise_transpose_matrix_multiply =
+ 
 diff --git a/src/dawn/tests/end2end/PolyfillBuiltinSimpleTests.cpp b/src/dawn/tests/end2end/PolyfillBuiltinSimpleTests.cpp
 index 9c9e70750bc83442a2792f29ce9b25fa7c6ff6e1..f78abf445cdc09e309b2fb38fc8b402f6fb81bfd 100644
 --- a/src/dawn/tests/end2end/PolyfillBuiltinSimpleTests.cpp
@@ -211,7 +211,7 @@ index 2ad8c45f7efbbfb94c4e1f7e7de9ccbbc8e8a333..a8c95c3389f77f22d46e46944af4a31d
                        D3D11Backend(),
                        D3D12Backend(),
 diff --git a/src/tint/cmd/tint/main.cc b/src/tint/cmd/tint/main.cc
-index e263766b2de515f807514402f6b3fb6036144da3..dafac6042d910e7f10477914622c341b70b01d49 100644
+index e148ebfcf22693760031c913a5634cbb2421c71d..9a5f73d3d0e5777b1aa9459ca2b4b85ab76328d9 100644
 --- a/src/tint/cmd/tint/main.cc
 +++ b/src/tint/cmd/tint/main.cc
 @@ -152,6 +152,7 @@ struct Options {
@@ -222,7 +222,7 @@ index e263766b2de515f807514402f6b3fb6036144da3..dafac6042d910e7f10477914622c341b
  
      bool dump_ir = false;
      bool enable_ir_validation_asserts = true;
-@@ -357,6 +358,10 @@ If not provided, will be inferred from input filename extension:
+@@ -356,6 +357,10 @@ If not provided, will be inferred from input filename extension:
          Default{false});
      TINT_DEFER(opts->polyfill_bool_vec_dynamic_load = *polyfill_bool_vec_dynamic_load.value);
  
@@ -233,7 +233,7 @@ index e263766b2de515f807514402f6b3fb6036144da3..dafac6042d910e7f10477914622c341b
  #if TINT_BUILD_WGSL_WRITER
      auto& minify = options.Add<BoolOption>("minify", "Minify the output WGSL", Default{false});
      TINT_DEFER(opts->wgsl_writer_options.minify = *minify.value);
-@@ -1027,6 +1032,7 @@ std::string Disassemble(const std::vector<uint32_t>& data) {
+@@ -1017,6 +1022,7 @@ std::string Disassemble(const std::vector<uint32_t>& data) {
      gen_options.workarounds.polyfill_bool_vec_dynamic_load = options.polyfill_bool_vec_dynamic_load;
      gen_options.workarounds.polyfill_nested_aggregate_construct =
          options.polyfill_nested_aggregate_construct;
@@ -241,7 +241,7 @@ index e263766b2de515f807514402f6b3fb6036144da3..dafac6042d910e7f10477914622c341b
  
      auto entry_point = inspector.GetEntryPoint(options.ep_name);
  
-@@ -1470,6 +1476,7 @@ tint::msl::writer::ArrayLengthOptions GenerateArrayLengthFromConstants(tint::cor
+@@ -1460,6 +1466,7 @@ tint::msl::writer::ArrayLengthOptions GenerateArrayLengthFromConstants(tint::cor
      gen_options.disable_robustness = !options.enable_robustness;
      gen_options.has_gl_ext_conservative_depth = options.glsl_has_conservative_depth;
      gen_options.workarounds.polyfill_bool_vec_dynamic_load = options.polyfill_bool_vec_dynamic_load;
@@ -578,7 +578,7 @@ index 7965cd2169bffa5b93010d85f75711d3115bf5a4..9ae2cb3c4dc28880a30c0dd4af6985fa
      options.version = Version(Version::Standard::kES, 3, 1);
  
 diff --git a/src/tint/lang/spirv/writer/common/options.h b/src/tint/lang/spirv/writer/common/options.h
-index 6eab4b36c75f629af77a366034b2321f92c36149..6734fe7727c19cb80d5ceab1fdf629e5605262a2 100644
+index 4e023ea683d942c294fe8a2686a1772b6ff80d3b..fa1f333c32b8ff411537442e3bb45477f489b5d4 100644
 --- a/src/tint/lang/spirv/writer/common/options.h
 +++ b/src/tint/lang/spirv/writer/common/options.h
 @@ -167,6 +167,10 @@ struct Options {
@@ -592,10 +592,10 @@ index 6eab4b36c75f629af77a366034b2321f92c36149..6734fe7727c19cb80d5ceab1fdf629e5
          /// Set to `true` to always fork non-block structures containing matrices into separate
          /// explicitly laid out types for host-shareable address spaces.
          /// Works around a shader compiler bug in Imagination/PowerVR drivers.
-@@ -204,7 +208,8 @@ struct Options {
+@@ -199,7 +203,8 @@ struct Options {
+                      guard_sample_rate_fragment_shaders,
                       fork_explicit_layout_matrix_structs,
                       guard_control_flow_conditions,
-                      disguise_transpose_matrix_multiply,
 -                     polyfill_nested_aggregate_construct);
 +                     polyfill_nested_aggregate_construct,
 +                     polyfill_pow);
@@ -603,10 +603,10 @@ index 6eab4b36c75f629af77a366034b2321f92c36149..6734fe7727c19cb80d5ceab1fdf629e5
  
      /// Any options which are controlled by the presence/absence of a vulkan extension.
 diff --git a/src/tint/lang/spirv/writer/raise/raise.cc b/src/tint/lang/spirv/writer/raise/raise.cc
-index e69352f129ceb6a878bee99baacd65fe96b03fdc..32644d4a7793ebd56028323c1649adabcdbccc02 100644
+index 1c0f66a18db2f7e85955018905a02b834f1b2b0e..b54232cc5817d245662f39fbf48a2bb89f122ef8 100644
 --- a/src/tint/lang/spirv/writer/raise/raise.cc
 +++ b/src/tint/lang/spirv/writer/raise/raise.cc
-@@ -163,6 +163,7 @@ Result<SuccessType> Raise(core::ir::Module& module, const Options& options) {
+@@ -162,6 +162,7 @@ Result<SuccessType> Raise(core::ir::Module& module, const Options& options) {
      core_polyfills.distance_scalar_float = options.workarounds.polyfill_distance_scalar_float;
      core_polyfills.subgroup_broadcast_f16 = options.workarounds.polyfill_subgroup_broadcast_f16;
      core_polyfills.saturate_as_min_max = options.workarounds.polyfill_saturate_as_min_max_f16;
@@ -615,28 +615,28 @@ index e69352f129ceb6a878bee99baacd65fe96b03fdc..32644d4a7793ebd56028323c1649adab
  
      core::ir::transform::ConversionPolyfillConfig conversion_polyfills;
 diff --git a/src/tint/lang/spirv/writer/writer_fuzz.cc b/src/tint/lang/spirv/writer/writer_fuzz.cc
-index d3bd7001d52f8d5e33fe7b50e376c03d1a97eefb..4c5d5699b951e8b4750b522a6789caa3c92509d3 100644
+index c964cb9a30f0a5b7a7d955b14c8bbb1751f2ac0f..5a499f6a99eac81e2a4dc87b1e0ba578ce6d6e77 100644
 --- a/src/tint/lang/spirv/writer/writer_fuzz.cc
 +++ b/src/tint/lang/spirv/writer/writer_fuzz.cc
-@@ -100,6 +100,7 @@ struct FuzzedOptions {
+@@ -99,6 +99,7 @@ struct FuzzedOptions {
+     bool fork_explicit_layout_matrix_structs;
      bool guard_control_flow_conditions;
-     bool disguise_transpose_matrix_multiply;
      bool polyfill_nested_aggregate_construct;
 +    bool polyfill_pow;
  
      /// Reflect the fields of this class so that it can be used by tint::ForeachField()
      TINT_REFLECT(FuzzedOptions,
-@@ -145,7 +146,8 @@ struct FuzzedOptions {
+@@ -143,7 +144,8 @@ struct FuzzedOptions {
+                  guard_sample_rate_fragment_shaders,
                   fork_explicit_layout_matrix_structs,
                   guard_control_flow_conditions,
-                  disguise_transpose_matrix_multiply,
 -                 polyfill_nested_aggregate_construct);
 +                 polyfill_nested_aggregate_construct,
 +                 polyfill_pow);
      TINT_REFLECT_HASH_CODE(FuzzedOptions);
  };
  
-@@ -385,6 +387,7 @@ Result<SuccessType> IRFuzzer(core::ir::Module& module,
+@@ -383,6 +385,7 @@ Result<SuccessType> IRFuzzer(core::ir::Module& module,
          fuzzed_options.guard_sample_rate_fragment_shaders;
      options.workarounds.polyfill_nested_aggregate_construct =
          fuzzed_options.polyfill_nested_aggregate_construct;

@@ -91,10 +91,10 @@ index 4f9f1d22ab2f3c9102a82e6b530003e2ae772a5c..f0c8d8fcbd40041a56b400ff85b4bcb5
  CombinedLimits ApplyLimitTiers(const CombinedLimits& limits);
  
 diff --git a/src/dawn/native/Toggles.cpp b/src/dawn/native/Toggles.cpp
-index f6e6776b5221aaff24500d3d4194e1b302902c50..3dbe80e605ff1a995c2de80683865ade76b32408 100644
+index 5794c6d8d2b74c6601c4e3e3ba805825ba8898c4..7a7f3c76e57a9c153a9a4043f30f481ff8b42236 100644
 --- a/src/dawn/native/Toggles.cpp
 +++ b/src/dawn/native/Toggles.cpp
-@@ -1004,6 +1004,11 @@ static constexpr ToggleEnumAndInfoList kToggleNameAndInfoList = {{
+@@ -999,6 +999,11 @@ static constexpr ToggleEnumAndInfoList kToggleNameAndInfoList = {{
        "Guard dynamic control-flow conditions (If, BreakIf, Switch) with a non-constant zero "
        "immediate to work around a Mali CodeGenPrepare bug.",
        "https://crbug.com/589368929", ToggleStage::Device}},
@@ -107,10 +107,10 @@ index f6e6776b5221aaff24500d3d4194e1b302902c50..3dbe80e605ff1a995c2de80683865ade
      // Comment to separate the }} so it is clearer what to copy-paste to add a toggle.
  }};
 diff --git a/src/dawn/native/Toggles.h b/src/dawn/native/Toggles.h
-index 02212b5b3140e9a91e7b723d86f79cf998a2ace5..8ee36861dbc05b7f770ca2ab30c359c47bdc6be7 100644
+index c90648a631b6e14d7a0e35c6851f1f52a3c3e305..b46ed92be0b16187cd6947370b200c46a13ab121 100644
 --- a/src/dawn/native/Toggles.h
 +++ b/src/dawn/native/Toggles.h
-@@ -240,6 +240,7 @@ enum class Toggle {
+@@ -239,6 +239,7 @@ enum class Toggle {
      GLLimitStorageBufferKeyLength,
      VulkanForkExplicitLayoutMatrixStructs,
      VulkanGuardControlFlowConditions,

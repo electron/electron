@@ -189,6 +189,7 @@ cherry-pick-c8449108a0ed.patch
 cherry-pick-db4fe6fb90a9.patch
 cherry-pick-82a730ca3699.patch
 cherry-pick-9d4eca8ca759.patch
+cherry-pick-22924b20892f.patch
 cherry-pick-ae56f8394aa3.patch
 cherry-pick-8fcd65696297.patch
 cherry-pick-7b99dd29ba26.patch
@@ -353,6 +354,7 @@ cherry-pick-f297709294b0.patch
 cherry-pick-e8371ce99585.patch
 cherry-pick-2ccad2ee934a.patch
 feat_notify_webcontentsobserver_when_a_renderwidgethost_is_created.patch
+cherry-pick-f83c1d99615a.patch
 cherry-pick-a1d8363fa687.patch
 cherry-pick-4deeaf272eb1.patch
 cherry-pick-2b913803f1f9.patch
@@ -387,6 +389,7 @@ cherry-pick-e3366659d530.patch
 cherry-pick-2a6131123038.patch
 cherry-pick-ac55f71103d5.patch
 cherry-pick-ed1329bff795.patch
+cherry-pick-af8d03a73995.patch
 cherry-pick-4e6eccdc567f.patch
 cherry-pick-9aaed2d9d2b6.patch
 cherry-pick-8381cc9b6f7c.patch

@@ -197,10 +197,10 @@ index 2f190505658a98e2aa6256e3a71dde14a3fc7434..b08e3657ea56437e34a9e132004ecde1
                  physicalDevices.push_back(physicalDevice);
              }
 diff --git a/src/dawn/native/vulkan/PhysicalDeviceVk.cpp b/src/dawn/native/vulkan/PhysicalDeviceVk.cpp
-index 888aeea9e03e02f5cdafd20fa9eb6b8debdfbf2d..85deafab0755180d5b85f673f05bd70f88fc1402 100644
+index 97707c5940900d3de4932edff7a3455ac644d12c..c5b751800db3e1a9c1879cc5200ba403425a6897 100644
 --- a/src/dawn/native/vulkan/PhysicalDeviceVk.cpp
 +++ b/src/dawn/native/vulkan/PhysicalDeviceVk.cpp
-@@ -943,9 +943,9 @@ MaybeError PhysicalDevice::InitializeSupportedLimitsInternal(wgpu::FeatureLevel
+@@ -933,9 +933,9 @@ MaybeError PhysicalDevice::InitializeSupportedLimitsInternal(wgpu::FeatureLevel
  
      limits->v1.maxBufferSize = kAssumedMaxBufferSize;
      if (mDeviceInfo.HasExt(DeviceExt::Maintenance4)) {
@@ -212,7 +212,7 @@ index 888aeea9e03e02f5cdafd20fa9eb6b8debdfbf2d..85deafab0755180d5b85f673f05bd70f
      }
  
      // OpArrayLength returns 0 for buffers >= 2GB for some NVIDIA devices.
-@@ -1841,6 +1841,12 @@ void PhysicalDevice::PopulateBackendProperties(UnpackedPtr<AdapterInfo>& info,
+@@ -1821,6 +1821,12 @@ void PhysicalDevice::PopulateBackendProperties(UnpackedPtr<AdapterInfo>& info,
      if (auto* vkProperties = info.Get<AdapterPropertiesVk>()) {
          vkProperties->driverVersion = mDeviceInfo.properties.driverVersion;
      }
@@ -258,10 +258,10 @@ index e82cd06290b4dbbfade028b7057d1253f66fbaed..3859eeb6165223b52e716717ff416f37
  ExternalImageDescriptorOpaqueFD::ExternalImageDescriptorOpaqueFD()
      : ExternalImageDescriptorFD(ExternalImageType::OpaqueFD) {}
 diff --git a/src/dawn/native/vulkan/VulkanInfo.cpp b/src/dawn/native/vulkan/VulkanInfo.cpp
-index a6bdaf25bf74e882f71bbe6f59e69fd8aaee6725..18198f1f699d62c9c2873cc2bfe6a46b393f994c 100644
+index 11d6df9e5f3810723a92084113eac64a436bfc9f..93042c81f2e0805d7aeeed4b7ec9a59deda98ba4 100644
 --- a/src/dawn/native/vulkan/VulkanInfo.cpp
 +++ b/src/dawn/native/vulkan/VulkanInfo.cpp
-@@ -307,7 +307,8 @@ ResultOrError<VulkanDeviceInfo> GatherDeviceInfo(const PhysicalDevice& device) {
+@@ -256,7 +256,8 @@ ResultOrError<VulkanDeviceInfo> GatherDeviceInfo(const PhysicalDevice& device) {
      properties2.pNext = nullptr;
      PNextChainBuilder propertiesChain(&properties2);
  
@@ -271,7 +271,7 @@ index a6bdaf25bf74e882f71bbe6f59e69fd8aaee6725..18198f1f699d62c9c2873cc2bfe6a46b
                          VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_3_PROPERTIES);
  
      featuresChain.Add(&info._16BitStorageFeatures,
-@@ -355,7 +356,7 @@ ResultOrError<VulkanDeviceInfo> GatherDeviceInfo(const PhysicalDevice& device) {
+@@ -304,7 +305,7 @@ ResultOrError<VulkanDeviceInfo> GatherDeviceInfo(const PhysicalDevice& device) {
      }
  
      if (info.extensions[DeviceExt::Maintenance4]) {
@@ -280,7 +280,7 @@ index a6bdaf25bf74e882f71bbe6f59e69fd8aaee6725..18198f1f699d62c9c2873cc2bfe6a46b
                              VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_4_PROPERTIES);
      }
  
-@@ -429,7 +430,7 @@ ResultOrError<VulkanDeviceInfo> GatherDeviceInfo(const PhysicalDevice& device) {
+@@ -378,7 +379,7 @@ ResultOrError<VulkanDeviceInfo> GatherDeviceInfo(const PhysicalDevice& device) {
      }
  
      if (info.extensions[DeviceExt::Maintenance5]) {
@@ -290,10 +290,10 @@ index a6bdaf25bf74e882f71bbe6f59e69fd8aaee6725..18198f1f699d62c9c2873cc2bfe6a46b
      }
  
 diff --git a/src/dawn/native/vulkan/VulkanInfo.h b/src/dawn/native/vulkan/VulkanInfo.h
-index a9bc461e27f7f43b44b938a5565ce625702ade7d..1156cccd844575dd1ac3f4a2b61c4a31ea38a375 100644
+index d705eed8bca69b49294dfbace60b315c6c178e13..d5bd7e22f199ab2b6c41fe9b2aebd0534ab8e4f1 100644
 --- a/src/dawn/native/vulkan/VulkanInfo.h
 +++ b/src/dawn/native/vulkan/VulkanInfo.h
-@@ -93,17 +93,18 @@ struct VulkanDeviceKnobs {
+@@ -92,17 +92,18 @@ struct VulkanDeviceKnobs {
  
  struct VulkanDeviceInfo : VulkanDeviceKnobs {
      VkPhysicalDeviceProperties properties;
@@ -316,10 +316,10 @@ index a9bc461e27f7f43b44b938a5565ce625702ade7d..1156cccd844575dd1ac3f4a2b61c4a31
  
      std::vector<VkQueueFamilyProperties> queueFamilies;
 diff --git a/src/dawn/tests/BUILD.gn b/src/dawn/tests/BUILD.gn
-index 2a8fb89eef4964a2bececcdb0c264dd5a3c8c477..e5617b778460b7705ad58a0847dca06e9c2584bf 100644
+index c4f53ac9678eefbb7c11076bddc35fb2714af832..cae4b3c4db63fe31c875943fb837d7cd23fd321e 100644
 --- a/src/dawn/tests/BUILD.gn
 +++ b/src/dawn/tests/BUILD.gn
-@@ -593,7 +593,6 @@ source_set("end2end_tests_sources") {
+@@ -592,7 +592,6 @@ source_set("end2end_tests_sources") {
      "end2end/AdapterFormatCapabilitiesVkTests.cpp",
      "end2end/AdapterPropertiesD3DTests.cpp",
      "end2end/AdapterPropertiesDrmTests.cpp",
@@ -327,7 +327,7 @@ index 2a8fb89eef4964a2bececcdb0c264dd5a3c8c477..e5617b778460b7705ad58a0847dca06e
      "end2end/ArchTierLimitsExhaustive.cpp",
      "end2end/BasicTests.cpp",
      "end2end/BindGroupTests.cpp",
-@@ -768,7 +767,10 @@ source_set("end2end_tests_sources") {
+@@ -766,7 +765,10 @@ source_set("end2end_tests_sources") {
    }
  
    if (dawn_enable_vulkan) {
@@ -340,7 +340,7 @@ index 2a8fb89eef4964a2bececcdb0c264dd5a3c8c477..e5617b778460b7705ad58a0847dca06e
  
    if (dawn_enable_webgpu_on_webgpu) {
 diff --git a/src/dawn/tests/CMakeLists.txt b/src/dawn/tests/CMakeLists.txt
-index d1ee6e1ce8cd8f63f1abe0fc29dad15f6245bfc6..fb195734ede73ced3c1321a08c0b48bb7a6b270a 100644
+index 9b9a5db895388e5b34186c4a638a13e0fc605ede..f43d9fd73bbf03e58f54245c5ff684723331180d 100644
 --- a/src/dawn/tests/CMakeLists.txt
 +++ b/src/dawn/tests/CMakeLists.txt
 @@ -97,7 +97,6 @@ set(end2end_sources
@@ -351,7 +351,7 @@ index d1ee6e1ce8cd8f63f1abe0fc29dad15f6245bfc6..fb195734ede73ced3c1321a08c0b48bb
      "end2end/AdapterPropertiesDrmTests.cpp"
      "end2end/ArchTierLimitsExhaustive.cpp"
      "end2end/BasicTests.cpp"
-@@ -295,6 +294,7 @@ endif()
+@@ -294,6 +293,7 @@ endif()
  if (DAWN_ENABLE_VULKAN)
      list(APPEND end2end_sources
          "end2end/AllocatorMemoryInstrumentationTests.cpp"

@@ -35,10 +35,10 @@ bool-vector polyfill tests; the unrelated ConstantOOBIndex/NegativeIndex
 robustness tests from the upstream pre-image were not added.
 
 diff --git a/src/dawn/native/Toggles.cpp b/src/dawn/native/Toggles.cpp
-index 3dbe80e605ff1a995c2de80683865ade76b32408..b6628ffcd4ed710547d9302d7833d0a308c2b1bb 100644
+index 7a7f3c76e57a9c153a9a4043f30f481ff8b42236..1a32f7df01a36bfdd146b4717dbdcf05e5dfe314 100644
 --- a/src/dawn/native/Toggles.cpp
 +++ b/src/dawn/native/Toggles.cpp
-@@ -961,6 +961,11 @@ static constexpr ToggleEnumAndInfoList kToggleNameAndInfoList = {{
+@@ -956,6 +956,11 @@ static constexpr ToggleEnumAndInfoList kToggleNameAndInfoList = {{
        "Backend will automatically map the buffer when it's not in use by GPU, to allow "
        "front-end's MapAsync and Unmap calls to become cheap without acquiring any lock internally.",
        "https://crbug.com/dawn/481158754", ToggleStage::Device}},
@@ -51,11 +51,11 @@ index 3dbe80e605ff1a995c2de80683865ade76b32408..b6628ffcd4ed710547d9302d7833d0a3
       {"polyfill_bool_vec_dynamic_store",
        "Workaround a driver bug on some Intel GPUs where dynamic component stores on "
 diff --git a/src/dawn/native/Toggles.h b/src/dawn/native/Toggles.h
-index 8ee36861dbc05b7f770ca2ab30c359c47bdc6be7..1bb49ede61dda96a4b52d999ba2c69bfbf2fb4f4 100644
+index b46ed92be0b16187cd6947370b200c46a13ab121..72f3020ff5198d162ab6317cde0006d8c351b26d 100644
 --- a/src/dawn/native/Toggles.h
 +++ b/src/dawn/native/Toggles.h
-@@ -232,6 +232,7 @@ enum class Toggle {
-     VulkanDisguiseTransposeMatrixMultiply,
+@@ -231,6 +231,7 @@ enum class Toggle {
+     GLDefer,
      DisableTransientAttachment,
      AutoMapBackendBuffer,
 +    PolyfillBoolVecDynamicLoad,
@@ -93,10 +93,10 @@ index d3d80ab8dedb38320dea22d2040315a8b9e8a508..ff079c4e310900c7fbcdb0823360b50d
          GetDevice()->IsToggleEnabled(Toggle::GLLimitStorageBufferKeyLength);
  
 diff --git a/src/dawn/native/vulkan/PhysicalDeviceVk.cpp b/src/dawn/native/vulkan/PhysicalDeviceVk.cpp
-index 88371d38cc64b03c74360e25ae81b57b45de7445..13ca8a438dd532b5cfb3dade2f427fe890d883d1 100644
+index 58f0ad4e05f60a87091170097e5be1adc9acfc40..6a5c83bb3a318dc90cda54d977c299ee0376265b 100644
 --- a/src/dawn/native/vulkan/PhysicalDeviceVk.cpp
 +++ b/src/dawn/native/vulkan/PhysicalDeviceVk.cpp
-@@ -1093,6 +1093,11 @@ void PhysicalDevice::SetupBackendDeviceToggles(dawn::platform::Platform* platfor
+@@ -1083,6 +1083,11 @@ void PhysicalDevice::SetupBackendDeviceToggles(dawn::platform::Platform* platfor
          deviceToggles->Default(Toggle::VulkanSampleCompareDepthCubeArrayWorkaround, true);
          // crbug.com/469328925
          deviceToggles->Default(Toggle::VulkanSampleCompare2DWorkaround, true);
@@ -109,7 +109,7 @@ index 88371d38cc64b03c74360e25ae81b57b45de7445..13ca8a438dd532b5cfb3dade2f427fe8
  
      if (IsPixel10() || IsAndroidSamsung()) {
 diff --git a/src/dawn/native/vulkan/ShaderModuleVk.cpp b/src/dawn/native/vulkan/ShaderModuleVk.cpp
-index 5e2babbde49ff30bc0be577b9c02e1b09fcd962b..9bf5170c05798027545ff556f436bffbed2514cd 100644
+index ed111b92321e048341ce9a616cc143f343a54661..0ed0b395503b8aecfd50501531f908466d1e7895 100644
 --- a/src/dawn/native/vulkan/ShaderModuleVk.cpp
 +++ b/src/dawn/native/vulkan/ShaderModuleVk.cpp
 @@ -364,6 +364,8 @@ ResultOrError<ShaderModule::ModuleAndSpirv> ShaderModule::GetHandleAndSpirv(
@@ -201,7 +201,7 @@ index d83e09e5af76ce48f4468d4bd3370cc06b0a4f77..9c9e70750bc83442a2792f29ce9b25fa
  }  // anonymous namespace
  }  // namespace dawn
 diff --git a/src/tint/cmd/tint/main.cc b/src/tint/cmd/tint/main.cc
-index 2d8a8c6c869844ea2e76e87794c25d59af143cb4..c51f656c02c33118fa71576ab948dd99351ee67f 100644
+index febe2447208d16ffd02d2a3ac19d8014091b28e3..5ab653df0d7ebf0a8fb2d6c8ac399a21c6e3231c 100644
 --- a/src/tint/cmd/tint/main.cc
 +++ b/src/tint/cmd/tint/main.cc
 @@ -151,6 +151,7 @@ struct Options {
@@ -212,7 +212,7 @@ index 2d8a8c6c869844ea2e76e87794c25d59af143cb4..c51f656c02c33118fa71576ab948dd99
  
      bool dump_ir = false;
      bool enable_ir_validation_asserts = true;
-@@ -349,6 +350,12 @@ If not provided, will be inferred from input filename extension:
+@@ -348,6 +349,12 @@ If not provided, will be inferred from input filename extension:
      auto& rename_all = options.Add<BoolOption>("rename-all", "Renames all symbols", Default{false});
      TINT_DEFER(opts->rename_all = *rename_all.value);
  
@@ -225,15 +225,15 @@ index 2d8a8c6c869844ea2e76e87794c25d59af143cb4..c51f656c02c33118fa71576ab948dd99
  #if TINT_BUILD_WGSL_WRITER
      auto& minify = options.Add<BoolOption>("minify", "Minify the output WGSL", Default{false});
      TINT_DEFER(opts->wgsl_writer_options.minify = *minify.value);
-@@ -1008,6 +1015,7 @@ std::string Disassemble(const std::vector<uint32_t>& data) {
+@@ -998,6 +1005,7 @@ std::string Disassemble(const std::vector<uint32_t>& data) {
+     gen_options.disable_workgroup_init = options.disable_workgroup_init;
+     gen_options.extensions.use_storage_input_output_16 = options.use_storage_input_output_16;
      gen_options.spirv_version = options.spirv_version;
-     gen_options.workarounds.disguise_transpose_matrix_multiply =
-         options.disguise_transpose_matrix_multiply;
 +    gen_options.workarounds.polyfill_bool_vec_dynamic_load = options.polyfill_bool_vec_dynamic_load;
  
      auto entry_point = inspector.GetEntryPoint(options.ep_name);
  
-@@ -1450,6 +1458,7 @@ tint::msl::writer::ArrayLengthOptions GenerateArrayLengthFromConstants(tint::cor
+@@ -1440,6 +1448,7 @@ tint::msl::writer::ArrayLengthOptions GenerateArrayLengthFromConstants(tint::cor
      gen_options.entry_point_name = options.ep_name;
      gen_options.disable_robustness = !options.enable_robustness;
      gen_options.has_gl_ext_conservative_depth = options.glsl_has_conservative_depth;
@@ -829,7 +829,7 @@ index 610de17ffc4b9fb1bdb9cfd8af893a31df1dce0e..432ee64899b17c6932e27bec2cfef652
  }  // namespace
  }  // namespace tint::spirv::writer
 diff --git a/src/tint/lang/spirv/writer/common/options.h b/src/tint/lang/spirv/writer/common/options.h
-index e5c7b7e0ea70b861c1e67db1b52a57a167adc244..9d940f50c602522b013514368aaedd223a5a83ee 100644
+index 246e65cef64578625ba06674413748fa89839ae7..f0f660a1ab490743d316f0b40cdefb0515ae1e46 100644
 --- a/src/tint/lang/spirv/writer/common/options.h
 +++ b/src/tint/lang/spirv/writer/common/options.h
 @@ -150,6 +150,10 @@ struct Options {
@@ -843,7 +843,7 @@ index e5c7b7e0ea70b861c1e67db1b52a57a167adc244..9d940f50c602522b013514368aaedd22
          /// Set to `true` to polyfill dynamic component stores on boolean vectors with a branchless
          /// select-based whole vector write operation.
          bool polyfill_bool_vec_dynamic_store = false;
-@@ -189,6 +193,7 @@ struct Options {
+@@ -185,6 +189,7 @@ struct Options {
                       collapse_subgroup_min_max,
                       replace_workgroup_atomic_store_with_exchange,
                       replace_unsigned_compare_zero,
@@ -852,7 +852,7 @@ index e5c7b7e0ea70b861c1e67db1b52a57a167adc244..9d940f50c602522b013514368aaedd22
                       guard_sample_rate_fragment_shaders,
                       fork_explicit_layout_matrix_structs,
 diff --git a/src/tint/lang/spirv/writer/raise/raise.cc b/src/tint/lang/spirv/writer/raise/raise.cc
-index 765fb97258fcf83cdc99225afa7a877e34c38d00..48df20891d8c02efb7014ee08f79b267a06f596d 100644
+index d80290be8a7f61b8a97c0a4742959235bffa9ba0..8e7a4227d1d56399c058445c402d208924e2af74 100644
 --- a/src/tint/lang/spirv/writer/raise/raise.cc
 +++ b/src/tint/lang/spirv/writer/raise/raise.cc
 @@ -41,6 +41,7 @@
@@ -863,7 +863,7 @@ index 765fb97258fcf83cdc99225afa7a877e34c38d00..48df20891d8c02efb7014ee08f79b267
  #include "src/tint/lang/core/ir/transform/polyfill_bool_vector_dynamic_stores.h"
  #include "src/tint/lang/core/ir/transform/prepare_immediate_data.h"
  #include "src/tint/lang/core/ir/transform/preserve_padding.h"
-@@ -233,6 +234,12 @@ Result<SuccessType> Raise(core::ir::Module& module, const Options& options) {
+@@ -232,6 +233,12 @@ Result<SuccessType> Raise(core::ir::Module& module, const Options& options) {
          TINT_CHECK_RESULT(core::ir::transform::CollapseSubgroupMinMax(module));
      }
  
@@ -877,7 +877,7 @@ index 765fb97258fcf83cdc99225afa7a877e34c38d00..48df20891d8c02efb7014ee08f79b267
          TINT_CHECK_RESULT(core::ir::transform::PolyfillBoolVectorDynamicStores(module));
      }
 diff --git a/src/tint/lang/spirv/writer/writer_fuzz.cc b/src/tint/lang/spirv/writer/writer_fuzz.cc
-index c6b890dcac8135c5224534f69e687422f3b834a1..9384deab93d573f04213ad54bd5f7ea060bfda49 100644
+index 5b56af0cbac1d884fe72409b666e5906b6112dd9..7c05136236ffb7af0316b09addaf4d7c15080992 100644
 --- a/src/tint/lang/spirv/writer/writer_fuzz.cc
 +++ b/src/tint/lang/spirv/writer/writer_fuzz.cc
 @@ -93,6 +93,7 @@ struct FuzzedOptions {
@@ -888,7 +888,7 @@ index c6b890dcac8135c5224534f69e687422f3b834a1..9384deab93d573f04213ad54bd5f7ea0
      bool polyfill_bool_vec_dynamic_store;
      bool guard_sample_rate_fragment_shaders;
      bool fork_explicit_layout_matrix_structs;
-@@ -137,6 +138,7 @@ struct FuzzedOptions {
+@@ -136,6 +137,7 @@ struct FuzzedOptions {
                   collapse_subgroup_min_max,
                   replace_workgroup_atomic_store_with_exchange,
                   replace_unsigned_compare_zero,
@@ -896,7 +896,7 @@ index c6b890dcac8135c5224534f69e687422f3b834a1..9384deab93d573f04213ad54bd5f7ea0
                   polyfill_bool_vec_dynamic_store,
                   guard_sample_rate_fragment_shaders,
                   fork_explicit_layout_matrix_structs,
-@@ -373,6 +375,8 @@ Result<SuccessType> IRFuzzer(core::ir::Module& module,
+@@ -371,6 +373,8 @@ Result<SuccessType> IRFuzzer(core::ir::Module& module,
          fuzzed_options.replace_workgroup_atomic_store_with_exchange;
      options.workarounds.replace_unsigned_compare_zero =
          fuzzed_options.replace_unsigned_compare_zero;

@@ -98,7 +98,7 @@ index b5df922c3871fc68537fd755dc0ff0b0e0f2130a..07f88e2644b04730e3bbb791b080b44b
      GLint getLevelZeroWidth() const;
      GLint getLevelZeroHeight() const;
 diff --git a/src/libANGLE/renderer/d3d/d3d11/StateManager11.cpp b/src/libANGLE/renderer/d3d/d3d11/StateManager11.cpp
-index 24a1a3f964cd8ed14fb4291df61043a57e63fed8..6f9c30a76d01fa59353e801bf143a5b3c6d7b506 100644
+index 62b10aecdd2cfa9dcf3e959d303e54b5674d5b1e..a87b60a1e5acca9cb18bbf760e6abe1f807ee49c 100644
 --- a/src/libANGLE/renderer/d3d/d3d11/StateManager11.cpp
 +++ b/src/libANGLE/renderer/d3d/d3d11/StateManager11.cpp
 @@ -2865,7 +2865,9 @@ bool StateManager11::syncIndexBuffer(ID3D11Buffer *buffer,

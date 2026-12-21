@@ -29,10 +29,10 @@ ExcessiveArraySizeWithScalarStores test and the new
 NestedStructConstructInSwitch test.
 
 diff --git a/src/dawn/native/Toggles.cpp b/src/dawn/native/Toggles.cpp
-index b6628ffcd4ed710547d9302d7833d0a308c2b1bb..cdd6f11fc8d57e61e5e511571cd60dfb4c73ac6c 100644
+index 1a32f7df01a36bfdd146b4717dbdcf05e5dfe314..cc7184989759d020f56e685298f2dc359c1067c8 100644
 --- a/src/dawn/native/Toggles.cpp
 +++ b/src/dawn/native/Toggles.cpp
-@@ -1014,6 +1014,12 @@ static constexpr ToggleEnumAndInfoList kToggleNameAndInfoList = {{
+@@ -1009,6 +1009,12 @@ static constexpr ToggleEnumAndInfoList kToggleNameAndInfoList = {{
        "Limit maxSampledTexturesPerShaderStage and maxSamplersPerShaderStage to 13, and reject "
        "shaders using more than 13 GL texture image units. Works around a PowerVR driver bug.",
        "https://crbug.com/580872855", ToggleStage::Adapter}},
@@ -46,10 +46,10 @@ index b6628ffcd4ed710547d9302d7833d0a308c2b1bb..cdd6f11fc8d57e61e5e511571cd60dfb
      // Comment to separate the }} so it is clearer what to copy-paste to add a toggle.
  }};
 diff --git a/src/dawn/native/Toggles.h b/src/dawn/native/Toggles.h
-index 1bb49ede61dda96a4b52d999ba2c69bfbf2fb4f4..cced2c4a1b63416b56b070287c4a5666beaa39c2 100644
+index 72f3020ff5198d162ab6317cde0006d8c351b26d..66ae73047ee1eb5ebc3cad7c6b19f4cb87b2765c 100644
 --- a/src/dawn/native/Toggles.h
 +++ b/src/dawn/native/Toggles.h
-@@ -242,6 +242,7 @@ enum class Toggle {
+@@ -241,6 +241,7 @@ enum class Toggle {
      VulkanForkExplicitLayoutMatrixStructs,
      VulkanGuardControlFlowConditions,
      GLLimitTextureImageUnitsTo13,
@@ -58,10 +58,10 @@ index 1bb49ede61dda96a4b52d999ba2c69bfbf2fb4f4..cced2c4a1b63416b56b070287c4a5666
      EnumCount,
      InvalidEnum = EnumCount,
 diff --git a/src/dawn/native/vulkan/PhysicalDeviceVk.cpp b/src/dawn/native/vulkan/PhysicalDeviceVk.cpp
-index 13ca8a438dd532b5cfb3dade2f427fe890d883d1..dbd4790c4be61423c4bfac81b3bbb141fab0f8c2 100644
+index 6a5c83bb3a318dc90cda54d977c299ee0376265b..6f4757553cab758292c6f3a14aa23ea59f329d58 100644
 --- a/src/dawn/native/vulkan/PhysicalDeviceVk.cpp
 +++ b/src/dawn/native/vulkan/PhysicalDeviceVk.cpp
-@@ -1098,6 +1098,11 @@ void PhysicalDevice::SetupBackendDeviceToggles(dawn::platform::Platform* platfor
+@@ -1088,6 +1088,11 @@ void PhysicalDevice::SetupBackendDeviceToggles(dawn::platform::Platform* platfor
          // of boolean vectors.
          // TODO(crbug.com/587337006): Gate this on driver version once a fixed driver is available.
          deviceToggles->Default(Toggle::PolyfillBoolVecDynamicLoad, true);
@@ -74,7 +74,7 @@ index 13ca8a438dd532b5cfb3dade2f427fe890d883d1..dbd4790c4be61423c4bfac81b3bbb141
  
      if (IsPixel10() || IsAndroidSamsung()) {
 diff --git a/src/dawn/native/vulkan/ShaderModuleVk.cpp b/src/dawn/native/vulkan/ShaderModuleVk.cpp
-index 9bf5170c05798027545ff556f436bffbed2514cd..4f9425a2434e8a01f78a7e4cb1b4584903af8928 100644
+index 0ed0b395503b8aecfd50501531f908466d1e7895..25cd6ba7890378521e0bf53ee7ca6e5940fe9268 100644
 --- a/src/dawn/native/vulkan/ShaderModuleVk.cpp
 +++ b/src/dawn/native/vulkan/ShaderModuleVk.cpp
 @@ -368,6 +368,8 @@ ResultOrError<ShaderModule::ModuleAndSpirv> ShaderModule::GetHandleAndSpirv(
@@ -85,7 +85,7 @@ index 9bf5170c05798027545ff556f436bffbed2514cd..4f9425a2434e8a01f78a7e4cb1b45849
 +        GetDevice()->IsToggleEnabled(Toggle::VulkanPolyfillNestedAggregateConstruct);
      req.tintOptions.workarounds.fork_explicit_layout_matrix_structs =
          GetDevice()->IsToggleEnabled(Toggle::VulkanForkExplicitLayoutMatrixStructs);
-     req.tintOptions.workarounds.disguise_transpose_matrix_multiply =
+ 
 diff --git a/src/dawn/tests/end2end/ShaderTests.cpp b/src/dawn/tests/end2end/ShaderTests.cpp
 index f6e5406067eea90710375e6b317b745cf49f9059..2ad8c45f7efbbfb94c4e1f7e7de9ccbbc8e8a333 100644
 --- a/src/dawn/tests/end2end/ShaderTests.cpp
@@ -141,20 +141,20 @@ index f6e5406067eea90710375e6b317b745cf49f9059..2ad8c45f7efbbfb94c4e1f7e7de9ccbb
                        D3D11Backend(),
                        D3D12Backend(),
 diff --git a/src/tint/cmd/tint/main.cc b/src/tint/cmd/tint/main.cc
-index c51f656c02c33118fa71576ab948dd99351ee67f..e263766b2de515f807514402f6b3fb6036144da3 100644
+index 5ab653df0d7ebf0a8fb2d6c8ac399a21c6e3231c..e148ebfcf22693760031c913a5634cbb2421c71d 100644
 --- a/src/tint/cmd/tint/main.cc
 +++ b/src/tint/cmd/tint/main.cc
-@@ -169,6 +169,7 @@ struct Options {
+@@ -168,6 +168,7 @@ struct Options {
+ 
  #if TINT_BUILD_SPV_WRITER
      bool use_storage_input_output_16 = true;
-     bool disguise_transpose_matrix_multiply = false;
 +    bool polyfill_nested_aggregate_construct = false;
      tint::spirv::writer::SpvVersion spirv_version = tint::spirv::writer::SpvVersion::kSpv13;
  
      std::unordered_set<tint::BindingPoint> ycbcr_bindings;
-@@ -478,6 +479,14 @@ violations that may be produced)",
-     TINT_DEFER(opts->disguise_transpose_matrix_multiply =
-                    *disguise_transpose_matrix_multiply.value);
+@@ -470,6 +471,14 @@ violations that may be produced)",
+                                 "Use the StorageInputOutput16 SPIR-V capability", Default{true});
+     TINT_DEFER(opts->use_storage_input_output_16 = *use_storage_input_output_16.value);
  
 +    auto& polyfill_nested_aggregate_construct = options.Add<BoolOption>(
 +        "polyfill-nested-aggregate-construct",
@@ -167,9 +167,9 @@ index c51f656c02c33118fa71576ab948dd99351ee67f..e263766b2de515f807514402f6b3fb60
      tint::Vector<EnumName<tint::spirv::writer::SpvVersion>, 2> version_enum_names{
          EnumName(tint::spirv::writer::SpvVersion::kSpv13, "1.3"),
          EnumName(tint::spirv::writer::SpvVersion::kSpv14, "1.4"),
-@@ -1016,6 +1025,8 @@ std::string Disassemble(const std::vector<uint32_t>& data) {
-     gen_options.workarounds.disguise_transpose_matrix_multiply =
-         options.disguise_transpose_matrix_multiply;
+@@ -1006,6 +1015,8 @@ std::string Disassemble(const std::vector<uint32_t>& data) {
+     gen_options.extensions.use_storage_input_output_16 = options.use_storage_input_output_16;
+     gen_options.spirv_version = options.spirv_version;
      gen_options.workarounds.polyfill_bool_vec_dynamic_load = options.polyfill_bool_vec_dynamic_load;
 +    gen_options.workarounds.polyfill_nested_aggregate_construct =
 +        options.polyfill_nested_aggregate_construct;
@@ -177,7 +177,7 @@ index c51f656c02c33118fa71576ab948dd99351ee67f..e263766b2de515f807514402f6b3fb60
      auto entry_point = inspector.GetEntryPoint(options.ep_name);
  
 diff --git a/src/tint/lang/spirv/writer/common/options.h b/src/tint/lang/spirv/writer/common/options.h
-index 9d940f50c602522b013514368aaedd223a5a83ee..6eab4b36c75f629af77a366034b2321f92c36149 100644
+index f0f660a1ab490743d316f0b40cdefb0515ae1e46..4e023ea683d942c294fe8a2686a1772b6ff80d3b 100644
 --- a/src/tint/lang/spirv/writer/common/options.h
 +++ b/src/tint/lang/spirv/writer/common/options.h
 @@ -162,6 +162,11 @@ struct Options {
@@ -192,21 +192,21 @@ index 9d940f50c602522b013514368aaedd223a5a83ee..6eab4b36c75f629af77a366034b2321f
          /// Set to `true` to always fork non-block structures containing matrices into separate
          /// explicitly laid out types for host-shareable address spaces.
          /// Works around a shader compiler bug in Imagination/PowerVR drivers.
-@@ -198,7 +203,8 @@ struct Options {
+@@ -193,7 +198,8 @@ struct Options {
+                      polyfill_bool_vec_dynamic_store,
                       guard_sample_rate_fragment_shaders,
                       fork_explicit_layout_matrix_structs,
-                      guard_control_flow_conditions,
--                     disguise_transpose_matrix_multiply);
-+                     disguise_transpose_matrix_multiply,
+-                     guard_control_flow_conditions);
++                     guard_control_flow_conditions,
 +                     polyfill_nested_aggregate_construct);
      };
  
      /// Any options which are controlled by the presence/absence of a vulkan extension.
 diff --git a/src/tint/lang/spirv/writer/raise/BUILD.bazel b/src/tint/lang/spirv/writer/raise/BUILD.bazel
-index d6c0b6bdc80a61bb77fdb44467b3d28d3733c36e..05631ca9864107aeaa3b4d43c15cf219277588be 100644
+index 26463c88545d2c4d8ba5316be3c987d7abec940f..1377f0c7139e0c6dab48a027a2aba1df5c28b0f8 100644
 --- a/src/tint/lang/spirv/writer/raise/BUILD.bazel
 +++ b/src/tint/lang/spirv/writer/raise/BUILD.bazel
-@@ -53,6 +53,7 @@ cc_library(
+@@ -52,6 +52,7 @@ cc_library(
      "keep_binding_array_as_pointer.cc",
      "merge_return.cc",
      "pass_matrix_by_pointer.cc",
@@ -214,7 +214,7 @@ index d6c0b6bdc80a61bb77fdb44467b3d28d3733c36e..05631ca9864107aeaa3b4d43c15cf219
      "raise.cc",
      "remove_unreachable_in_loop_continuing.cc",
      "replace_unsigned_compare_zero.cc",
-@@ -72,6 +73,7 @@ cc_library(
+@@ -70,6 +71,7 @@ cc_library(
      "keep_binding_array_as_pointer.h",
      "merge_return.h",
      "pass_matrix_by_pointer.h",
@@ -222,7 +222,7 @@ index d6c0b6bdc80a61bb77fdb44467b3d28d3733c36e..05631ca9864107aeaa3b4d43c15cf219
      "raise.h",
      "remove_unreachable_in_loop_continuing.h",
      "replace_unsigned_compare_zero.h",
-@@ -125,6 +127,7 @@ cc_library(
+@@ -122,6 +124,7 @@ cc_library(
      "keep_binding_array_as_pointer_test.cc",
      "merge_return_test.cc",
      "pass_matrix_by_pointer_test.cc",
@@ -231,10 +231,10 @@ index d6c0b6bdc80a61bb77fdb44467b3d28d3733c36e..05631ca9864107aeaa3b4d43c15cf219
      "replace_unsigned_compare_zero_test.cc",
      "shader_io_test.cc",
 diff --git a/src/tint/lang/spirv/writer/raise/BUILD.cmake b/src/tint/lang/spirv/writer/raise/BUILD.cmake
-index ddf2449b62ce86688414f45999ddebc094c4aa6e..8939323ba4060e2b1f151d51c48517092dfd150b 100644
+index 13597f228100b6c2d06f9f4392608aaedbad4bf5..97dc4b1d280081095ed1dc3fab94a8fb29ac93a2 100644
 --- a/src/tint/lang/spirv/writer/raise/BUILD.cmake
 +++ b/src/tint/lang/spirv/writer/raise/BUILD.cmake
-@@ -61,6 +61,8 @@ tint_add_target(tint_lang_spirv_writer_raise lib
+@@ -59,6 +59,8 @@ tint_add_target(tint_lang_spirv_writer_raise lib
    lang/spirv/writer/raise/merge_return.h
    lang/spirv/writer/raise/pass_matrix_by_pointer.cc
    lang/spirv/writer/raise/pass_matrix_by_pointer.h
@@ -243,7 +243,7 @@ index ddf2449b62ce86688414f45999ddebc094c4aa6e..8939323ba4060e2b1f151d51c4851709
    lang/spirv/writer/raise/raise.cc
    lang/spirv/writer/raise/raise.h
    lang/spirv/writer/raise/remove_unreachable_in_loop_continuing.cc
-@@ -127,6 +129,7 @@ tint_add_target(tint_lang_spirv_writer_raise_test test
+@@ -124,6 +126,7 @@ tint_add_target(tint_lang_spirv_writer_raise_test test
    lang/spirv/writer/raise/keep_binding_array_as_pointer_test.cc
    lang/spirv/writer/raise/merge_return_test.cc
    lang/spirv/writer/raise/pass_matrix_by_pointer_test.cc
@@ -252,10 +252,10 @@ index ddf2449b62ce86688414f45999ddebc094c4aa6e..8939323ba4060e2b1f151d51c4851709
    lang/spirv/writer/raise/replace_unsigned_compare_zero_test.cc
    lang/spirv/writer/raise/shader_io_test.cc
 diff --git a/src/tint/lang/spirv/writer/raise/BUILD.gn b/src/tint/lang/spirv/writer/raise/BUILD.gn
-index d6e461a76df1b8bcd846398e08433200cf24e8c4..bbaf980e10eb2a0dbfa8beaa65642819e341e28e 100644
+index 8ef54eb961b67b3849f82303923de7338a3883d2..18b5e526bd61de3f5ab3a7d1b1b0c3d35cff1be2 100644
 --- a/src/tint/lang/spirv/writer/raise/BUILD.gn
 +++ b/src/tint/lang/spirv/writer/raise/BUILD.gn
-@@ -65,6 +65,8 @@ if (tint_build_spv_writer) {
+@@ -63,6 +63,8 @@ if (tint_build_spv_writer) {
        "merge_return.h",
        "pass_matrix_by_pointer.cc",
        "pass_matrix_by_pointer.h",
@@ -264,7 +264,7 @@ index d6e461a76df1b8bcd846398e08433200cf24e8c4..bbaf980e10eb2a0dbfa8beaa65642819
        "raise.cc",
        "raise.h",
        "remove_unreachable_in_loop_continuing.cc",
-@@ -124,6 +126,7 @@ if (tint_build_unittests) {
+@@ -121,6 +123,7 @@ if (tint_build_unittests) {
          "keep_binding_array_as_pointer_test.cc",
          "merge_return_test.cc",
          "pass_matrix_by_pointer_test.cc",
@@ -896,10 +896,10 @@ index 0000000000000000000000000000000000000000..7357e54cf3d701b707ece50e68fc83c5
 +}  // namespace
 +}  // namespace tint::spirv::writer::raise
 diff --git a/src/tint/lang/spirv/writer/raise/raise.cc b/src/tint/lang/spirv/writer/raise/raise.cc
-index 48df20891d8c02efb7014ee08f79b267a06f596d..e69352f129ceb6a878bee99baacd65fe96b03fdc 100644
+index 8e7a4227d1d56399c058445c402d208924e2af74..1c0f66a18db2f7e85955018905a02b834f1b2b0e 100644
 --- a/src/tint/lang/spirv/writer/raise/raise.cc
 +++ b/src/tint/lang/spirv/writer/raise/raise.cc
-@@ -67,6 +67,7 @@
+@@ -66,6 +66,7 @@
  #include "src/tint/lang/spirv/writer/raise/keep_binding_array_as_pointer.h"
  #include "src/tint/lang/spirv/writer/raise/merge_return.h"
  #include "src/tint/lang/spirv/writer/raise/pass_matrix_by_pointer.h"
@@ -907,7 +907,7 @@ index 48df20891d8c02efb7014ee08f79b267a06f596d..e69352f129ceb6a878bee99baacd65fe
  #include "src/tint/lang/spirv/writer/raise/remove_unreachable_in_loop_continuing.h"
  #include "src/tint/lang/spirv/writer/raise/replace_unsigned_compare_zero.h"
  #include "src/tint/lang/spirv/writer/raise/resource_table_helper.h"
-@@ -325,6 +326,13 @@ Result<SuccessType> Raise(core::ir::Module& module, const Options& options) {
+@@ -320,6 +321,13 @@ Result<SuccessType> Raise(core::ir::Module& module, const Options& options) {
      // uniform variables already carry a block struct from the earlier run and are left untouched.
      TINT_CHECK_RESULT(core::ir::transform::BlockDecoratedStructs(module));
  
@@ -922,28 +922,28 @@ index 48df20891d8c02efb7014ee08f79b267a06f596d..e69352f129ceb6a878bee99baacd65fe
      // host-shareable array types to use the explicitly laid array type defined by the SPIR-V
      // dialect.
 diff --git a/src/tint/lang/spirv/writer/writer_fuzz.cc b/src/tint/lang/spirv/writer/writer_fuzz.cc
-index 9384deab93d573f04213ad54bd5f7ea060bfda49..d3bd7001d52f8d5e33fe7b50e376c03d1a97eefb 100644
+index 7c05136236ffb7af0316b09addaf4d7c15080992..c964cb9a30f0a5b7a7d955b14c8bbb1751f2ac0f 100644
 --- a/src/tint/lang/spirv/writer/writer_fuzz.cc
 +++ b/src/tint/lang/spirv/writer/writer_fuzz.cc
-@@ -99,6 +99,7 @@ struct FuzzedOptions {
+@@ -98,6 +98,7 @@ struct FuzzedOptions {
+     bool guard_sample_rate_fragment_shaders;
      bool fork_explicit_layout_matrix_structs;
      bool guard_control_flow_conditions;
-     bool disguise_transpose_matrix_multiply;
 +    bool polyfill_nested_aggregate_construct;
  
      /// Reflect the fields of this class so that it can be used by tint::ForeachField()
      TINT_REFLECT(FuzzedOptions,
-@@ -143,7 +144,8 @@ struct FuzzedOptions {
+@@ -141,7 +142,8 @@ struct FuzzedOptions {
+                  polyfill_bool_vec_dynamic_store,
                   guard_sample_rate_fragment_shaders,
                   fork_explicit_layout_matrix_structs,
-                  guard_control_flow_conditions,
--                 disguise_transpose_matrix_multiply);
-+                 disguise_transpose_matrix_multiply,
+-                 guard_control_flow_conditions);
++                 guard_control_flow_conditions,
 +                 polyfill_nested_aggregate_construct);
      TINT_REFLECT_HASH_CODE(FuzzedOptions);
  };
  
-@@ -381,6 +383,8 @@ Result<SuccessType> IRFuzzer(core::ir::Module& module,
+@@ -379,6 +381,8 @@ Result<SuccessType> IRFuzzer(core::ir::Module& module,
          fuzzed_options.polyfill_bool_vec_dynamic_store;
      options.workarounds.guard_sample_rate_fragment_shaders =
          fuzzed_options.guard_sample_rate_fragment_shaders;

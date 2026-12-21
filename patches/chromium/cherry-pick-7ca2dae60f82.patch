@@ -51,7 +51,7 @@ ComputeSubInlineSize() takes the PlainTextNode as upstream.
 DrawWithBidiReorder() is left in place for its other callers.
 
 diff --git a/third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc b/third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc
-index ab95b304b1b18a8a0fc633200e9b57a41ca382b4..7a0cf195345a6d6607bfa9151e07a585fb1dca9f 100644
+index 89084bb3eddfd2aec5e321bfff75556fdd776104..5d02ae195e22b19a7eb7a39ae4928ccba6f033cf 100644
 --- a/third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc
 +++ b/third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc
 @@ -75,6 +75,7 @@
@@ -62,7 +62,7 @@ index ab95b304b1b18a8a0fc633200e9b57a41ca382b4..7a0cf195345a6d6607bfa9151e07a585
  #include "third_party/blink/renderer/platform/fonts/plain_text_painter.h"
  #include "third_party/blink/renderer/platform/fonts/simple_font_data.h"
  #include "third_party/blink/renderer/platform/geometry/path.h"
-@@ -1123,11 +1124,13 @@ void BaseRenderingContext2D::DrawTextInternal(
+@@ -1121,11 +1122,13 @@ void BaseRenderingContext2D::DrawTextInternal(
    gfx::PointF location(ClampTo<float>(x), ClampTo<float>(y));
    gfx::RectF bounds;
    double font_width = 0;
@@ -79,7 +79,7 @@ index ab95b304b1b18a8a0fc633200e9b57a41ca382b4..7a0cf195345a6d6607bfa9151e07a585
    }
  
    // Text measurement can trigger font loading and re-entrancy that resets the
-@@ -1206,10 +1209,8 @@ void BaseRenderingContext2D::DrawTextInternal(
+@@ -1204,10 +1207,8 @@ void BaseRenderingContext2D::DrawTextInternal(
  
    Draw<OverdrawOp::kNone>(
        /*draw_func=*/
@@ -92,7 +92,7 @@ index ab95b304b1b18a8a0fc633200e9b57a41ca382b4..7a0cf195345a6d6607bfa9151e07a585
          // Font::DrawType::kGlyphsAndClusters is required for printing to PDF,
          // otherwise the character to glyph mapping will not be reversible,
          // which prevents text data from being extracted from PDF files or
-@@ -1222,9 +1223,8 @@ void BaseRenderingContext2D::DrawTextInternal(
+@@ -1220,9 +1221,8 @@ void BaseRenderingContext2D::DrawTextInternal(
          Font::DrawType draw_type = (canvas && canvas->IsPrinting())
                                         ? Font::DrawType::kGlyphsAndClusters
                                         : Font::DrawType::kGlyphsOnly;
@@ -105,19 +105,19 @@ index ab95b304b1b18a8a0fc633200e9b57a41ca382b4..7a0cf195345a6d6607bfa9151e07a585
        NoOverdraw, bounds, paint_type, CanvasRenderingContext2DState::kNoImage,
        CanvasPerformanceMonitor::DrawType::kText);
 diff --git a/third_party/blink/renderer/modules/canvas/canvas2d/canvas_rendering_context_2d_test.cc b/third_party/blink/renderer/modules/canvas/canvas2d/canvas_rendering_context_2d_test.cc
-index d12f12f9de2cdf8cf747d46196dc8fa6f5a56aca..d4841a1413a9333221c1cdb765d023a96dc0d408 100644
+index b82f6dba7828ab6f3eb16aaefd89afd3404a3334..eeaa0001f7bf769f807b6db124137682c3540c0b 100644
 --- a/third_party/blink/renderer/modules/canvas/canvas2d/canvas_rendering_context_2d_test.cc
 +++ b/third_party/blink/renderer/modules/canvas/canvas2d/canvas_rendering_context_2d_test.cc
-@@ -4287,7 +4287,7 @@ class CanvasRenderingContext2DFontReentrancyTest
+@@ -4285,7 +4285,7 @@ class CanvasRenderingContext2DFontReentrancyTest
      CanvasRenderingContext2DTest::SetUp();
-     CreateContext(kNonOpaque);
+     CreateContext();
      // Register a remote 'TestFont' face that only loads when shaping 'a'.
 -    AddRemoteFontFace();
 +    AddRemoteFontFace("url('https://example.test/font1.woff2')");
      Context2D()->setFont("10px TestFont, sans-serif");
      UpdateAllLifecyclePhasesForTest();
    }
-@@ -4299,12 +4299,12 @@ class CanvasRenderingContext2DFontReentrancyTest
+@@ -4297,12 +4297,12 @@ class CanvasRenderingContext2DFontReentrancyTest
  
    // Adds a remote 'TestFont' face restricted to 'a' (U+0061) so `PrimaryFont()`
    // resolves to the fallback font and loading starts during text shaping.
@@ -132,7 +132,7 @@ index d12f12f9de2cdf8cf747d46196dc8fa6f5a56aca..d4841a1413a9333221c1cdb765d023a9
      auto* descriptors = FontFaceDescriptors::Create();
      descriptors->setUnicodeRange("U+0061");
      FontFace* face = FontFace::Create(
-@@ -4401,5 +4401,38 @@ TEST_P(CanvasRenderingContext2DFontReentrancyTest,
+@@ -4399,5 +4399,38 @@ TEST_P(CanvasRenderingContext2DFontReentrancyTest,
    EXPECT_TRUE(manager->CanvasAnnotation().empty());
  }
  

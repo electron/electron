@@ -20,10 +20,10 @@ Commit-Queue: Taiyo Mizuhashi <taiyo@chromium.org>
 Cr-Commit-Position: refs/heads/main@{#1757496}
 
 diff --git a/content/browser/preloading/prerender/prerender_browsertest.cc b/content/browser/preloading/prerender/prerender_browsertest.cc
-index 3a11df77886f4411f66bbbfded3b3b6ee532c999..2df05d2fec031f7e5d6cf95032dcdc3895f8233a 100644
+index 1c7935101401a9dcdef6512a4d3636eff4c0488e..5e637ce35e3935613ae283cce2b43590b49bfc2d 100644
 --- a/content/browser/preloading/prerender/prerender_browsertest.cc
 +++ b/content/browser/preloading/prerender/prerender_browsertest.cc
-@@ -12074,12 +12074,12 @@ IN_PROC_BROWSER_TEST_F(PrerenderBackForwardCacheBrowserTest,
+@@ -12071,12 +12071,12 @@ IN_PROC_BROWSER_TEST_F(PrerenderBackForwardCacheBrowserTest,
  }
  
  // Regression test for crbug.com/568719351:
@@ -42,7 +42,7 @@ index 3a11df77886f4411f66bbbfded3b3b6ee532c999..2df05d2fec031f7e5d6cf95032dcdc38
  IN_PROC_BROWSER_TEST_F(PrerenderBackForwardCacheBrowserTest,
                         EvictBackForwardCacheDuringPrerenderActivationCheck) {
    net::test_server::ControllableHttpResponse response1(
-@@ -12111,31 +12111,38 @@ IN_PROC_BROWSER_TEST_F(PrerenderBackForwardCacheBrowserTest,
+@@ -12108,31 +12108,38 @@ IN_PROC_BROWSER_TEST_F(PrerenderBackForwardCacheBrowserTest,
    registry_observer.WaitForTrigger(prerender2_url);
  
    // 3. When `prerender2_url` starts its initial navigation (triggered
@@ -135,10 +135,18 @@ index a9f2c4eafefc7f33a875c43ae0177c438b64bb54..68efc6390369bb4a2294a39846e1c65f
  
    // Called by the task posted by `StartPendingPrerenderingAsync()`. Starts the
 diff --git a/content/browser/preloading/prerender/prerender_host_registry_unittest.cc b/content/browser/preloading/prerender/prerender_host_registry_unittest.cc
-index cb3f78d96bc61f800643dae90f123f6a487a1ba1..7fd505a61a33e0854151bc407b81407beda3944b 100644
+index c9415078327d2c6531d112f43b75a6a0510ff415..4086f885f683cb4e38a2be9649d12c467ee0e583 100644
 --- a/content/browser/preloading/prerender/prerender_host_registry_unittest.cc
 +++ b/content/browser/preloading/prerender/prerender_host_registry_unittest.cc
-@@ -408,9 +408,10 @@ class PrerenderStarterObserver : public WebContentsObserver {
+@@ -29,6 +29,7 @@
+ #include "content/public/browser/preload_pipeline_info.h"
+ #include "content/public/browser/render_frame_host.h"
+ #include "content/public/browser/storage_partition.h"
++#include "content/public/browser/web_contents_observer.h"
+ #include "content/public/test/preloading_test_util.h"
+ #include "content/public/test/prerender_test_util.h"
+ #include "content/public/test/test_browser_context.h"
+@@ -382,9 +383,10 @@ class PrerenderStarterObserver : public WebContentsObserver {
      created_host_id_ = registry_->CreateAndStartHost(attributes_);
  
      // 2. Cancel the starting prerender (host0) while
@@ -152,7 +160,7 @@ index cb3f78d96bc61f800643dae90f123f6a487a1ba1..7fd505a61a33e0854151bc407b81407b
      PrerenderHostId host_id0 = registry_->GetPrerenderHostIdForNavigation(
          static_cast<NavigationRequest*>(navigation_handle));
      if (host_id0) {
-@@ -554,10 +555,10 @@ TEST_F(PrerenderHostRegistryTest,
+@@ -528,10 +530,10 @@ TEST_F(PrerenderHostRegistryTest,
    EXPECT_EQ(registry().GetPendingPrerendersCountForTesting(), 2u);
  
    // 2. Finish the prerender initial navigation of host0. This starts host1, but
@@ -167,7 +175,7 @@ index cb3f78d96bc61f800643dae90f123f6a487a1ba1..7fd505a61a33e0854151bc407b81407b
    PrerenderCancelOnStartObserver observer(contents(), &registry(), kUrl1);
    CommitPrerenderNavigation(*registry().FindNonReservedHostById(host_id0));
    EXPECT_FALSE(registry().FindNonReservedHostById(host_id1));
-@@ -574,12 +575,9 @@ TEST_F(PrerenderHostRegistryTest,
+@@ -548,12 +550,9 @@ TEST_F(PrerenderHostRegistryTest,
    EXPECT_EQ(registry().GetPendingPrerenderFrontForTesting(), host_id3);
  }
  
@@ -183,7 +191,7 @@ index cb3f78d96bc61f800643dae90f123f6a487a1ba1..7fd505a61a33e0854151bc407b81407b
   protected:
    PrerenderHostId CreateAndStartHostForUrl(const GURL& url) {
      return registry().CreateAndStartHost(GeneratePrerenderAttributes(
-@@ -593,6 +591,197 @@ class PrerenderHostRegistryStartOnVisibleTest
+@@ -567,6 +566,197 @@ class PrerenderHostRegistryStartOnVisibleTest
      return host && host->GetInitialNavigationId().has_value();
    }
  
@@ -381,7 +389,7 @@ index cb3f78d96bc61f800643dae90f123f6a487a1ba1..7fd505a61a33e0854151bc407b81407b
    // Leaves `pending_host_id_` in `pending_prerenders_` while the initiator is
    // hidden. `ready_host_id_` finishes its prerender initial navigation in the
    // background, so `pending_host_id_` can't start until the initiator becomes
-@@ -613,51 +802,32 @@ class PrerenderHostRegistryStartOnVisibleTest
+@@ -587,51 +777,32 @@ class PrerenderHostRegistryStartOnVisibleTest
                pending_host_id_);
    }
  
@@ -452,7 +460,7 @@ index cb3f78d96bc61f800643dae90f123f6a487a1ba1..7fd505a61a33e0854151bc407b81407b
  }
  
  // The posted task should check the visibility of the initiator again when it
-@@ -708,6 +878,64 @@ TEST_F(PrerenderHostRegistryStartOnVisibleTest,
+@@ -682,6 +853,64 @@ TEST_F(PrerenderHostRegistryStartOnVisibleTest,
    EXPECT_EQ(registry().GetPendingPrerenderFrontForTesting(), new_host_id);
  }
  
