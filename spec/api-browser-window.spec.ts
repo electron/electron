@@ -10662,7 +10662,7 @@ describe('BrowserWindow module', { retry: 0 }, () => {
 
           await createAndSaveWindowState(preferencesPath, windowName, initialBounds);
 
-          // Destroy and and wait for the lower resolution display to take its place
+          // Destroy and wait for the lower resolution display to take its place
           virtualDisplay.destroy(targetDisplayId);
           while (screen.getAllDisplays().length > 2) await setTimeout(1000);
 
