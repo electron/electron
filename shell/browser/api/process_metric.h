@@ -19,6 +19,8 @@ struct ProcessMemoryInfo {
   size_t peak_working_set_size = 0;
 #if BUILDFLAG(IS_WIN)
   size_t private_bytes = 0;
+#elif BUILDFLAG(IS_MAC)
+  size_t physical_footprint = 0;
 #endif
 };
 
