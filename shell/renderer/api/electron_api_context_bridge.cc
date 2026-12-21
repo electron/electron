@@ -5,7 +5,6 @@
 #include "shell/renderer/api/electron_api_context_bridge.h"
 
 #include <cstdint>
-#include <memory>
 #include <optional>
 #include <set>
 #include <string>
@@ -18,9 +17,7 @@
 #include "content/public/renderer/render_frame_observer.h"
 #include "gin/converter.h"
 #include "shell/common/gin_converters/blink_converter.h"
-#include "shell/common/gin_converters/callback_converter.h"
 #include "shell/common/gin_helper/dictionary.h"
-#include "shell/common/gin_helper/promise.h"
 #include "shell/common/node_includes.h"
 #include "shell/common/world_ids.h"
 #include "shell/renderer/preload_realm_context.h"
@@ -143,6 +140,100 @@ v8::MaybeLocal<v8::Value> GetPrivate(v8::Isolate* const isolate,
       context, v8::Private::ForApi(isolate, gin::StringToV8(isolate, key)));
 }
 
+// Slots of the array that the reactions registered on the source promise carry
+// as their v8::Function data. The array itself is created in the bridge's
+// source context, so its creation context tells the reactions which context to
+// pass the result from. It is only reachable through the reactions, which the
+// source promise holds until it settles. The reactions therefore hold the proxy
+// for as long as the source promise can still settle it, without any handles or
+// allocations off the V8 heap.
+enum PromiseReactionState : uint32_t {
+  // The destination-context resolver of the proxied promise.
+  kProxiedPromiseResolver = 0,
+  kPromiseReactionStateLength,
+};
+
+// Runs when the source promise settles. Passes the result across and settles
+// the proxied promise the same way. Runs in the destination context, where it
+// was created.
+template <bool kFulfilled>
+void OnSourcePromiseSettled(const v8::FunctionCallbackInfo<v8::Value>& info) {
+  v8::Isolate* const isolate = info.GetIsolate();
+  v8::Local<v8::Context> destination_context = isolate->GetCurrentContext();
+  v8::Local<v8::Value> data = info.DataV2().As<v8::Value>();
+  CHECK(data->IsArray());
+  v8::Local<v8::Array> state = data.As<v8::Array>();
+  DCHECK_EQ(state->Length(), kPromiseReactionStateLength);
+
+  v8::Local<v8::Context> source_context =
+      state->GetCreationContextChecked(isolate);
+  v8::Local<v8::Value> resolver_value;
+  if (!state->Get(source_context, kProxiedPromiseResolver)
+           .ToLocal(&resolver_value)) {
+    return;
+  }
+
+  CHECK(resolver_value->IsPromise());
+  auto resolver = resolver_value.As<v8::Promise::Resolver>();
+
+  v8::MicrotasksScope microtasks_scope(destination_context,
+                                       v8::MicrotasksScope::kRunMicrotasks);
+  v8::MaybeLocal<v8::Value> val;
+  bool did_error = false;
+  v8::Local<v8::String> error_message;
+  {
+    v8::TryCatch try_catch(isolate);
+    // info[0] is undefined when the reaction was called with no arguments.
+    val = PassValueToOtherContext(isolate, source_context, destination_context,
+                                  info[0], source_context->Global(), false,
+                                  BridgeErrorTarget::kDestination, nullptr);
+    if (try_catch.HasCaught()) {
+      // Don't call v8::Exception::Error here. It captures a stack trace, and
+      // doing that while this TryCatch still holds the caught exception trips
+      // V8's AllowExceptions DCHECK. The error is created below instead.
+      did_error = true;
+      if (!try_catch.Message().IsEmpty()) {
+        error_message = try_catch.Message()->Get();
+      }
+    }
+  }
+
+  if (did_error) {
+    if (error_message.IsEmpty()) {
+      error_message = gin::StringToV8(
+          isolate,
+          kFulfilled
+              ? "An error was thrown while sending a promise result over "
+                "the context bridge but it was not actually an Error "
+                "object. This normally means that a promise was resolved "
+                "with a value that is not supported by the Context Bridge."
+              : "An error was thrown while sending a promise rejection "
+                "over the context bridge but it was not actually an Error "
+                "object. This normally means that a promise was rejected "
+                "with a value that is not supported by the Context "
+                "Bridge.");
+    }
+
+    std::ignore = resolver->Reject(destination_context,
+                                   v8::Exception::Error(error_message));
+    return;
+  }
+
+  if constexpr (kFulfilled) {
+    DCHECK(!val.IsEmpty());
+  }
+
+  v8::Local<v8::Value> passed;
+  if (!val.ToLocal(&passed))
+    return;
+
+  if constexpr (kFulfilled) {
+    std::ignore = resolver->Resolve(destination_context, passed);
+  } else {
+    std::ignore = resolver->Reject(destination_context, passed);
+  }
+}
+
 }  // namespace
 
 // Forward declare methods
@@ -239,117 +330,45 @@ v8::MaybeLocal<v8::Value> PassValueToOtherContextInner(
     }
   }
 
-  // Proxy promises as they have a safe and guaranteed memory lifecycle
+  // Proxy promises as they have a safe and guaranteed memory lifecycle. The
+  // reactions registered on the source promise hold the proxy, so it stays
+  // alive for as long as the source promise can still settle it.
   if (value->IsPromise()) {
     v8::Context::Scope destination_scope(destination_context);
     auto source_promise = value.As<v8::Promise>();
-    // Make the promise a shared_ptr so that when the original promise is
-    // freed the proxy promise is correctly freed as well instead of being
-    // left dangling
-    auto proxied_promise =
-        std::make_shared<gin_helper::Promise<v8::Local<v8::Value>>>(isolate);
-    v8::Local<v8::Promise> proxied_promise_handle =
-        proxied_promise->GetHandle();
+    v8::Local<v8::Promise::Resolver> resolver;
+    if (!v8::Promise::Resolver::New(destination_context).ToLocal(&resolver))
+      return {};
 
-    v8::Global<v8::Context> global_then_source_context(isolate, source_context);
-    v8::Global<v8::Context> global_then_destination_context(
-        isolate, destination_context);
-    global_then_source_context.SetWeak();
-    global_then_destination_context.SetWeak();
-    auto then_cb = base::BindOnce(
-        [](std::shared_ptr<gin_helper::Promise<v8::Local<v8::Value>>>
-               proxied_promise,
-           v8::Isolate* isolate, v8::Global<v8::Context> global_source_context,
-           v8::Global<v8::Context> global_destination_context,
-           v8::Local<v8::Value> result) {
-          if (global_source_context.IsEmpty() ||
-              global_destination_context.IsEmpty())
-            return;
-          v8::MaybeLocal<v8::Value> val;
-          {
-            v8::TryCatch try_catch(isolate);
-            v8::Local<v8::Context> source_context =
-                global_source_context.Get(isolate);
-            val =
-                PassValueToOtherContext(isolate, source_context,
-                                        global_destination_context.Get(isolate),
-                                        result, source_context->Global(), false,
-                                        BridgeErrorTarget::kDestination);
-            if (try_catch.HasCaught()) {
-              if (try_catch.Message().IsEmpty()) {
-                proxied_promise->RejectWithErrorMessage(
-                    "An error was thrown while sending a promise result over "
-                    "the context bridge but it was not actually an Error "
-                    "object. This normally means that a promise was resolved "
-                    "with a value that is not supported by the Context "
-                    "Bridge.");
-              } else {
-                proxied_promise->Reject(
-                    v8::Exception::Error(try_catch.Message()->Get()));
-              }
-              return;
-            }
-          }
-          DCHECK(!val.IsEmpty());
-          if (!val.IsEmpty())
-            proxied_promise->Resolve(val.ToLocalChecked());
-        },
-        proxied_promise, isolate, std::move(global_then_source_context),
-        std::move(global_then_destination_context));
+    v8::Local<v8::Array> state;
+    {
+      // Allocate the state in the source context (see PromiseReactionState).
+      v8::Context::Scope source_scope(source_context);
+      v8::Local<v8::Value> slots[kPromiseReactionStateLength];
+      slots[kProxiedPromiseResolver] = resolver;
+      state = v8::Array::New(isolate, slots, kPromiseReactionStateLength);
+    }
 
-    v8::Global<v8::Context> global_catch_source_context(isolate,
-                                                        source_context);
-    v8::Global<v8::Context> global_catch_destination_context(
-        isolate, destination_context);
-    global_catch_source_context.SetWeak();
-    global_catch_destination_context.SetWeak();
-    auto catch_cb = base::BindOnce(
-        [](std::shared_ptr<gin_helper::Promise<v8::Local<v8::Value>>>
-               proxied_promise,
-           v8::Isolate* isolate, v8::Global<v8::Context> global_source_context,
-           v8::Global<v8::Context> global_destination_context,
-           v8::Local<v8::Value> result) {
-          if (global_source_context.IsEmpty() ||
-              global_destination_context.IsEmpty())
-            return;
-          v8::MaybeLocal<v8::Value> val;
-          {
-            v8::TryCatch try_catch(isolate);
-            v8::Local<v8::Context> source_context =
-                global_source_context.Get(isolate);
-            val =
-                PassValueToOtherContext(isolate, source_context,
-                                        global_destination_context.Get(isolate),
-                                        result, source_context->Global(), false,
-                                        BridgeErrorTarget::kDestination);
-            if (try_catch.HasCaught()) {
-              if (try_catch.Message().IsEmpty()) {
-                proxied_promise->RejectWithErrorMessage(
-                    "An error was thrown while sending a promise rejection "
-                    "over the context bridge but it was not actually an Error "
-                    "object. This normally means that a promise was rejected "
-                    "with a value that is not supported by the Context "
-                    "Bridge.");
-              } else {
-                proxied_promise->Reject(
-                    v8::Exception::Error(try_catch.Message()->Get()));
-              }
-              return;
-            }
-          }
-          if (!val.IsEmpty())
-            proxied_promise->Reject(val.ToLocalChecked());
-        },
-        proxied_promise, isolate, std::move(global_catch_source_context),
-        std::move(global_catch_destination_context));
+    v8::Local<v8::Function> on_fulfilled;
+    v8::Local<v8::Function> on_rejected;
+    if (!v8::Function::New(destination_context,
+                           OnSourcePromiseSettled</*kFulfilled=*/true>, state,
+                           1, v8::ConstructorBehavior::kThrow)
+             .ToLocal(&on_fulfilled) ||
+        !v8::Function::New(destination_context,
+                           OnSourcePromiseSettled</*kFulfilled=*/false>, state,
+                           1, v8::ConstructorBehavior::kThrow)
+             .ToLocal(&on_rejected)) {
+      return {};
+    }
+    if (source_promise->Then(source_context, on_fulfilled, on_rejected)
+            .IsEmpty()) {
+      return {};
+    }
 
-    std::ignore = source_promise->Then(
-        source_context,
-        gin::ConvertToV8(isolate, std::move(then_cb)).As<v8::Function>(),
-        gin::ConvertToV8(isolate, std::move(catch_cb)).As<v8::Function>());
-
-    object_cache->CacheProxiedObject(value, proxied_promise_handle);
-    return v8::MaybeLocal<v8::Value>(proxied_promise_handle);
+    v8::Local<v8::Promise> proxied_promise = resolver->GetPromise();
+    object_cache->CacheProxiedObject(value, proxied_promise);
+    return v8::MaybeLocal<v8::Value>(proxied_promise);
   }
 
   // Errors aren't serializable currently, we need to pull the message out and
