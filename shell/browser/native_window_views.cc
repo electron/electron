@@ -485,8 +485,10 @@ NativeWindowViews::~NativeWindowViews() {
   widget()->RemoveObserver(this);
 
 #if BUILDFLAG(IS_WIN)
-  // Disable mouse forwarding to relinquish resources, should any be held.
+  // Stop forwarding and detach from the wait list, so the mouse hook, which is
+  // kept for the lifetime of the process, can never reach a destroyed window.
   SetForwardMouseMessages(false);
+  waiting_for_exit_windows_->erase(this);
 #endif
 
   aura::Window* window = GetNativeWindow();

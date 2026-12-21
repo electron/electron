@@ -266,6 +266,10 @@ class NativeWindowViews : public NativeWindow,
   // Dispatches the most recent forwarded cursor position, or the mouse leave
   // that ends it, to the web contents.
   void FlushForwardedMouseEvent();
+  // Called from |MouseHookProc| for a window that stopped forwarding with the
+  // cursor still inside: dispatches the leave once the cursor is outside.
+  void OnWaitingForExitMouseMove(const gfx::Point& screen_point);
+  void DeliverExitLeave(const gfx::Point& leave_point);
   static LRESULT CALLBACK MouseHookProc(int n_code,
                                         WPARAM w_param,
                                         LPARAM l_param);
@@ -350,6 +354,13 @@ class NativeWindowViews : public NativeWindow,
   static inline base::NoDestructor<absl::flat_hash_set<NativeWindowViews*>>
       forwarding_windows_;
   static HHOOK mouse_hook_;
+  // Windows that stopped forwarding while the cursor was still inside. Nothing
+  // on the OS side can report that exit: clearing WS_EX_TRANSPARENT does not
+  // refresh the cursor-over-window state, so a TME_LEAVE arm taken now is spent
+  // straight away and Chromium discards the leave without re-arming. The mouse
+  // hook stays installed and reports the exit instead.
+  static inline base::NoDestructor<absl::flat_hash_set<NativeWindowViews*>>
+      waiting_for_exit_windows_;
   bool forwarding_mouse_messages_ = false;
 
   // Cursor position (physical pixels, relative to the client area) that the
