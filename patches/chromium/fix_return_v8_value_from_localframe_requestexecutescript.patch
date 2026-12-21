@@ -73,7 +73,7 @@ index cba373664bec3a32abad6fe0396bd67b53b7e67f..13284f693f406cea171e450af7784a44
  
  #endif  // THIRD_PARTY_BLINK_PUBLIC_WEB_WEB_SCRIPT_EXECUTION_CALLBACK_H_
 diff --git a/third_party/blink/renderer/core/frame/local_frame.cc b/third_party/blink/renderer/core/frame/local_frame.cc
-index 6c9852d05664a030c96b64947dd2b51842b8de03..9ea19e271b9d4f8ce8777609fecbf288de373bee 100644
+index 0eb007bf94f658c7d3abcbcdf071dbf5f18000c9..b3f9f8b511e61cd515cfa3cb8a1ea5257fae4c29 100644
 --- a/third_party/blink/renderer/core/frame/local_frame.cc
 +++ b/third_party/blink/renderer/core/frame/local_frame.cc
 @@ -3537,6 +3537,7 @@ void LocalFrame::RequestExecuteScript(

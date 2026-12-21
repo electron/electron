@@ -1013,7 +1013,7 @@ index 07829aea066f17085bc0b037e88a4ea4c771c78f..bbd3400f65dc7cff65fbb86d8708d57d
    return kAttributes;
  }
 diff --git a/content/browser/BUILD.gn b/content/browser/BUILD.gn
-index 6937e95598301034eed5a1c0cfac6636b8a3f131..73acbf420f18c46f9d3dfc9dd892e5dbbb318fdf 100644
+index cdfca94bfe3afd343d63ea675a57d0c4fd67bcb0..2b28926fd8554f0cc05219b34a42ea6186df6413 100644
 --- a/content/browser/BUILD.gn
 +++ b/content/browser/BUILD.gn
 @@ -396,6 +396,7 @@ source_set("browser") {
@@ -1228,7 +1228,7 @@ index a1068589ad844518038ee7bc15a3de9bc5cba525..1ff781c49f086ec8015c7d3c44567dbe
  
  }  // namespace content
 diff --git a/content/test/BUILD.gn b/content/test/BUILD.gn
-index 7b64b96e882169fcb5b6ccc04c1db48f29362fd9..d7c39adca33b77fd978d607909d1a6f5e91bab9a 100644
+index 5a9d5aea602e9be6959c04ebe7923153459abde2..81fdc63b6906721a140371d03acfb03a24a9c267 100644
 --- a/content/test/BUILD.gn
 +++ b/content/test/BUILD.gn
 @@ -646,6 +646,7 @@ static_library("test_support") {
@@ -1256,7 +1256,7 @@ index 7b64b96e882169fcb5b6ccc04c1db48f29362fd9..d7c39adca33b77fd978d607909d1a6f5
    ]
  
    if (!(is_chromeos && target_cpu == "arm64" && current_cpu == "arm")) {
-@@ -3502,6 +3506,7 @@ test("content_unittests") {
+@@ -3499,6 +3503,7 @@ test("content_unittests") {
      "//ui/touch_selection",
      "//ui/webui:test_support",
      "//url",
