@@ -86,24 +86,6 @@ constexpr uint32_t kPortalVersionWithOpenDialogDefaultPath = 4;
 constexpr char kXdgPortalRequiredVersionSwitch[] =
     "xdg-portal-required-version";
 
-// Applies --xdg-portal-required-version once and returns the effective minimum
-// portal version (never below Chromium's built-in minimum of 3).
-uint32_t GetRequiredPortalVersion() {
-  static const uint32_t required_version = [] {
-    uint32_t version = 0;
-    const std::string value =
-        base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII(
-            kXdgPortalRequiredVersionSwitch);
-    if (!value.empty() && !base::StringToUint(value, &version)) {
-      LOG(WARNING) << "Unable to parse --" << kXdgPortalRequiredVersionSwitch
-                   << "=" << value;
-    }
-    ui::SelectFileDialogLinuxPortal::SetRequiredPortalVersion(version);
-    return std::max(version, 3u);
-  }();
-  return required_version;
-}
-
 void LogIfNeededAboutUnsupportedPortalFeature(const DialogSettings& settings) {
   const uint32_t required_version = GetRequiredPortalVersion();
   if (settings.default_path.empty())
@@ -270,6 +252,25 @@ class FileChooserDialog : public ui::SelectFileDialog::Listener {
 };
 
 }  // namespace
+
+uint32_t ApplyRequiredPortalVersion() {
+  uint32_t version = 0;
+  const std::string value =
+      base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII(
+          kXdgPortalRequiredVersionSwitch);
+  if (!value.empty() && !base::StringToUint(value, &version)) {
+    LOG(WARNING) << "Unable to parse --" << kXdgPortalRequiredVersionSwitch
+                 << "=" << value;
+  }
+
+  ui::SelectFileDialogLinuxPortal::SetRequiredPortalVersion(version);
+  return std::max(version, 3u);
+}
+
+uint32_t GetRequiredPortalVersion() {
+  static const uint32_t required_version = ApplyRequiredPortalVersion();
+  return required_version;
+}
 
 bool ShowOpenDialogSync(const DialogSettings& settings,
                         std::vector<base::FilePath>* paths) {
