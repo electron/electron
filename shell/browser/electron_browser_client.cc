@@ -1381,6 +1381,19 @@ base::FilePath ElectronBrowserClient::GetGPUPersistentCacheDirectory() {
   return GpuCacheDirectory(FILE_PATH_LITERAL("GPUPersistentCache"));
 }
 
+// Point Chromium at a hyphen-data folder next to resources.pak, where apps can
+// put the dictionaries from hyphen_data.zip. Chromium only hyphenates with
+// dictionaries from a folder that the embedder names, and Chrome gets them
+// through the component updater, which Electron doesn't have. Chromium ignores
+// the folder if it doesn't exist, and macOS hyphenates through the system
+// without asking for it.
+void ElectronBrowserClient::GetHyphenationDictionary(
+    base::OnceCallback<void(const base::FilePath&)> callback) {
+  base::FilePath dir;
+  if (base::PathService::Get(base::DIR_ASSETS, &dir))
+    std::move(callback).Run(dir.AppendASCII("hyphen-data"));
+}
+
 scoped_refptr<network::SharedURLLoaderFactory>
 ElectronBrowserClient::GetSystemSharedURLLoaderFactory() {
   if (!g_browser_process)

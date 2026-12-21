@@ -4739,6 +4739,37 @@ describe('chromium features', () => {
     });
   });
 
+  describe('hyphens: auto', () => {
+    // Testing builds put the dictionaries there. Check for the dictionary itself, because gn gen creates the folder
+    // with a manifest.json in every build. macOS hyphenates through the system instead.
+    const dictionary = path.join(path.dirname(process.execPath), 'hyphen-data', 'hyph-en-us.hyb');
+
+    ifit(process.platform !== 'darwin' && fs.existsSync(dictionary))(
+      'breaks a word that is too long for its line at a hyphenation point',
+      async () => {
+        const w = new BrowserWindow({ show: false });
+        const html =
+          '<html lang="en-US"><div style="width: 4em; font: 20px/30px serif; hyphens: auto">hyphenation</div>';
+        await w.loadURL(`data:text/html,${encodeURIComponent(html)}`);
+        // Read the first line letter by letter. The hyphen drawn at a break shows up in the client rects of the
+        // letters on both sides of it, so each letter's line is the one of its last rect.
+        const firstLine = await w.webContents.executeJavaScript(`(() => {
+          const text = document.querySelector('div').firstChild;
+          const range = document.createRange();
+          const tops = [...text.data].map((letter, i) => {
+            range.setStart(text, i);
+            range.setEnd(text, i + 1);
+            return [...range.getClientRects()].filter((rect) => rect.width > 0).at(-1).top;
+          });
+          const end = tops.findIndex((top) => top > tops[0]);
+          return end === -1 ? text.data : text.data.slice(0, end);
+        })()`);
+        // The en-US dictionary splits the word as hy-phen-a-tion; where it breaks depends on the font.
+        expect(['hy', 'hyphen', 'hyphena']).toContain(firstLine);
+      }
+    );
+  });
+
   describe('heap snapshot', () => {
     it('does not crash', async () => {
       const w = new BrowserWindow({ show: false, webPreferences: { nodeIntegration: true, contextIsolation: false } });

@@ -151,6 +151,8 @@ def main():
     hunspell_dictionaries_zip = os.path.join(
       OUT_DIR, 'hunspell_dictionaries.zip')
     upload_electron(release, hunspell_dictionaries_zip, args)
+    hyphen_data_zip = os.path.join(OUT_DIR, 'hyphen_data.zip')
+    upload_electron(release, hyphen_data_zip, args)
 
   if not tag_exists and not args.upload_to_storage:
     # Upload symbols to symbol server.

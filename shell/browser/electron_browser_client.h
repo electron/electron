@@ -252,6 +252,8 @@ class ElectronBrowserClient : public content::ContentBrowserClient,
   base::FilePath GetGrShaderDiskCacheDirectory() override;
   base::FilePath GetGraphiteDawnDiskCacheDirectory() override;
   base::FilePath GetGPUPersistentCacheDirectory() override;
+  void GetHyphenationDictionary(
+      base::OnceCallback<void(const base::FilePath&)> callback) override;
   scoped_refptr<network::SharedURLLoaderFactory>
   GetSystemSharedURLLoaderFactory() override;
   void OnNetworkServiceCreated(
