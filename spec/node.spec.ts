@@ -23,6 +23,7 @@ import {
 import { withTempDirectory } from './lib/fs-helpers.ts';
 import {
   getRemoteContext,
+  getSpecTimeout,
   ifdescribe,
   ifit,
   isTestingBindingAvailable,
@@ -1492,6 +1493,28 @@ describe('node feature', () => {
         child.stderr.on('data', listener);
         child.stdout.on('data', listener);
       }));
+  });
+
+  describe('V8 memory pool', () => {
+    // On macOS, V8 frees heap pages with MADV_FREE_REUSABLE, which lowers the
+    // memory footprint but not necessarily the resident set size.
+    ifit(process.platform !== 'darwin')('returns freed heap pages to the OS while the process is idle', async () => {
+      const timeout = getSpecTimeout() - 5_000;
+      const { code, stdout, stderr } = await spawnAndWait(
+        process.execPath,
+        [
+          '--expose-gc',
+          '--memory-pool-timeout=1',
+          path.join(fixtures, 'module', 'v8-memory-pool-release.js'),
+          String(timeout - 5_000)
+        ],
+        { env: { ...process.env, ELECTRON_RUN_AS_NODE: 'true' }, timeout }
+      );
+      expect(code, stderr).toBe(0);
+      const { heapFreed, rssReleased } = JSON.parse(stdout);
+      expect(heapFreed).toBeGreaterThan(32 * 1024 * 1024);
+      expect(rssReleased).toBeGreaterThan(heapFreed / 2);
+    });
   });
 
   describe('fs.readFile', () => {
