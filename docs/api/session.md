@@ -868,7 +868,10 @@ from a `try { … } finally { callback(…) }` block. If no listener is register
 `platformPasskeys` is used by default; a listener that throws before invoking
 the callback is treated as unhandled and the default applies. If only one
 authenticator is available for the request, this event is not emitted and that
-authenticator is used automatically.
+authenticator is used automatically. This event is also not emitted for
+conditional requests (`navigator.credentials.get({ mediation: 'conditional' })`).
+Electron has no passkey autofill UI, so such a request is held until the page
+aborts it or navigates away.
 
 ```js
 const { app, BrowserWindow } = require('electron')

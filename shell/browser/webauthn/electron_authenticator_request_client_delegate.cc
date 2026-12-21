@@ -150,6 +150,11 @@ void ElectronAuthenticatorRequestClientDelegate::SetRelyingPartyId(
   relying_party_id_ = rp_id;
 }
 
+void ElectronAuthenticatorRequestClientDelegate::SetUIPresentation(
+    UIPresentation ui_presentation) {
+  ui_presentation_ = ui_presentation;
+}
+
 void ElectronAuthenticatorRequestClientDelegate::StartObserving(
     device::FidoRequestHandlerBase* request_handler) {
   request_handler_observation_.Observe(request_handler);
@@ -306,6 +311,12 @@ void ElectronAuthenticatorRequestClientDelegate::OnAccountSelected(
 bool ElectronAuthenticatorRequestClientDelegate::
     EmbedderControlsAuthenticatorDispatch(
         const device::FidoAuthenticator& authenticator) {
+  // Electron has no passkey autofill UI, so a conditional request is held, not
+  // dispatched to the OS prompt.
+  if (ui_presentation_ == UIPresentation::kAutofill) {
+    return true;
+  }
+
 #if BUILDFLAG(IS_MAC)
   if (authenticator.AuthenticatorTransport() !=
       device::FidoTransportProtocol::kInternal) {
