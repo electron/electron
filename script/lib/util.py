@@ -254,10 +254,12 @@ def get_chromium_buildtools_path_value():
   def find_depot_tools_on_path():
     cmd = 'where' if sys.platform == 'win32' else 'which'
     try:
+      # Take the first line only, because `where` on Windows lists every
+      # match, such as gclient, gclient.bat and gclient.py.
       depot_tools_path = subprocess.check_output(
         [cmd, 'gclient'],
         stderr=subprocess.DEVNULL, encoding='utf-8'
-      ).strip()
+      ).strip().splitlines()[0]
       return os.path.dirname(depot_tools_path)
     except subprocess.CalledProcessError:
       return None
