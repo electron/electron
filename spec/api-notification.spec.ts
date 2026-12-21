@@ -265,6 +265,28 @@ describe('Notification module', () => {
     expect(n.actions[1].text).toBe('4');
   });
 
+  it('inits, gets and sets urgency correctly', () => {
+    const n = new Notification({
+      title: 'title',
+      body: 'body',
+      urgency: 'critical'
+    });
+
+    expect(n.urgency).toBe('critical');
+
+    n.urgency = 'low';
+    expect(n.urgency).toBe('low');
+  });
+
+  it('defaults urgency to an empty string when not provided', () => {
+    const n = new Notification({
+      title: 'title',
+      body: 'body'
+    });
+
+    expect(n.urgency).toBe('');
+  });
+
   it('can be shown and closed', () => {
     const n = new Notification({
       title: 'test notification',
@@ -339,6 +361,28 @@ describe('Notification module', () => {
       await e;
     }
   });
+
+  for (const urgency of ['low', 'normal', 'critical'] as const) {
+    ifit(process.platform === 'darwin')(`emits show and not failed with ${urgency} urgency`, async () => {
+      const n = new Notification({
+        title: 'test notification',
+        body: 'test body',
+        silent: true,
+        urgency
+      });
+      const failed = once(n, 'failed').then(([, error]) => {
+        throw new Error(`Notification failed: ${error}`);
+      });
+      const shown = once(n, 'show');
+      n.show();
+      await Promise.race([shown, failed]);
+      {
+        const e = once(n, 'close');
+        n.close();
+        await e;
+      }
+    });
+  }
 
   ifit(process.platform === 'win32')('can show notification with custom id and groupId', () => {
     const n = new Notification({
