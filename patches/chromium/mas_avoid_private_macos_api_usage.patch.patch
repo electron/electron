@@ -33,6 +33,17 @@ Subject: mas: avoid private macOS API usage
   * __NSInitializeKillRing
   * NSYankFromKillRing
   * NSSetKillRingToYankedState
+  * _hitTestForEvent:
+  * _selectWindow:
+  * _setExpirationDate:
+  * _setFrame:fromAdjustmentToScreen:anchorIfNeeded:animate:
+  * _setFrameAfterMove:
+  * _updateSectionTransparency
+  * _zoomFill:
+  * filterWithType:
+  * setTransparencyAllowedInFullScreen:
+  * setWindowServerAware:
+  * transparencyAllowedInFullScreen
 * NSAccessibilityRemoteUIElement is unnecessary for Electron's use-case. We use it
 for progressive web apps (where the AXTree is in the browser process, but macOS
 needs to think it's coming from the PWA process). I think it can just be chopped
@@ -46,6 +57,10 @@ out -- if there are any side-effects, we should be able to work around them.
     could hit 60fps before will likely still be able to hit 60fps. There may even be
     cases where performance improves when disabling remote CoreAnimation (remote
     CoreAnimation is really only about battery usage).
+* _setExpirationDate: is skipped in the MAS build, so clipboard writes
+  marked kNoLocalClipboardHistory (e.g. copies from off-the-record,
+  in-memory sessions) no longer expire after 5 minutes and may appear in
+  the macOS clipboard history.
 * WindowServerEventPumpThread is a no-op in the MAS build because draining
   the WindowServer event queue needs CGSMainConnectionID, CGSGetEventPort
   and CGEventCreateNextEvent. The pump is treated as failed up front so that
@@ -540,6 +555,62 @@ index ae93fe9bd90c4d63983cf824cf2c23ef39b36eed..7287359129278df032868a2a056714b2
  }
  
  @end
+diff --git a/components/remote_cocoa/app_shim/cr_application.mm b/components/remote_cocoa/app_shim/cr_application.mm
+index 43960c96cdd00d583c152fe62626304c1b61b2d6..fc7e1230ce1cbe3c15715b957645bba4211d22e9 100644
+--- a/components/remote_cocoa/app_shim/cr_application.mm
++++ b/components/remote_cocoa/app_shim/cr_application.mm
+@@ -13,6 +13,7 @@
+ #include "base/strings/sys_string_conversions.h"
+ #include "components/crash/core/common/crash_key.h"
+ #include "components/remote_cocoa/app_shim/features.h"
++#include "electron/mas.h"
+ 
+ namespace {
+ 
+@@ -99,6 +100,7 @@ - (BOOL)sendAction:(SEL)anAction to:(id)aTarget from:(id)sender {
+   // When a window is selected this method is called with the
+   // now-freed window as |aTarget|.  Short-circuit the call if
+   // |aTarget| is not a valid window.
++#if !IS_MAS_BUILD()
+   if (anAction == @selector(_selectWindow:)) {
+     // Not using -[NSArray containsObject:] because |aTarget| may be a
+     // freed object.
+@@ -113,6 +115,7 @@ - (BOOL)sendAction:(SEL)anAction to:(id)aTarget from:(id)sender {
+       return NO;
+     }
+   }
++#endif
+ 
+   // Clicking the Full Screen heading in the green-button menu can crash on
+   // macOS 27.0. (https://crbug.com/565084600, FB24915584). Ignore
+diff --git a/components/remote_cocoa/app_shim/immersive_mode_transparent_titlebar_controller_cocoa.mm b/components/remote_cocoa/app_shim/immersive_mode_transparent_titlebar_controller_cocoa.mm
+index 683258a2cbf5de87487a69ec409365a8a19061c0..725721ae9e3a645d13ce6d2e07cb7b43449c1d87 100644
+--- a/components/remote_cocoa/app_shim/immersive_mode_transparent_titlebar_controller_cocoa.mm
++++ b/components/remote_cocoa/app_shim/immersive_mode_transparent_titlebar_controller_cocoa.mm
+@@ -9,6 +9,7 @@
+ 
+ #import "components/remote_cocoa/app_shim/appkit_titlebar_private.h"
+ #import "components/remote_cocoa/app_shim/immersive_mode_controller_cocoa.h"
++#include "electron/mas.h"
+ #include "ui/gfx/geometry/rect_conversions.h"
+ #include "ui/gfx/geometry/rect_f.h"
+ 
+@@ -35,6 +36,7 @@
+ // Sets whether the titlebar hosted in `container` (an NSTitlebarContainerView)
+ // may be transparent in fullscreen, and makes the titlebar pick up the change.
+ void SetTransparencyAllowedInFullScreen(NSView* container, bool allowed) {
++#if !IS_MAS_BUILD()
+   if (![container
+           respondsToSelector:@selector(setTransparencyAllowedInFullScreen:)]) {
+     return;
+@@ -50,6 +52,7 @@ void SetTransparencyAllowedInFullScreen(NSView* container, bool allowed) {
+       [subview _updateSectionTransparency];
+     }
+   }
++#endif
+ }
+ 
+ }  // namespace
 diff --git a/components/remote_cocoa/app_shim/menu_controller_cocoa_delegate_impl.mm b/components/remote_cocoa/app_shim/menu_controller_cocoa_delegate_impl.mm
 index 5dd3ae5dff160834524c013594f76f59ad7e2fdd..356d677b9e6addeeb60af6b4e2d63125bc4f51c4 100644
 --- a/components/remote_cocoa/app_shim/menu_controller_cocoa_delegate_impl.mm
@@ -660,7 +731,7 @@ index 174ebd93d094a30789520c36f219577295ed0825..5d19f1e3090bd43df51010ef512033eb
  // The NSWindow used by BridgedNativeWidget. Provides hooks into AppKit that
  // can only be accomplished by overriding methods.
 diff --git a/components/remote_cocoa/app_shim/native_widget_mac_nswindow.mm b/components/remote_cocoa/app_shim/native_widget_mac_nswindow.mm
-index 26844fc0f81bd47032d82cb5c8f1e5b6458883e2..3b4a5543d40b822a0d4291549a2a20b94f3281aa 100644
+index 26844fc0f81bd47032d82cb5c8f1e5b6458883e2..1f86834e1d63c7c9fd0ddf04643317f750cdf22b 100644
 --- a/components/remote_cocoa/app_shim/native_widget_mac_nswindow.mm
 +++ b/components/remote_cocoa/app_shim/native_widget_mac_nswindow.mm
 @@ -24,6 +24,7 @@
@@ -806,7 +877,23 @@ index 26844fc0f81bd47032d82cb5c8f1e5b6458883e2..3b4a5543d40b822a0d4291549a2a20b9
  
  + (void)_getExteriorResizeEdgeThicknesses:
              (NSEdgeAndCornerThicknesses*)outThicknesses
-@@ -1061,9 +1097,11 @@ - (id)archiver:(NSKeyedArchiver*)archiver willEncodeObject:(id)object {
+@@ -823,10 +859,15 @@ - (void)sendEvent:(NSEvent*)event {
+     if (hitCustomDraggableArea) {
+       NSString* action = [[NSUserDefaults standardUserDefaults]
+           stringForKey:@"AppleActionOnDoubleClick"];
++#if !IS_MAS_BUILD()
+       if ([action isEqualToString:@"Fill"] &&
+           [self respondsToSelector:@selector(_zoomFill:)]) {
+         [self _zoomFill:nil];
+       } else if (!action || [action isEqualToString:@"Maximize"]) {
++#else
++      if (!action || [action isEqualToString:@"Fill"] ||
++          [action isEqualToString:@"Maximize"]) {
++#endif
+         [self performZoom:nil];
+       } else if ([action isEqualToString:@"Minimize"]) {
+         [self performMiniaturize:nil];
+@@ -1061,9 +1102,11 @@ - (id)archiver:(NSKeyedArchiver*)archiver willEncodeObject:(id)object {
  }
  
  - (void)saveRestorableState {
@@ -818,7 +905,7 @@ index 26844fc0f81bd47032d82cb5c8f1e5b6458883e2..3b4a5543d40b822a0d4291549a2a20b9
  
    // Certain conditions, such as in the Speedometer 3 benchmark, can trigger a
    // rapid succession of calls to saveRestorableState. If there's no pending
-@@ -1130,6 +1168,7 @@ - (void)reallySaveRestorableState {
+@@ -1130,6 +1173,7 @@ - (void)reallySaveRestorableState {
  // affects its restorable state changes.
  - (void)invalidateRestorableState {
    [super invalidateRestorableState];
@@ -826,7 +913,7 @@ index 26844fc0f81bd47032d82cb5c8f1e5b6458883e2..3b4a5543d40b822a0d4291549a2a20b9
    if ([self _isConsideredOpenForPersistentState]) {
      if (_willUpdateRestorableState)
        return;
-@@ -1142,6 +1181,7 @@ - (void)invalidateRestorableState {
+@@ -1142,6 +1186,7 @@ - (void)invalidateRestorableState {
      _willUpdateRestorableState = NO;
      [NSObject cancelPreviousPerformRequestsWithTarget:self];
    }
@@ -834,7 +921,21 @@ index 26844fc0f81bd47032d82cb5c8f1e5b6458883e2..3b4a5543d40b822a0d4291549a2a20b9
  }
  
  // On newer SDKs, _canMiniaturize respects NSWindowStyleMaskMiniaturizable in
-@@ -1320,6 +1360,7 @@ - (void)maybeRemoveTreeFromOrderingGroups {
+@@ -1164,11 +1209,13 @@ - (BOOL)respondsToSelector:(SEL)aSelector {
+ 
+   // Private AppKit frame adjustment methods should only be advertised if the
+   // superclass implements them on this macOS version.
++#if !IS_MAS_BUILD()
+   if (aSelector ==
+           @selector(_setFrame:fromAdjustmentToScreen:anchorIfNeeded:animate:) ||
+       aSelector == @selector(_setFrameAfterMove:)) {
+     return [NSWindow instancesRespondToSelector:aSelector];
+   }
++#endif
+ 
+   return [super respondsToSelector:aSelector];
+ }
+@@ -1320,6 +1367,7 @@ - (void)maybeRemoveTreeFromOrderingGroups {
    // Since _removeFromGroups: is not documented it could go away in newer
    // versions of macOS. If the selector does not exist, DumpWithoutCrashing() so
    // we hear about the change.
@@ -842,7 +943,7 @@ index 26844fc0f81bd47032d82cb5c8f1e5b6458883e2..3b4a5543d40b822a0d4291549a2a20b9
    if (![NSWindow instancesRespondToSelector:@selector(_removeFromGroups:)]) {
      base::debug::DumpWithoutCrashing();
      return;
-@@ -1337,6 +1378,7 @@ - (void)maybeRemoveTreeFromOrderingGroups {
+@@ -1337,6 +1385,7 @@ - (void)maybeRemoveTreeFromOrderingGroups {
        [currentWindow _removeFromGroups:child];
      }
    }
@@ -907,6 +1008,44 @@ index 969e5ad895e91742eb1d3a8d23510f204184a918..e9a179f84306e5c66bcf51b046155e3b
  
    // Beware: This view was briefly removed (in favor of a bare CALayer) in
    // https://crrev.com/c/1236675. The ordering of unassociated layers relative
+diff --git a/components/remote_cocoa/app_shim/override_ns_next_step_frame_hit_test.mm b/components/remote_cocoa/app_shim/override_ns_next_step_frame_hit_test.mm
+index abd4c59bba676a50efc082ecedfb5c88a5f44805..e8f8fe7a3951e51b8e02065c6bd66c535cd65043 100644
+--- a/components/remote_cocoa/app_shim/override_ns_next_step_frame_hit_test.mm
++++ b/components/remote_cocoa/app_shim/override_ns_next_step_frame_hit_test.mm
+@@ -9,6 +9,7 @@
+ 
+ #include "base/check.h"
+ #include "components/remote_cocoa/app_shim/immersive_mode_controller_cocoa.h"
++#include "electron/mas.h"
+ 
+ // This file implements a workaround for a behavioral change in macOS 26
+ // fullscreen titlebar mouse event handling.
+@@ -45,6 +46,7 @@ void SetNSNextStepFrameHitTestTargetView(NSWindow* fullscreen_window,
+                            OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+ }
+ 
++#if !IS_MAS_BUILD()
+ NSView* GetNSNextStepFrameHitTestTargetView(NSWindow* window) {
+   if (!IsNSToolbarFullScreenWindow(window)) {
+     return nil;
+@@ -112,14 +114,17 @@ void OverrideNSNextStepFrameHitTestInternal() {
+ 
+   CHECK(g_old_imp);
+ }
++#endif
+ 
+ void OverrideNSNextStepFrameHitTest() {
++#if !IS_MAS_BUILD()
+   if (@available(macOS 26, *)) {
+     static dispatch_once_t once_token;
+     dispatch_once(&once_token, ^{
+       OverrideNSNextStepFrameHitTestInternal();
+     });
+   }
++#endif
+ }
+ 
+ }  // namespace remote_cocoa
 diff --git a/components/viz/service/BUILD.gn b/components/viz/service/BUILD.gn
 index 29c98f328a50ca0d187e81f518276063124916b5..09d69720948967739c12827969f7acdba2dbd0a5 100644
 --- a/components/viz/service/BUILD.gn
@@ -2200,6 +2339,89 @@ index 8d79bd5f5df040a6f2e3c14c9fccced3f4fb77f6..d5fe295d404b43536da7a7a246830b3e
    if (is_debug || dcheck_always_on) {
      deps += [ "//third_party/re2" ]
    }
+diff --git a/ui/base/clipboard/BUILD.gn b/ui/base/clipboard/BUILD.gn
+index 9372e18d9531b35b11bde163e1d8a71767e25251..bbc6e115062cd0a490129b8a6a229922c8282a9a 100644
+--- a/ui/base/clipboard/BUILD.gn
++++ b/ui/base/clipboard/BUILD.gn
+@@ -215,6 +215,7 @@ component("clipboard") {
+ 
+   if (is_mac) {
+     deps += [ ":url_file_parser" ]
++    deps += [ "//electron/build/config:generate_mas_config" ]
+     frameworks = [
+       "AppKit.framework",
+       "CoreFoundation.framework",
+diff --git a/ui/base/clipboard/clipboard_mac.mm b/ui/base/clipboard/clipboard_mac.mm
+index 7977ddda30d38f186b7c9022f6c9dd796e5fc867..7c29c17d78411ab2fcf5669c5652ca1a34642491 100644
+--- a/ui/base/clipboard/clipboard_mac.mm
++++ b/ui/base/clipboard/clipboard_mac.mm
+@@ -32,6 +32,7 @@
+ #include "base/task/thread_pool.h"
+ #include "base/threading/thread_restrictions.h"
+ #include "base/types/optional_util.h"
++#include "electron/mas.h"
+ #include "net/base/filename_util.h"
+ #include "skia/ext/skia_utils_base.h"
+ #include "skia/ext/skia_utils_mac.h"
+@@ -550,8 +551,10 @@ - (BOOL)_setExpirationDate:(NSDate*)date;
+     // expiration" method used here. However, it is not available on all macOS
+     // releases that Chromium supports. When Chromium requires macOS 26+, it
+     // might be worthwhile looking into whether that is a better choice.
++#if !IS_MAS_BUILD()
+     [GetPasteboard()
+         _setExpirationDate:[NSDate dateWithTimeIntervalSinceNow:5 * 60]];
++#endif
+   }
+ 
+   if (privacy_types & Clipboard::PrivacyTypes::kNoDisplay) {
+diff --git a/ui/base/cocoa/ca_backdrop_filter_api.mm b/ui/base/cocoa/ca_backdrop_filter_api.mm
+index 1063fd9ee047afdcd80a0f4f9184dd5e9727f3a1..80a3242051df6be3f3a8ce81d0b5a7f6c65f9ee7 100644
+--- a/ui/base/cocoa/ca_backdrop_filter_api.mm
++++ b/ui/base/cocoa/ca_backdrop_filter_api.mm
+@@ -12,6 +12,7 @@
+ #include "base/feature_list.h"
+ #include "base/notreached.h"
+ #include "build/build_config.h"
++#include "electron/mas.h"
+ #include "ui/base/cocoa/remote_layer_api.h"
+ 
+ #if BUILDFLAG(IS_MAC)
+@@ -47,7 +48,7 @@ - (void)setWindowServerAware:(BOOL)window_server_aware;
+ const CABackdropSPI& GetCABackdropSPI() {
+   static const CABackdropSPI spi = [] {
+     CABackdropSPI result;
+-#if BUILDFLAG(IS_MAC)
++#if BUILDFLAG(IS_MAC) && !IS_MAS_BUILD()
+     Class backdrop_class = NSClassFromString(@"CABackdropLayer");
+     Class filter_class = NSClassFromString(@"CAFilter");
+     if (!backdrop_class ||
+@@ -93,7 +94,7 @@ bool CABackdropLayerSupported() {
+ }
+ 
+ CALayer* CreateCABackdropLayer() {
+-#if BUILDFLAG(IS_MAC)
++#if BUILDFLAG(IS_MAC) && !IS_MAS_BUILD()
+   const CABackdropSPI& spi = GetCABackdropSPI();
+   CHECK(spi.supported);
+   CALayer* layer = [[spi.backdrop_class alloc] init];
+@@ -111,7 +112,7 @@ bool CABackdropLayerSupported() {
+ }
+ 
+ id CreateCABlurFilter(double blur_radius) {
+-#if BUILDFLAG(IS_MAC)
++#if BUILDFLAG(IS_MAC) && !IS_MAS_BUILD()
+   CHECK_GT(blur_radius, 0.0);
+   CHECK(std::isfinite(blur_radius));
+   const CABackdropSPI& spi = GetCABackdropSPI();
+@@ -131,7 +132,7 @@ id CreateCABlurFilter(double blur_radius) {
+ }
+ 
+ id CreateCAColorMatrixFilter(const std::array<float, 20>& matrix) {
+-#if BUILDFLAG(IS_MAC)
++#if BUILDFLAG(IS_MAC) && !IS_MAS_BUILD()
+   const CABackdropSPI& spi = GetCABackdropSPI();
+   CHECK(spi.supported);
+   id color_matrix_filter = [spi.filter_class filterWithType:@"colorMatrix"];
 diff --git a/ui/base/cocoa/remote_accessibility_api.h b/ui/base/cocoa/remote_accessibility_api.h
 index 3182458838aa96d34911280ab4c6c3aa4aa22d6d..6dc85c366b7e61c8bd0302e501c3223a19223313 100644
 --- a/ui/base/cocoa/remote_accessibility_api.h
