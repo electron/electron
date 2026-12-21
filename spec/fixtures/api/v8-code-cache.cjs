@@ -4,10 +4,9 @@ const os = require('node:os');
 const vm = require('node:vm');
 
 const testing = process._linkedBinding('electron_common_testing');
-const embedder = process.versions.v8.match(
-  /^\d+\.\d+\.\d+(?:\.\d+)?(-electron\.[0-9a-f]{16})(?: \(candidate\))?$/
-)?.[1];
-assert.ok(embedder, `V8 is missing its patch fingerprint: ${process.versions.v8}`);
+// Packagers may build with their own embedder string instead of the fingerprint.
+const embedder = process.versions.v8.match(/^\d+\.\d+\.\d+(?:\.\d+)?(-\S+)(?: \(candidate\))?$/)?.[1];
+assert.ok(embedder, `V8 is missing its embedder string: ${process.versions.v8}`);
 const foreignEmbedder =
   embedder === '-electron.0000000000000000' ? '-electron.1111111111111111' : '-electron.0000000000000000';
 const versionHash = testing.computeV8VersionHashForTesting(embedder);

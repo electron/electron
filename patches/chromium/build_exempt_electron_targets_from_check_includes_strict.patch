@@ -11,7 +11,7 @@ gn check fails with thousands of public_deps violations. Exempt
 //electron/* the same way every Chromium directory currently is.
 
 diff --git a/.gn b/.gn
-index daa33c9a88d67fca53f4212b39b496acb0380c21..db7f70481641d3da942367cf5dfd52f0dba77ebc 100644
+index b08c90a492e804aa13fe52c60678373c4c41a2ff..b7a635c29e1ebe74b002c8e7e15a38aa7b5552df 100644
 --- a/.gn
 +++ b/.gn
 @@ -9,6 +9,15 @@ import("//build/no_check_generated_targets_untriaged.gni")
