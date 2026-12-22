@@ -95,6 +95,15 @@ bool ParseRoute(const base::DictValue& dict,
   // asar integrity looks archives up by: resolved, except on Windows.
   {
     ScopedAllowBlockingForElectron allow_blocking;
+#if BUILDFLAG(IS_WIN)
+    // Windows collapses "." and ".." in a path before it looks at the disk,
+    // but base::File refuses a path that has them; spell the root as Windows
+    // reads it. This is lexical, so junctions stay as they are.
+    if (base::FilePath full = base::MakeAbsoluteFilePath(route->root);
+        !full.empty()) {
+      route->root = full.StripTrailingSeparators();
+    }
+#endif
     base::FilePath archive, inside, real;
     if (!asar::GetAsarArchivePath(route->root, &archive, &inside, true))
       archive = route->root;
