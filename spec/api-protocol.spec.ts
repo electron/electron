@@ -1241,6 +1241,14 @@ describe('protocol module', () => {
       expect(await get('http-like://x/evil.txt')).toMatch(/ERR_FILE_NOT_FOUND/);
     });
 
+    it('serves an asar link entry root spelled with a .. component', async () => {
+      // Built by hand: path.join() would normalize the '..' away.
+      const linkRoot = [fixturesPath, 'asar', '..', 'asar', 'links.asar', 'www'].join(path.sep);
+      protocol.registerSource('http-like', { routes: [{ source: { type: 'directory', root: linkRoot } }] });
+      expect(await get('http-like://x/')).toMatchObject({ status: 200, body: 'public index\n' });
+      expect(await get('http-like://x/sub/file.txt')).toMatchObject({ status: 200, body: 'inside\n' });
+    });
+
     it('serves a page, and its fetches while the main process is busy', async () => {
       register();
       const w = new BrowserWindow({ show: false, webPreferences: { sandbox: true } });
