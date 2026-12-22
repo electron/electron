@@ -87,10 +87,10 @@ index 8fd4f621ab7310e05e42109c3a2e60a540e1aba2..bb1c89d6c31ec649a150b11d5e788220
    // The view with active text input state, i.e., a focused <input> element.
    // It will be nullptr if no such view exists. Note that the active view
 diff --git a/content/browser/web_contents/web_contents_impl.cc b/content/browser/web_contents/web_contents_impl.cc
-index 11a529bf0de04054cff7c6cd5e876f38096bb366..fc60271e43d8b3fceed872230ea85b57ea4a1e91 100644
+index 2b05e1902190178405fefd1b2dd1b5f0f3050ef1..1b4efa2251acc7b71e98b57f3575adbbac8ce54e 100644
 --- a/content/browser/web_contents/web_contents_impl.cc
 +++ b/content/browser/web_contents/web_contents_impl.cc
-@@ -11924,7 +11924,7 @@ void WebContentsImpl::OnFocusedElementChangedInFrame(
+@@ -11908,7 +11908,7 @@ void WebContentsImpl::OnFocusedElementChangedInFrame(
      return;
    }
    RenderWidgetHostViewBase* root_view =

@@ -169,7 +169,7 @@ index 2210162199e6bb8d3450831f29509b3ac6a15aa4..960ea20c1c9bda384b6caf2f8cb49435
        WebFetchClientSettingsObject outside_fetch_client_settings_object)
        : wait_for_debugger_mode(kDontWaitForDebugger),
 diff --git a/third_party/blink/renderer/core/workers/global_scope_creation_params.h b/third_party/blink/renderer/core/workers/global_scope_creation_params.h
-index 96328e4a079daea7add3937f28db6e216ca0f465..08ad0c80ccb3c1ebe4a0b52d70459c74716c2562 100644
+index ac7806ecbdaa909c98860b460e8a690a952b65ab..4966cc7e6497bd9260b8be1143aeb66bce8c5503 100644
 --- a/third_party/blink/renderer/core/workers/global_scope_creation_params.h
 +++ b/third_party/blink/renderer/core/workers/global_scope_creation_params.h
 @@ -13,6 +13,7 @@
@@ -180,7 +180,7 @@ index 96328e4a079daea7add3937f28db6e216ca0f465..08ad0c80ccb3c1ebe4a0b52d70459c74
  #include "mojo/public/cpp/bindings/pending_remote.h"
  #include "net/storage_access_api/status.h"
  #include "services/metrics/public/cpp/ukm_source_id.h"
-@@ -289,6 +290,11 @@ struct CORE_EXPORT GlobalScopeCreationParams final {
+@@ -288,6 +289,11 @@ struct CORE_EXPORT GlobalScopeCreationParams final {
    // Shared and service worker scripts have no ResourceTiming entry.
    KURL dedicated_worker_script_initiator_url;
  
@@ -207,7 +207,7 @@ index 604734634f07fa7e9bf6a69bda03edcd05b5e7b8..d7b6ddc1357220b5841097a5b2ef5550
    TRACE_EVENT_BEGIN(
        "blink.worker", "WorkerGlobalScope setup",
 diff --git a/third_party/blink/renderer/core/workers/worker_global_scope.h b/third_party/blink/renderer/core/workers/worker_global_scope.h
-index d4d0bf0701b45aeaff5c6426700e47f154e293d9..6a28b1e18708013792ebbffb081f21a410fd71a0 100644
+index c8a3614c6f8b57c7bc0534bbc6da8cf1a70008f7..98b90389cb1c633e761bd1a9da051b8e86a60e9f 100644
 --- a/third_party/blink/renderer/core/workers/worker_global_scope.h
 +++ b/third_party/blink/renderer/core/workers/worker_global_scope.h
 @@ -32,6 +32,7 @@

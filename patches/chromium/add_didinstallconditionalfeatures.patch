@@ -124,7 +124,7 @@ index f3936745845a182867343ea246766c6b66e4d09a..2d0019b131c2949d382c38afd57541dc
                                  int32_t world_id) override;
  
 diff --git a/third_party/blink/renderer/core/loader/empty_clients.h b/third_party/blink/renderer/core/loader/empty_clients.h
-index f25e2dbcdb5c2601e362ffe46d778500f12e5e20..f5b1df5203a8bfa3e7026d7ac7f15c30fec3c059 100644
+index 943d1a6e306c51f9e9ba5fda9ce854b7c763f34f..5e3ed38423eb3bf43201eb36c0ecb8ef9c337312 100644
 --- a/third_party/blink/renderer/core/loader/empty_clients.h
 +++ b/third_party/blink/renderer/core/loader/empty_clients.h
 @@ -418,6 +418,8 @@ class CORE_EXPORT EmptyLocalFrameClient : public LocalFrameClient {

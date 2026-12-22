@@ -50,7 +50,7 @@ index 2532129498d227cdfd5b511a0f4d86d3b80d293f..4eacba9cff34453a1af4f1fda38126b5
  
    auto* script_controller =
 diff --git a/third_party/blink/renderer/core/execution_context/execution_context.h b/third_party/blink/renderer/core/execution_context/execution_context.h
-index b07153a6d2ffdbbcfd26796d2b7c29fbea86d07c..af149e58cc0b6cec2320de44363ab890d1dff4bb 100644
+index 34be80edcdd362317c863e57ab0cad1ea02ac497..9e81f8d61ec748eabf552b91515dd0c7ca5d7908 100644
 --- a/third_party/blink/renderer/core/execution_context/execution_context.h
 +++ b/third_party/blink/renderer/core/execution_context/execution_context.h
 @@ -164,6 +164,8 @@ class CORE_EXPORT ExecutionContext : public Supplementable<ExecutionContext>,

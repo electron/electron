@@ -169,7 +169,7 @@ index e8e7ff7b89e7cb8a30f11ab2af298ccad1e68020..63fce7b9cebcc14eaf10904224d6f5ed
    // Do not throttle if the page should be painting.
    bool is_visible =
 diff --git a/third_party/blink/renderer/core/exported/web_view_impl.h b/third_party/blink/renderer/core/exported/web_view_impl.h
-index 47ace9d468a43c072919a870e148eb60b2dc5451..a46643975b9d20a2338feffea49c016a0f6f4c27 100644
+index 677c9e399b7539e17c17ed76b0db8ec57e05191a..d12f832856ad56ece86ef91a43cb98d0acb0088c 100644
 --- a/third_party/blink/renderer/core/exported/web_view_impl.h
 +++ b/third_party/blink/renderer/core/exported/web_view_impl.h
 @@ -444,6 +444,7 @@ class CORE_EXPORT WebViewImpl final : public WebView,
@@ -180,7 +180,7 @@ index 47ace9d468a43c072919a870e148eb60b2dc5451..a46643975b9d20a2338feffea49c016a
    void SetVisibilityState(mojom::blink::PageVisibilityState visibility_state,
                            bool is_initial_state) override;
    mojom::blink::PageVisibilityState GetVisibilityState() override;
-@@ -954,6 +955,12 @@ class CORE_EXPORT WebViewImpl final : public WebView,
+@@ -953,6 +954,12 @@ class CORE_EXPORT WebViewImpl final : public WebView,
    // If true, we send IPC messages when |preferred_size_| changes.
    bool send_preferred_size_changes_ = false;
  

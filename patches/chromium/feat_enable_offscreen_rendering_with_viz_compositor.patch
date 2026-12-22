@@ -595,7 +595,7 @@ index 98ee808df01b37542a92865f1abed263018e4310..f2bfe82f731c95943d956d405a8a4ed6
  
    // Sends the created child window to the browser process so that it can be
 diff --git a/services/viz/privileged/mojom/compositing/frame_sink_manager.mojom b/services/viz/privileged/mojom/compositing/frame_sink_manager.mojom
-index 92c48972d243f18cf4fb28c85fdbc0419154fc31..a89e2fe84f1632f1d80cf08d2e246d0ae13deb5e 100644
+index 29fb57d9858fb24f4fddf443cc12d24183fe1282..56bd92fefb1070d9701e432e96521900d24ecfa3 100644
 --- a/services/viz/privileged/mojom/compositing/frame_sink_manager.mojom
 +++ b/services/viz/privileged/mojom/compositing/frame_sink_manager.mojom
 @@ -40,6 +40,7 @@ struct RootCompositorFrameSinkParams {

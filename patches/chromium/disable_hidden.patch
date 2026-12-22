@@ -15,7 +15,7 @@ makes it defer main frames until the view is eventually shown. Key the
 decision off the host's visibility, as RenderWidgetHostViewMac does.
 
 diff --git a/content/browser/renderer_host/render_widget_host_impl.cc b/content/browser/renderer_host/render_widget_host_impl.cc
-index 2a53b629b20f08115d621114603cbc38983ec955..4e705b452ac210ff7290b97a0fbedcbe56ea293c 100644
+index c8c21b34b7e721a28abe8c00ece61066acf72c01..0b7f30f01a59fa754b763103937960652e6521c8 100644
 --- a/content/browser/renderer_host/render_widget_host_impl.cc
 +++ b/content/browser/renderer_host/render_widget_host_impl.cc
 @@ -1020,6 +1020,10 @@ void RenderWidgetHostImpl::WasHidden() {
@@ -30,10 +30,10 @@ index 2a53b629b20f08115d621114603cbc38983ec955..4e705b452ac210ff7290b97a0fbedcbe
    // Prompts should remain open and functional across tab switches.
    if (!delegate_ || !delegate_->IsWaitingForPointerLockPrompt(this)) {
 diff --git a/content/browser/renderer_host/render_widget_host_impl.h b/content/browser/renderer_host/render_widget_host_impl.h
-index 9744519f64f577062abd3358024c1690def7fbf0..57d08376ba8a2ab3e1ed01eb73cd1e54d73514fc 100644
+index 42f3be4e9bfdd1d16fc7a4259ab303ca6a323595..3b9bd64a5a7d503a0c1dce2669e5bb8a83577c60 100644
 --- a/content/browser/renderer_host/render_widget_host_impl.h
 +++ b/content/browser/renderer_host/render_widget_host_impl.h
-@@ -1146,6 +1146,8 @@ class CONTENT_EXPORT RenderWidgetHostImpl
+@@ -1147,6 +1147,8 @@ class CONTENT_EXPORT RenderWidgetHostImpl
  
    base::TimeDelta GetHungRendererDelayForTesting();
  

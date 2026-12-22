@@ -23,10 +23,10 @@ additional headless changes from breaking macOS window behavior.
 https://chromium-review.googlesource.com/c/chromium/src/+/7487666
 
 diff --git a/components/remote_cocoa/app_shim/native_widget_mac_nswindow.mm b/components/remote_cocoa/app_shim/native_widget_mac_nswindow.mm
-index 3b4a5543d40b822a0d4291549a2a20b94f3281aa..497fe0c15e5efec5c8d1808121873e68826ee39b 100644
+index d813e818d0b0a873b497de8756ef0f0a5d2bc2e8..1e8dd69481abcdf248ef6af8448526ff042ee782 100644
 --- a/components/remote_cocoa/app_shim/native_widget_mac_nswindow.mm
 +++ b/components/remote_cocoa/app_shim/native_widget_mac_nswindow.mm
-@@ -266,6 +266,7 @@ @implementation NativeWidgetMacNSWindow {
+@@ -270,6 +270,7 @@ @implementation NativeWidgetMacNSWindow {
    BOOL _isEnforcingNeverMadeVisible;
    BOOL _activationIndependence;
    BOOL _isTooltip;
@@ -34,7 +34,7 @@ index 3b4a5543d40b822a0d4291549a2a20b94f3281aa..497fe0c15e5efec5c8d1808121873e68
    BOOL _isShufflingForOrdering;
    BOOL _miniaturizationInProgress;
    BOOL _inSetFrameFromAdjustment;
-@@ -275,6 +276,7 @@ @implementation NativeWidgetMacNSWindow {
+@@ -279,6 +280,7 @@ @implementation NativeWidgetMacNSWindow {
  @synthesize bridgedNativeWidgetId = _bridgedNativeWidgetId;
  @synthesize bridge = _bridge;
  @synthesize isTooltip = _isTooltip;
@@ -42,7 +42,7 @@ index 3b4a5543d40b822a0d4291549a2a20b94f3281aa..497fe0c15e5efec5c8d1808121873e68
  @synthesize isShufflingForOrdering = _isShufflingForOrdering;
  @synthesize preventKeyWindow = _preventKeyWindow;
  @synthesize childWindowAddedHandler = _childWindowAddedHandler;
-@@ -300,23 +302,6 @@ - (instancetype)initWithContentRect:(NSRect)contentRect
+@@ -304,23 +306,6 @@ - (instancetype)initWithContentRect:(NSRect)contentRect
    return self;
  }
  

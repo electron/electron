@@ -9,7 +9,7 @@ is needed for OSR.
 Originally landed in https://github.com/electron/libchromiumcontent/pull/226.
 
 diff --git a/content/browser/web_contents/web_contents_impl.cc b/content/browser/web_contents/web_contents_impl.cc
-index 9b01d6980ee9077587e25d99799cb760922c8eab..5451f3271258125dd3c92dd0eae0599106b200b3 100644
+index 0b8fb54def345214c1773ac761c9946344fb7383..015a7ef3ae9b5c6285cead384f1657ef17b922de 100644
 --- a/content/browser/web_contents/web_contents_impl.cc
 +++ b/content/browser/web_contents/web_contents_impl.cc
 @@ -4720,6 +4720,13 @@ void WebContentsImpl::Init(const WebContents::CreateParams& params,
@@ -35,7 +35,7 @@ index 9b01d6980ee9077587e25d99799cb760922c8eab..5451f3271258125dd3c92dd0eae05991
    CHECK(view_.get());
  
 diff --git a/content/public/browser/web_contents.h b/content/public/browser/web_contents.h
-index 829056866529c7ef90b89e4fc97069dba185d806..e9c33b2814762cf80b9749332c49236f1d8fbed3 100644
+index 5dfb9c40c37e1333f9938055054747ee0c9d9d1a..8037f00d45b7671b6ee5398e6fdecd910e489365 100644
 --- a/content/public/browser/web_contents.h
 +++ b/content/public/browser/web_contents.h
 @@ -140,12 +140,14 @@ class PrerenderHandle;

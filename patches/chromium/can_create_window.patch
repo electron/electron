@@ -12,7 +12,7 @@ that the new window is created in its own BrowsingInstance (and process).
 TODO(loc): this patch is currently broken.
 
 diff --git a/content/browser/renderer_host/render_frame_host_impl.cc b/content/browser/renderer_host/render_frame_host_impl.cc
-index 2ce59fe153f937607421a552c13be0993789cc76..b79874407fd9c0e90182936444e0ced0c1a89d18 100644
+index 8d4ea9aeab0bc4b345c71a27ca04f099def75065..15864e5451a592afd1cf6545e9bb01203fd9a6e9 100644
 --- a/content/browser/renderer_host/render_frame_host_impl.cc
 +++ b/content/browser/renderer_host/render_frame_host_impl.cc
 @@ -11211,8 +11211,9 @@ void RenderFrameHostImpl::CreateNewWindow(
@@ -40,7 +40,7 @@ index 2ce59fe153f937607421a552c13be0993789cc76..b79874407fd9c0e90182936444e0ced0
    // important to do this before we return from the |opener_suppressed| case
    // below.
 diff --git a/content/browser/web_contents/web_contents_impl.cc b/content/browser/web_contents/web_contents_impl.cc
-index 01503bdbe15975046a7c67e236b687ea4de68520..02d6c6eced26afb11602410eb0eb4239476dca06 100644
+index 44ee45e42a88739aac20664bd4e48a0eb7364cf3..24ea7d2a4c0b10b7dcb2a4817c3e2d1b9c8560a7 100644
 --- a/content/browser/web_contents/web_contents_impl.cc
 +++ b/content/browser/web_contents/web_contents_impl.cc
 @@ -6023,6 +6023,10 @@ FrameTree* WebContentsImpl::CreateNewWindow(
@@ -132,7 +132,7 @@ index 9f374d3e4c131f680ea59a1275997c61cb936d28..b8c9322b602e69954e40148adf101ebf
        bool opener_suppressed,
        bool* no_javascript_access);
 diff --git a/content/public/browser/web_contents_delegate.cc b/content/public/browser/web_contents_delegate.cc
-index 9056a5a23bca8aff2c66afd6355343eeb098642d..fac6f7674337b08b241a3255330b7fe50e15a38d 100644
+index 9e05d595305708f2b492e0275b2e09a135eb046f..a896671f5527991838f5e88570c2e5cc6fbdbe6d 100644
 --- a/content/public/browser/web_contents_delegate.cc
 +++ b/content/public/browser/web_contents_delegate.cc
 @@ -36,6 +36,18 @@ namespace content {
@@ -155,7 +155,7 @@ index 9056a5a23bca8aff2c66afd6355343eeb098642d..fac6f7674337b08b241a3255330b7fe5
      WebContents* source,
      const OpenURLParams& params,
 diff --git a/content/public/browser/web_contents_delegate.h b/content/public/browser/web_contents_delegate.h
-index fd94c3c6b3d6f88f4ebde176b1c0bb4be816c49e..f85d01fc9f1c8a7070bdb29ed4176968a686a077 100644
+index 0f7de265ab52f3b122790f1bf0b44276c9bd7bc5..73bbd006c2809adefa87db378566583a2b583d58 100644
 --- a/content/public/browser/web_contents_delegate.h
 +++ b/content/public/browser/web_contents_delegate.h
 @@ -19,6 +19,7 @@

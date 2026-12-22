@@ -61,10 +61,10 @@ index 3ae7df144c8ff3a54fbadd5250d293cfd525ea28..a59b329b6b2691a2dddcb96088561420
    Widget* GetWidget();
    const Widget* GetWidget() const;
 diff --git a/ui/views/win/hwnd_message_handler.cc b/ui/views/win/hwnd_message_handler.cc
-index de98fd6f71369467b9d0b6d477b928e20dd3ae77..0d3549d71173d4596a426be7afa15cae709f108c 100644
+index 3e5f4e3af6b4fada298a08b1ff803a817e9d754f..267f9f244353d103041d14702083da61ecebefab 100644
 --- a/ui/views/win/hwnd_message_handler.cc
 +++ b/ui/views/win/hwnd_message_handler.cc
-@@ -3624,15 +3624,19 @@ LRESULT HWNDMessageHandler::HandleMouseEventInternal(UINT message,
+@@ -3693,15 +3693,19 @@ LRESULT HWNDMessageHandler::HandleMouseEventInternal(UINT message,
      }
      // We must let Windows handle the caption buttons if it's drawing them, or
      // they won't work.
@@ -86,7 +86,7 @@ index de98fd6f71369467b9d0b6d477b928e20dd3ae77..0d3549d71173d4596a426be7afa15cae
        return 0;
      }
    }
-@@ -3655,6 +3659,7 @@ LRESULT HWNDMessageHandler::HandleMouseEventInternal(UINT message,
+@@ -3724,6 +3728,7 @@ LRESULT HWNDMessageHandler::HandleMouseEventInternal(UINT message,
      // handle alt-space, or in the frame itself.
      is_right_mouse_pressed_on_caption_ = false;
      ::ReleaseCapture();
@@ -94,7 +94,7 @@ index de98fd6f71369467b9d0b6d477b928e20dd3ae77..0d3549d71173d4596a426be7afa15cae
      // |point| is in window coordinates, but WM_NCHITTEST and TrackPopupMenu()
      // expect screen coordinates.
      POINT screen_point = CR_POINT_INITIALIZER_FROM_LPARAM(l_param);
-@@ -3663,7 +3668,17 @@ LRESULT HWNDMessageHandler::HandleMouseEventInternal(UINT message,
+@@ -3732,7 +3737,17 @@ LRESULT HWNDMessageHandler::HandleMouseEventInternal(UINT message,
          hwnd(), WM_NCHITTEST, 0, MAKELPARAM(screen_point.x, screen_point.y)));
      if (w_param == HTCAPTION || w_param == HTSYSMENU) {
        if (delegate_->UsesNativeSystemMenu()) {

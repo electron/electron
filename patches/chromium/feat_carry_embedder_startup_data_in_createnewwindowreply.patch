@@ -26,7 +26,7 @@ hook called before the new RenderFrame is created so it can be picked up
 by RenderFrameCreated() on the same call stack.
 
 diff --git a/content/browser/renderer_host/render_frame_host_impl.cc b/content/browser/renderer_host/render_frame_host_impl.cc
-index b1bf851bc878992c105d758c0ea9e3235f2492ba..0664355ff9c1a458d5024ee40a3ebcc26efbc41b 100644
+index 4a47eef70686df367ce79a036a4f15e73658f461..c6ae41c686f70975e53be85c2eff078c84e3ead6 100644
 --- a/content/browser/renderer_host/render_frame_host_impl.cc
 +++ b/content/browser/renderer_host/render_frame_host_impl.cc
 @@ -11407,7 +11407,12 @@ void RenderFrameHostImpl::CreateNewWindow(

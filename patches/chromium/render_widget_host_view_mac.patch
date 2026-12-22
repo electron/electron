@@ -8,10 +8,10 @@ respond to the first mouse click in their window, which is desirable for some
 kinds of utility windows. Similarly for `disableAutoHideCursor`.
 
 diff --git a/content/app_shim_remote_cocoa/render_widget_host_view_cocoa.mm b/content/app_shim_remote_cocoa/render_widget_host_view_cocoa.mm
-index ba8b1083b9eaf67397b285c6e3825adac604a532..07829aea066f17085bc0b037e88a4ea4c771c78f 100644
+index c8a76cf36c5c718c9b23a8a8c882c51dd11e9f61..787d810196551063b4a0ccb256db0f058e49c1eb 100644
 --- a/content/app_shim_remote_cocoa/render_widget_host_view_cocoa.mm
 +++ b/content/app_shim_remote_cocoa/render_widget_host_view_cocoa.mm
-@@ -249,6 +249,11 @@ - (void)showCharacterPicker:(id)sender {
+@@ -250,6 +250,11 @@ - (void)showCharacterPicker:(id)sender {
  
  @end
  
@@ -23,7 +23,7 @@ index ba8b1083b9eaf67397b285c6e3825adac604a532..07829aea066f17085bc0b037e88a4ea4
  // RenderWidgetHostViewCocoa ---------------------------------------------------
  
  // Private methods:
-@@ -1204,6 +1209,10 @@ - (AcceptMouseEvents)acceptsMouseEventsOption {
+@@ -1246,6 +1251,10 @@ - (AcceptMouseEvents)acceptsMouseEventsOption {
  }
  
  - (BOOL)acceptsFirstMouse:(NSEvent*)theEvent {
@@ -34,7 +34,7 @@ index ba8b1083b9eaf67397b285c6e3825adac604a532..07829aea066f17085bc0b037e88a4ea4
    // A click that another process posts straight to this process does not
    // activate the app, unlike one the window server routes here, so treating it
    // as an activation click would only drop it.
-@@ -1919,6 +1928,10 @@ - (void)keyEvent:(NSEvent*)theEvent wasKeyEquivalent:(BOOL)equiv {
+@@ -1961,6 +1970,10 @@ - (void)keyEvent:(NSEvent*)theEvent wasKeyEquivalent:(BOOL)equiv {
                                eventType == NSEventTypeKeyDown &&
                                !(modifierFlags & NSEventModifierFlagCommand);
  
