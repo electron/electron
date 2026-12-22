@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+import hashlib
 import json
 import os
 import sys
@@ -71,6 +72,11 @@ if __name__ == '__main__':
     options.variables['node_shared_zlib'] = ''
     install.headers(options, add_headers)
 
+    # Record a digest of every copied header so that node_headers.json, the
+    # only declared output, changes whenever any header's contents do. Siso
+    # restores the old mtime of byte-identical outputs and would otherwise
+    # skip tar_node_headers after content-only header changes.
+    out['sha256'] = {}
     header_groups = []
     for header_group in out['headers']:
         sources = [
@@ -91,6 +97,11 @@ if __name__ == '__main__':
                     continue
                 os.remove(dest)
             shutil.copyfile(src, dest)
+        for dest in outputs:
+            with open(dest, 'rb') as header_file:
+                digest = hashlib.sha256(header_file.read()).hexdigest()
+            rel = os.path.relpath(dest, node_headers_dir).replace(os.sep, '/')
+            out['sha256'][rel] = digest
 
     node_header_file = os.path.join(root_gen_dir, 'node_headers.json')
     with open(node_header_file, 'w', encoding='utf-8') as nhf:
