@@ -35,6 +35,17 @@ template("npm_action") {
     }
     deps += [ ":npm_pre_flight_" + target_name ]
 
+    # The pre-flight stamp's contents never change, so with content-based
+    # restat it doesn't make this action rerun. Depend on the files that
+    # define the npm script and its dependencies directly.
+    if (!defined(inputs)) {
+      inputs = []
+    }
+    inputs += [
+      "//electron/package.json",
+      "//electron/yarn.lock",
+    ]
+
     script = "//electron/build/npm-run.py"
     args = [
              "--silent",
