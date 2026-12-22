@@ -1548,7 +1548,7 @@ describe('BrowserWindow module', { retry: 0 }, () => {
         expect(w.isFocused()).toBe(true);
       });
 
-      ifit(process.platform !== 'darwin')(
+      it(
         'keeps focus in a child WebContentsView when the window regains focus',
         async () => {
           const shown = once(w, 'focus');
