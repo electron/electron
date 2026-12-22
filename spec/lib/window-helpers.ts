@@ -64,19 +64,16 @@ export const closeWindow = async (
   if (assertNotWindows) {
     const windows = BaseWindow.getAllWindows();
     if (windows.length > 0) {
-      setTimeout(async () => {
-        // Wait until next tick to assert that all windows have been closed.
-        // Only look at the windows that were open when closeWindow() was
-        // called: by now the next test may already have created its own.
-        const leftover = windows.filter((win) => !win.isDestroyed());
-        try {
-          expect(leftover).toHaveLength(0);
-        } finally {
-          for (const win of leftover) {
-            await ensureWindowIsClosed(win);
-          }
+      // Wait until next tick to assert that all windows have been closed.
+      await new Promise((resolve) => setTimeout(resolve));
+      const leftover = windows.filter((win) => !win.isDestroyed());
+      try {
+        expect(leftover).toHaveLength(0);
+      } finally {
+        for (const win of leftover) {
+          await ensureWindowIsClosed(win);
         }
-      });
+      }
     }
   }
 };
