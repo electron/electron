@@ -96,6 +96,11 @@ class Archive {
   // Fs.realpath(path): |path| itself, or the link target if it is a link.
   bool Realpath(std::string_view path, std::string* realpath) const;
 
+  // The archive-relative path of the entry |path| names once "link" entries
+  // on every component, not only the last, are followed. Fails if a component
+  // is missing or links chain too deeply.
+  bool ResolvePath(const base::FilePath& path, base::FilePath* resolved) const;
+
   // Copy the file into a temporary file, and return the new path.
   // For unpacked file, this method will return its real path.
   bool CopyFileOut(const base::FilePath& path, base::FilePath* out);
