@@ -1,0 +1,1020 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: David Roger <droger@chromium.org>
+Date: Tue, 8 Dec 2026 02:08:40 -0800
+Subject: [network] Strip Authorization on cross-origin redirects
+
+Cross-origin Authorization stripping per WHATWG Fetch
+(https://fetch.spec.whatwg.org/#http-redirect-fetch) previously ran only
+in Blink and content's keepalive loader, leaving SimpleURLLoader callers
+(e.g., Gaia/OAuth fetchers) and direct URLLoader users forwarding
+Authorization across cross-origin redirects.
+
+Strip Authorization in CorsURLLoader on non-navigation cross-origin
+redirects behind an enabled-by-default kill switch. Append it to removed
+headers before caller overrides so in-place and restarted redirects drop
+the header without spurious preflights while still allowing explicit
+replacements.
+
+Exclude kNavigate requests because browser navigations and WebView apply
+their own redirect header policies (e.g., same-eTLD+1 in WebView). Keep
+Blink and keepalive copies because interceptors above CorsURLLoader
+(ServiceWorker, WebRequest, DevTools) can synthesize redirects via a new
+loader.
+
+Also generalize ContainsUserAgentHeaderName() to ContainsHeaderName() in
+header_util for reuse.
+
+Fixed: 566937171
+Test: services_unittests --gtest_filter=*CorsURLLoader*:HeaderUtilTest.*:SimpleURLLoaderAuthorizationRedirectTest.*
+Change-Id: Iaab43a69d24ba4e5315aab0de42a48527e49221b
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8888553
+Reviewed-by: Kenichi Ishibashi <bashi@chromium.org>
+Commit-Queue: David Roger <droger@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#1765575}
+
+diff --git a/services/network/cors/cors_url_loader.cc b/services/network/cors/cors_url_loader.cc
+index 08a0c92777ed8ec84160190f98f3a1a930309d08..84ae469247f0e10a84ed506c58d0d26cde42b3e9 100644
+--- a/services/network/cors/cors_url_loader.cc
++++ b/services/network/cors/cors_url_loader.cc
+@@ -7,11 +7,14 @@
+ #include <algorithm>
+ #include <optional>
+ #include <sstream>
++#include <string>
+ #include <utility>
++#include <vector>
+ 
+ #include "base/containers/flat_set.h"
+ #include "base/dcheck_is_on.h"
+ #include "base/debug/crash_logging.h"
++#include "base/feature_list.h"
+ #include "base/functional/bind.h"
+ #include "base/metrics/histogram_functions.h"
+ #include "base/strings/strcat.h"
+@@ -70,6 +73,7 @@
+ #include "services/network/url_loader.h"
+ #include "services/network/url_loader_factory.h"
+ #include "services/network/url_loader_util.h"
++#include "url/origin.h"
+ #include "url/scheme_host_port.h"
+ #include "url/url_util.h"
+ 
+@@ -581,6 +585,8 @@ void CorsURLLoader::FollowRedirect(
+   }
+ 
+   deferred_redirect_url_.reset();
++  const bool should_strip_authorization =
++      std::exchange(should_strip_authorization_on_redirect_, false);
+ 
+   // When the redirect mode is "error", the client is not expected to
+   // call this function. Let's abort the request.
+@@ -644,6 +650,29 @@ void CorsURLLoader::FollowRedirect(
+         "FollowRedirect");
+     return;
+   }
++
++  // Strip the `Authorization` header on cross-origin redirects per WHATWG
++  // Fetch's HTTP-redirect fetch algorithm:
++  // https://fetch.spec.whatwg.org/#http-redirect-fetch
++  //
++  // Appending to `removed_headers` (rather than only mutating `request_` or
++  // calling `HttpRequestHeadersUpdateParams::RemoveHeader()`) propagates the
++  // removal to `network_loader_->FollowRedirect()` on the in-place path,
++  // clears `request_` in the loop below for restarts and preflights, and still
++  // lets callers explicitly set a new `Authorization` header for the redirect
++  // target via `modified_headers` or `modified_cors_exempt_headers`.
++  //
++  // Note: Client-side stripping in Blink's `ResourceLoader` and
++  // `content::KeepAliveURLLoader` is still required because synthetic
++  // redirectors above `CorsURLLoader` (e.g. `ServiceWorkerSubresourceLoader`,
++  // `WebRequestProxyingURLLoaderFactory`, `DevToolsURLLoaderInterceptor`) can
++  // create a fresh loader without calling `FollowRedirect()`.
++  if (should_strip_authorization &&
++      !ContainsHeaderName(headers_update_params.removed_headers,
++                          net::HttpRequestHeaders::kAuthorization)) {
++    headers_update_params.removed_headers.push_back(
++        net::HttpRequestHeaders::kAuthorization);
++  }
+   for (const auto& name : headers_update_params.removed_headers) {
+     request_.headers.RemoveHeader(name);
+     request_.cors_exempt_headers.RemoveHeader(name);
+@@ -654,7 +683,8 @@ void CorsURLLoader::FollowRedirect(
+   // `content_user_agent`. A User-Agent set in the same call wins over the
+   // removal, as it does in `URLLoader`, and the preflight keeps using the
+   // browser-supplied User-Agent.
+-  if (ContainsUserAgentHeaderName(headers_update_params.removed_headers) &&
++  if (ContainsHeaderName(headers_update_params.removed_headers,
++                         net::HttpRequestHeaders::kUserAgent) &&
+       !headers_update_params.modified_headers.HasHeader(
+           net::HttpRequestHeaders::kUserAgent) &&
+       !headers_update_params.modified_cors_exempt_headers.HasHeader(
+@@ -977,6 +1007,17 @@ void CorsURLLoader::OnReceiveRedirect(const net::RedirectInfo& redirect_info,
+   }
+ 
+   timing_allow_failed_flag_ = !PassesTimingAllowOriginCheck(*response_head);
++  // Exclude navigation requests: browser navigations and WebView manage
++  // redirect header stripping themselves, and renderer-initiated `kNavigate`
++  // requests cannot call `FollowRedirect()`.
++  should_strip_authorization_on_redirect_ =
++      request_.mode != mojom::RequestMode::kNavigate &&
++      (request_.headers.HasHeader(net::HttpRequestHeaders::kAuthorization) ||
++       request_.cors_exempt_headers.HasHeader(
++           net::HttpRequestHeaders::kAuthorization)) &&
++      !url::IsSameOriginWith(last_response_url_, redirect_info.new_url) &&
++      base::FeatureList::IsEnabled(
++          features::kStripAuthorizationOnCrossOriginRedirect);
+   last_response_url_ = redirect_info.new_url;
+ 
+   if (request_.redirect_mode == mojom::RedirectMode::kManual) {
+diff --git a/services/network/cors/cors_url_loader.h b/services/network/cors/cors_url_loader.h
+index 1099153d39dc437cfb4dc7bef2509551aa0b747a..ecb54e2d768630c569e11d45e8b729de3a414173 100644
+--- a/services/network/cors/cors_url_loader.h
++++ b/services/network/cors/cors_url_loader.h
+@@ -288,6 +288,14 @@ class COMPONENT_EXPORT(NETWORK_SERVICE) CorsURLLoader
+   // forwarding_client_ to call FollowRedirect.
+   std::unique_ptr<GURL> deferred_redirect_url_;
+ 
++  // True when `Authorization` should be stripped on the currently deferred
++  // redirect. Computed in `OnReceiveRedirect()` from `last_response_url_`
++  // rather than `request_.url` or `redirect_info_` in `FollowRedirect()`,
++  // because `kManual` redirects return early without updating `redirect_info_`
++  // (leaving `request_.url` empty after the first hop) and may censor
++  // `deferred_redirect_url_`.
++  bool should_strip_authorization_on_redirect_ = false;
++
+   // Corresponds to the Fetch spec, https://fetch.spec.whatwg.org/.
+   bool fetch_cors_flag_ = false;
+ 
+diff --git a/services/network/cors/cors_url_loader_unittest.cc b/services/network/cors/cors_url_loader_unittest.cc
+index ef01b5d24209056ecf9b01b948e032a2f98b40ab..a42f0350f1dd5f5e2087ae3c47e3ef5261f8191a 100644
+--- a/services/network/cors/cors_url_loader_unittest.cc
++++ b/services/network/cors/cors_url_loader_unittest.cc
+@@ -5243,5 +5243,659 @@ TEST_F(CorsURLLoaderTest, RedirectToCorsDisabledSchemeFails) {
+             client().completion_status().cors_error_status->cors_error);
+ }
+ 
++TEST_P(ParameterizedCorsURLLoaderTest,
++       CrossOriginRedirectStripsAuthorizationHeader) {
++  const GURL origin("https://example.com");
++  const GURL url("https://example.com/start");
++  const GURL cross_origin_url("https://other.example.com/target");
++  const GURL return_url("https://example.com/back");
++
++  ResourceRequest request;
++  request.mode = mojom::RequestMode::kCors;
++  request.redirect_mode = mojom::RedirectMode::kFollow;
++  request.credentials_mode = mojom::CredentialsMode::kOmit;
++  request.method = net::HttpRequestHeaders::kGetMethod;
++  request.url = url;
++  request.request_initiator = url::Origin::Create(origin);
++  request.headers.SetHeader(net::HttpRequestHeaders::kAuthorization,
++                            "Bearer secret");
++
++  CreateLoaderAndStart(request);
++  RunUntilCreateLoaderAndStartCalled();
++  EXPECT_EQ(1, num_created_loaders());
++
++  // Hop 1: origin A -> origin B strips Authorization without triggering a
++  // spurious CORS preflight.
++  NotifyLoaderClientOnReceiveRedirect(
++      CreateRedirectInfo(302, "GET", cross_origin_url));
++  RunUntilRedirectReceived();
++  ClearHasReceivedRedirect();
++  FollowRedirect();
++
++  if (IsAvoidCorsURLLoaderRestartOnRedirectEnabled()) {
++    ASSERT_TRUE(base::test::RunUntil(
++        [&] { return current_loader()->follow_redirect_count() == 1u; }));
++    EXPECT_EQ(1, num_created_loaders());
++    EXPECT_THAT(current_loader()->last_headers_update_params().removed_headers,
++                ElementsAre(net::HttpRequestHeaders::kAuthorization));
++  } else {
++    RunUntilCreateLoaderAndStartCalled();
++    EXPECT_EQ(2, num_created_loaders());
++    EXPECT_EQ(net::HttpRequestHeaders::kGetMethod, GetRequest().method);
++    EXPECT_EQ(cross_origin_url, GetRequest().url);
++    EXPECT_FALSE(GetRequest().headers.HasHeader(
++        net::HttpRequestHeaders::kAuthorization));
++  }
++
++  // Hop 2: origin B -> origin A keeps Authorization removed.
++  NotifyLoaderClientOnReceiveRedirect(
++      CreateRedirectInfo(302, "GET", return_url),
++      {{"Access-Control-Allow-Origin", "https://example.com"}});
++  RunUntilRedirectReceived();
++  ClearHasReceivedRedirect();
++  const size_t previous_follow_count =
++      current_loader()->follow_redirect_count();
++  FollowRedirect();
++
++  ASSERT_TRUE(base::test::RunUntil([&] {
++    return current_loader()->follow_redirect_count() ==
++           previous_follow_count + 1u;
++  }));
++  EXPECT_THAT(current_loader()->last_headers_update_params().removed_headers,
++              IsEmpty());
++  EXPECT_FALSE(
++      current_loader()->last_headers_update_params().modified_headers.HasHeader(
++          net::HttpRequestHeaders::kAuthorization));
++}
++
++TEST_F(CorsURLLoaderTest, SameOriginRedirectPreservesAuthorizationHeader) {
++  const GURL origin("https://example.com");
++  const GURL url("https://example.com/start");
++  const GURL same_origin_url("https://example.com/target");
++
++  ResourceRequest request;
++  request.mode = mojom::RequestMode::kNoCors;
++  request.redirect_mode = mojom::RedirectMode::kFollow;
++  request.method = net::HttpRequestHeaders::kGetMethod;
++  request.url = url;
++  request.request_initiator = url::Origin::Create(origin);
++  request.headers.SetHeader(net::HttpRequestHeaders::kAuthorization,
++                            "Bearer secret");
++
++  CreateLoaderAndStart(request);
++  RunUntilCreateLoaderAndStartCalled();
++
++  NotifyLoaderClientOnReceiveRedirect(
++      CreateRedirectInfo(302, "GET", same_origin_url));
++  RunUntilRedirectReceived();
++  ClearHasReceivedRedirect();
++  FollowRedirect();
++
++  ASSERT_TRUE(base::test::RunUntil(
++      [&] { return current_loader()->follow_redirect_called(); }));
++  EXPECT_THAT(current_loader()->last_headers_update_params().removed_headers,
++              IsEmpty());
++}
++
++TEST_P(ParameterizedCorsURLLoaderTest,
++       CrossOriginRedirectAllowsModifiedAuthorizationHeader) {
++  const GURL origin("https://example.com");
++  const GURL url("https://example.com/start");
++  const GURL cross_origin_url("https://other.example.com/target");
++  const GURL third_origin_url("https://third.example.com/end");
++
++  ResourceRequest request;
++  request.mode = mojom::RequestMode::kCors;
++  request.redirect_mode = mojom::RedirectMode::kFollow;
++  request.credentials_mode = mojom::CredentialsMode::kOmit;
++  request.method = net::HttpRequestHeaders::kGetMethod;
++  request.url = url;
++  request.request_initiator = url::Origin::Create(origin);
++  request.headers.SetHeader(net::HttpRequestHeaders::kAuthorization,
++                            "Bearer old");
++
++  CreateLoaderAndStart(request);
++  RunUntilCreateLoaderAndStartCalled();
++  EXPECT_EQ(1, num_created_loaders());
++
++  // Hop 1: replace Authorization via `modified_headers` on a cross-origin CORS
++  // redirect; triggers a preflight for the replacement header.
++  NotifyLoaderClientOnReceiveRedirect(
++      CreateRedirectInfo(302, "GET", cross_origin_url));
++  RunUntilRedirectReceived();
++  ClearHasReceivedRedirect();
++
++  network::HttpRequestHeadersUpdateParams headers_update_params;
++  headers_update_params.modified_headers.SetHeader(
++      net::HttpRequestHeaders::kAuthorization, "Bearer new");
++  FollowRedirect(std::move(headers_update_params));
++  RunUntilCreateLoaderAndStartCalled();
++
++  EXPECT_EQ(2, num_created_loaders());
++  EXPECT_EQ("OPTIONS", GetRequest().method);
++  EXPECT_EQ(cross_origin_url, GetRequest().url);
++  EXPECT_EQ("authorization",
++            GetRequest().headers.GetHeader("Access-Control-Request-Headers"));
++
++  NotifyLoaderClientOnReceiveResponse(
++      {{"Access-Control-Allow-Origin", "https://example.com"},
++       {"Access-Control-Allow-Headers", "authorization"}});
++  NotifyLoaderClientOnComplete(net::OK);
++
++  const TestURLLoaderFactory::TestURLLoaderImpl* active_loader = nullptr;
++  if (IsAvoidCorsURLLoaderRestartOnRedirectEnabled()) {
++    ASSERT_TRUE(base::test::RunUntil(
++        [&] { return first_loader()->follow_redirect_count() == 1u; }));
++    EXPECT_EQ(2, num_created_loaders());
++    EXPECT_THAT(first_loader()->last_headers_update_params().removed_headers,
++                ElementsAre(net::HttpRequestHeaders::kAuthorization));
++    EXPECT_EQ(
++        "Bearer new",
++        first_loader()->last_headers_update_params().modified_headers.GetHeader(
++            net::HttpRequestHeaders::kAuthorization));
++    active_loader = first_loader();
++  } else {
++    RunUntilCreateLoaderAndStartCalled();
++    EXPECT_EQ(3, num_created_loaders());
++    EXPECT_EQ(net::HttpRequestHeaders::kGetMethod, GetRequest().method);
++    EXPECT_EQ(cross_origin_url, GetRequest().url);
++    EXPECT_EQ("Bearer new", GetRequest().headers.GetHeader(
++                                net::HttpRequestHeaders::kAuthorization));
++    active_loader = current_loader();
++  }
++
++  // Hop 2: redirecting cross-origin again strips the replacement Authorization
++  // header without triggering a spurious preflight.
++  NotifyLoaderClientOnReceiveRedirect(
++      CreateRedirectInfo(302, "GET", third_origin_url),
++      {{"Access-Control-Allow-Origin", "https://example.com"}});
++  RunUntilRedirectReceived();
++  ClearHasReceivedRedirect();
++  const size_t previous_follow_count = active_loader->follow_redirect_count();
++  FollowRedirect();
++
++  ASSERT_TRUE(base::test::RunUntil([&] {
++    return active_loader->follow_redirect_count() == previous_follow_count + 1u;
++  }));
++  EXPECT_THAT(active_loader->last_headers_update_params().removed_headers,
++              ElementsAre(net::HttpRequestHeaders::kAuthorization));
++}
++
++TEST_P(ParameterizedCorsURLLoaderTest,
++       CrossOriginRedirectWithPreflightExcludesStrippedAuthorization) {
++  const GURL origin("https://example.com");
++  const GURL url("https://example.com/start");
++  const GURL cross_origin_url("https://other.example.com/target");
++
++  ResourceRequest request;
++  request.mode = mojom::RequestMode::kCors;
++  request.redirect_mode = mojom::RedirectMode::kFollow;
++  request.credentials_mode = mojom::CredentialsMode::kOmit;
++  request.method = net::HttpRequestHeaders::kGetMethod;
++  request.url = url;
++  request.request_initiator = url::Origin::Create(origin);
++  request.headers.SetHeader(net::HttpRequestHeaders::kAuthorization,
++                            "Bearer secret");
++  request.headers.SetHeader("X-Custom-Header", "val");
++
++  CreateLoaderAndStart(request);
++  RunUntilCreateLoaderAndStartCalled();
++
++  NotifyLoaderClientOnReceiveRedirect(
++      CreateRedirectInfo(302, "GET", cross_origin_url));
++  RunUntilRedirectReceived();
++  ClearHasReceivedRedirect();
++  FollowRedirect();
++  RunUntilCreateLoaderAndStartCalled();
++
++  // Preflight is still needed for `X-Custom-Header`, but omits `authorization`.
++  EXPECT_EQ(2, num_created_loaders());
++  EXPECT_EQ("OPTIONS", GetRequest().method);
++  EXPECT_EQ("x-custom-header",
++            GetRequest().headers.GetHeader("Access-Control-Request-Headers"));
++
++  NotifyLoaderClientOnReceiveResponse(
++      {{"Access-Control-Allow-Origin", "https://example.com"},
++       {"Access-Control-Allow-Headers", "x-custom-header"}});
++  NotifyLoaderClientOnComplete(net::OK);
++
++  if (IsAvoidCorsURLLoaderRestartOnRedirectEnabled()) {
++    ASSERT_TRUE(base::test::RunUntil(
++        [&] { return first_loader()->follow_redirect_count() == 1u; }));
++    EXPECT_EQ(2, num_created_loaders());
++    EXPECT_THAT(first_loader()->last_headers_update_params().removed_headers,
++                ElementsAre(net::HttpRequestHeaders::kAuthorization));
++  } else {
++    RunUntilCreateLoaderAndStartCalled();
++    EXPECT_EQ(3, num_created_loaders());
++    EXPECT_EQ(net::HttpRequestHeaders::kGetMethod, GetRequest().method);
++    EXPECT_FALSE(GetRequest().headers.HasHeader(
++        net::HttpRequestHeaders::kAuthorization));
++    EXPECT_EQ("val", GetRequest().headers.GetHeader("X-Custom-Header"));
++  }
++}
++
++TEST_F(CorsURLLoaderTest, CrossOriginInitialRequestAuthorizationRedirect) {
++  const GURL initiator("https://example.com");
++  const GURL other_1("https://other.example.com/1");
++  const GURL other_2("https://other.example.com/2");
++  const GURL back_to_initiator("https://example.com/3");
++
++  ResourceRequest request;
++  request.mode = mojom::RequestMode::kNoCors;
++  request.redirect_mode = mojom::RedirectMode::kFollow;
++  request.method = net::HttpRequestHeaders::kGetMethod;
++  request.url = other_1;
++  request.request_initiator = url::Origin::Create(initiator);
++  request.headers.SetHeader(net::HttpRequestHeaders::kAuthorization,
++                            "Bearer b-token");
++
++  CreateLoaderAndStart(request);
++  RunUntilCreateLoaderAndStartCalled();
++
++  // Hop 1: same origin as prior hop (`other.example.com`), cross-origin with
++  // initiator (`example.com`) — preserves Authorization.
++  NotifyLoaderClientOnReceiveRedirect(CreateRedirectInfo(302, "GET", other_2));
++  RunUntilRedirectReceived();
++  ClearHasReceivedRedirect();
++  FollowRedirect();
++  ASSERT_TRUE(base::test::RunUntil(
++      [&] { return current_loader()->follow_redirect_count() == 1u; }));
++  EXPECT_THAT(current_loader()->last_headers_update_params().removed_headers,
++              IsEmpty());
++
++  // Hop 2: cross-origin with prior hop (even though same origin as initiator) —
++  // strips Authorization.
++  NotifyLoaderClientOnReceiveRedirect(
++      CreateRedirectInfo(302, "GET", back_to_initiator));
++  RunUntilRedirectReceived();
++  ClearHasReceivedRedirect();
++  FollowRedirect();
++  ASSERT_TRUE(base::test::RunUntil(
++      [&] { return current_loader()->follow_redirect_count() == 2u; }));
++  EXPECT_THAT(current_loader()->last_headers_update_params().removed_headers,
++              ElementsAre(net::HttpRequestHeaders::kAuthorization));
++}
++
++TEST_F(CorsURLLoaderTest,
++       AuthorizationAddedOnSameOriginRedirectStrippedCrossOrigin) {
++  const GURL origin("https://example.com");
++  const GURL url_1("https://example.com/1");
++  const GURL url_2("https://example.com/2");
++  const GURL cross_origin("https://other.example.com/3");
++
++  ResourceRequest request;
++  request.mode = mojom::RequestMode::kNoCors;
++  request.redirect_mode = mojom::RedirectMode::kFollow;
++  request.method = net::HttpRequestHeaders::kGetMethod;
++  request.url = url_1;
++  request.request_initiator = url::Origin::Create(origin);
++
++  CreateLoaderAndStart(request);
++  RunUntilCreateLoaderAndStartCalled();
++
++  // Hop 1: same-origin redirect adds Authorization via `modified_headers`.
++  NotifyLoaderClientOnReceiveRedirect(CreateRedirectInfo(302, "GET", url_2));
++  RunUntilRedirectReceived();
++  ClearHasReceivedRedirect();
++  network::HttpRequestHeadersUpdateParams headers_update_params;
++  headers_update_params.modified_headers.SetHeader(
++      net::HttpRequestHeaders::kAuthorization, "Bearer added");
++  FollowRedirect(std::move(headers_update_params));
++  ASSERT_TRUE(base::test::RunUntil(
++      [&] { return current_loader()->follow_redirect_count() == 1u; }));
++  EXPECT_THAT(current_loader()->last_headers_update_params().removed_headers,
++              IsEmpty());
++
++  // Hop 2: subsequent cross-origin redirect strips it.
++  NotifyLoaderClientOnReceiveRedirect(
++      CreateRedirectInfo(302, "GET", cross_origin));
++  RunUntilRedirectReceived();
++  ClearHasReceivedRedirect();
++  FollowRedirect();
++  ASSERT_TRUE(base::test::RunUntil(
++      [&] { return current_loader()->follow_redirect_count() == 2u; }));
++  EXPECT_THAT(current_loader()->last_headers_update_params().removed_headers,
++              ElementsAre(net::HttpRequestHeaders::kAuthorization));
++}
++
++TEST_F(CorsURLLoaderTest, CrossOriginRedirectDeduplicatesAuthorizationRemoval) {
++  const GURL origin("https://example.com");
++  const GURL url("https://example.com/start");
++  const GURL cross_origin_url("https://other.example.com/target");
++
++  ResourceRequest request;
++  request.mode = mojom::RequestMode::kNoCors;
++  request.redirect_mode = mojom::RedirectMode::kFollow;
++  request.method = net::HttpRequestHeaders::kGetMethod;
++  request.url = url;
++  request.request_initiator = url::Origin::Create(origin);
++  request.headers.SetHeader(net::HttpRequestHeaders::kAuthorization,
++                            "Bearer secret");
++
++  CreateLoaderAndStart(request);
++  RunUntilCreateLoaderAndStartCalled();
++
++  NotifyLoaderClientOnReceiveRedirect(
++      CreateRedirectInfo(302, "GET", cross_origin_url));
++  RunUntilRedirectReceived();
++  ClearHasReceivedRedirect();
++
++  network::HttpRequestHeadersUpdateParams headers_update_params;
++  headers_update_params.removed_headers = {"authorization"};
++  FollowRedirect(std::move(headers_update_params));
++
++  ASSERT_TRUE(base::test::RunUntil(
++      [&] { return current_loader()->follow_redirect_called(); }));
++  EXPECT_THAT(current_loader()->last_headers_update_params().removed_headers,
++              ElementsAre("authorization"));
++}
++
++TEST_F(CorsURLLoaderTest, CrossOriginRedirectPreservesOtherRemovedHeaders) {
++  const GURL origin("https://example.com");
++  const GURL url("https://example.com/start");
++  const GURL cross_origin_url("https://other.example.com/target");
++
++  ResourceRequest request;
++  request.mode = mojom::RequestMode::kNoCors;
++  request.redirect_mode = mojom::RedirectMode::kFollow;
++  request.method = net::HttpRequestHeaders::kGetMethod;
++  request.url = url;
++  request.request_initiator = url::Origin::Create(origin);
++  request.headers.SetHeader(net::HttpRequestHeaders::kAuthorization,
++                            "Bearer secret");
++
++  CreateLoaderAndStart(request);
++  RunUntilCreateLoaderAndStartCalled();
++
++  NotifyLoaderClientOnReceiveRedirect(
++      CreateRedirectInfo(302, "GET", cross_origin_url));
++  RunUntilRedirectReceived();
++  ClearHasReceivedRedirect();
++
++  network::HttpRequestHeadersUpdateParams headers_update_params;
++  headers_update_params.removed_headers = {"X-Other", "Proxy-Authorization"};
++  FollowRedirect(std::move(headers_update_params));
++
++  ASSERT_TRUE(base::test::RunUntil(
++      [&] { return current_loader()->follow_redirect_called(); }));
++  EXPECT_THAT(current_loader()->last_headers_update_params().removed_headers,
++              ElementsAre("X-Other", "Proxy-Authorization",
++                          net::HttpRequestHeaders::kAuthorization));
++}
++
++TEST_F(CorsURLLoaderTest, ManualRedirectAuthorizationHeader) {
++  const GURL origin("https://example.com");
++  const GURL url("https://example.com/1");
++  const GURL same_origin_1("https://example.com/2");
++  const GURL same_origin_2("https://example.com/3");
++  const GURL cross_origin_1("https://other.example.com/4");
++  const GURL cross_origin_2("https://other.example.com/5");
++  const GURL back_to_origin("https://example.com/6");
++
++  ResourceRequest request;
++  request.mode = mojom::RequestMode::kNoCors;
++  request.redirect_mode = mojom::RedirectMode::kManual;
++  request.method = net::HttpRequestHeaders::kGetMethod;
++  request.url = url;
++  request.request_initiator = url::Origin::Create(origin);
++  request.headers.SetHeader(net::HttpRequestHeaders::kAuthorization,
++                            "Bearer secret");
++
++  CreateLoaderAndStart(request);
++  RunUntilCreateLoaderAndStartCalled();
++
++  // Hop 1: same-origin preserves Authorization.
++  NotifyLoaderClientOnReceiveRedirect(
++      CreateRedirectInfo(302, "GET", same_origin_1));
++  RunUntilRedirectReceived();
++  ClearHasReceivedRedirect();
++  FollowRedirect();
++  ASSERT_TRUE(base::test::RunUntil(
++      [&] { return current_loader()->follow_redirect_count() == 1u; }));
++  EXPECT_THAT(current_loader()->last_headers_update_params().removed_headers,
++              IsEmpty());
++
++  // Hop 2: consecutive same-origin redirect in `kManual` mode still preserves
++  // Authorization.
++  NotifyLoaderClientOnReceiveRedirect(
++      CreateRedirectInfo(302, "GET", same_origin_2));
++  RunUntilRedirectReceived();
++  ClearHasReceivedRedirect();
++  FollowRedirect();
++  ASSERT_TRUE(base::test::RunUntil(
++      [&] { return current_loader()->follow_redirect_count() == 2u; }));
++  EXPECT_THAT(current_loader()->last_headers_update_params().removed_headers,
++              IsEmpty());
++
++  // Hop 3: cross-origin redirect strips Authorization; caller supplies a new
++  // token for `other.example.com`.
++  NotifyLoaderClientOnReceiveRedirect(
++      CreateRedirectInfo(302, "GET", cross_origin_1));
++  RunUntilRedirectReceived();
++  ClearHasReceivedRedirect();
++  network::HttpRequestHeadersUpdateParams hop3_params;
++  hop3_params.modified_headers.SetHeader(
++      net::HttpRequestHeaders::kAuthorization, "Bearer b-token");
++  FollowRedirect(std::move(hop3_params));
++  ASSERT_TRUE(base::test::RunUntil(
++      [&] { return current_loader()->follow_redirect_count() == 3u; }));
++  EXPECT_THAT(current_loader()->last_headers_update_params().removed_headers,
++              ElementsAre(net::HttpRequestHeaders::kAuthorization));
++
++  // Hop 4: same-origin redirect on `other.example.com` preserves `b-token`.
++  NotifyLoaderClientOnReceiveRedirect(
++      CreateRedirectInfo(302, "GET", cross_origin_2));
++  RunUntilRedirectReceived();
++  ClearHasReceivedRedirect();
++  FollowRedirect();
++  ASSERT_TRUE(base::test::RunUntil(
++      [&] { return current_loader()->follow_redirect_count() == 4u; }));
++  EXPECT_THAT(current_loader()->last_headers_update_params().removed_headers,
++              IsEmpty());
++
++  // Hop 5: returning to `example.com` is cross-origin from `other.example.com`
++  // and strips `b-token`.
++  NotifyLoaderClientOnReceiveRedirect(
++      CreateRedirectInfo(302, "GET", back_to_origin));
++  RunUntilRedirectReceived();
++  ClearHasReceivedRedirect();
++  FollowRedirect();
++  ASSERT_TRUE(base::test::RunUntil(
++      [&] { return current_loader()->follow_redirect_count() == 5u; }));
++  EXPECT_THAT(current_loader()->last_headers_update_params().removed_headers,
++              ElementsAre(net::HttpRequestHeaders::kAuthorization));
++}
++
++class CorsURLLoaderCorsExemptAuthorizationTest
++    : public CorsURLLoaderTestBase,
++      public testing::WithParamInterface<bool> {
++ public:
++  CorsURLLoaderCorsExemptAuthorizationTest()
++      : CorsURLLoaderTestBase(/*shared_dictionary_enabled=*/false,
++                              {net::HttpRequestHeaders::kAuthorization}) {
++    scoped_feature_list_.InitWithFeatureState(
++        features::kAvoidCorsURLLoaderRestartOnRedirect, GetParam());
++  }
++
++  bool IsAvoidCorsURLLoaderRestartOnRedirectEnabled() const {
++    return GetParam();
++  }
++
++ private:
++  base::test::ScopedFeatureList scoped_feature_list_;
++};
++
++INSTANTIATE_TEST_SUITE_P(All,
++                         CorsURLLoaderCorsExemptAuthorizationTest,
++                         testing::Bool());
++
++TEST_P(CorsURLLoaderCorsExemptAuthorizationTest,
++       CrossOriginRedirectStripsCorsExemptAuthorizationHeader) {
++  const GURL origin("https://example.com");
++  const GURL url("https://example.com/start");
++  const GURL cross_origin_url("https://other.example.com/target");
++  const GURL third_origin_url("https://third.example.com/end");
++
++  ResourceRequest request;
++  request.mode = mojom::RequestMode::kCors;
++  request.redirect_mode = mojom::RedirectMode::kFollow;
++  request.credentials_mode = mojom::CredentialsMode::kOmit;
++  request.method = net::HttpRequestHeaders::kGetMethod;
++  request.url = url;
++  request.request_initiator = url::Origin::Create(origin);
++  request.cors_exempt_headers.SetHeader(net::HttpRequestHeaders::kAuthorization,
++                                        "Bearer secret");
++
++  CreateLoaderAndStart(request);
++  RunUntilCreateLoaderAndStartCalled();
++
++  NotifyLoaderClientOnReceiveRedirect(
++      CreateRedirectInfo(302, "GET", cross_origin_url));
++  RunUntilRedirectReceived();
++  ClearHasReceivedRedirect();
++  FollowRedirect();
++
++  if (IsAvoidCorsURLLoaderRestartOnRedirectEnabled()) {
++    ASSERT_TRUE(base::test::RunUntil(
++        [&] { return current_loader()->follow_redirect_count() == 1u; }));
++    EXPECT_EQ(1, num_created_loaders());
++    EXPECT_THAT(current_loader()->last_headers_update_params().removed_headers,
++                ElementsAre(net::HttpRequestHeaders::kAuthorization));
++  } else {
++    RunUntilCreateLoaderAndStartCalled();
++    EXPECT_EQ(2, num_created_loaders());
++    EXPECT_FALSE(GetRequest().cors_exempt_headers.HasHeader(
++        net::HttpRequestHeaders::kAuthorization));
++  }
++
++  // Hop 2: `request_.cors_exempt_headers` is now empty, so no redundant
++  // removal is appended.
++  NotifyLoaderClientOnReceiveRedirect(
++      CreateRedirectInfo(302, "GET", third_origin_url),
++      {{"Access-Control-Allow-Origin", "https://example.com"}});
++  RunUntilRedirectReceived();
++  ClearHasReceivedRedirect();
++  const size_t previous_follow_count =
++      current_loader()->follow_redirect_count();
++  FollowRedirect();
++
++  ASSERT_TRUE(base::test::RunUntil([&] {
++    return current_loader()->follow_redirect_count() ==
++           previous_follow_count + 1u;
++  }));
++  EXPECT_THAT(current_loader()->last_headers_update_params().removed_headers,
++              IsEmpty());
++}
++
++TEST_P(CorsURLLoaderCorsExemptAuthorizationTest,
++       CrossOriginRedirectAllowsModifiedCorsExemptAuthorizationHeader) {
++  const GURL origin("https://example.com");
++  const GURL url("https://example.com/start");
++  const GURL cross_origin_url("https://other.example.com/target");
++
++  ResourceRequest request;
++  request.mode = mojom::RequestMode::kCors;
++  request.redirect_mode = mojom::RedirectMode::kFollow;
++  request.credentials_mode = mojom::CredentialsMode::kOmit;
++  request.method = net::HttpRequestHeaders::kGetMethod;
++  request.url = url;
++  request.request_initiator = url::Origin::Create(origin);
++  request.cors_exempt_headers.SetHeader(net::HttpRequestHeaders::kAuthorization,
++                                        "Bearer old");
++
++  CreateLoaderAndStart(request);
++  RunUntilCreateLoaderAndStartCalled();
++
++  NotifyLoaderClientOnReceiveRedirect(
++      CreateRedirectInfo(302, "GET", cross_origin_url));
++  RunUntilRedirectReceived();
++  ClearHasReceivedRedirect();
++
++  network::HttpRequestHeadersUpdateParams headers_update_params;
++  headers_update_params.modified_cors_exempt_headers.SetHeader(
++      net::HttpRequestHeaders::kAuthorization, "Bearer new");
++  FollowRedirect(std::move(headers_update_params));
++
++  if (IsAvoidCorsURLLoaderRestartOnRedirectEnabled()) {
++    ASSERT_TRUE(base::test::RunUntil(
++        [&] { return current_loader()->follow_redirect_called(); }));
++    EXPECT_EQ(1, num_created_loaders());
++    EXPECT_THAT(current_loader()->last_headers_update_params().removed_headers,
++                ElementsAre(net::HttpRequestHeaders::kAuthorization));
++    EXPECT_EQ("Bearer new", current_loader()
++                                ->last_headers_update_params()
++                                .modified_cors_exempt_headers.GetHeader(
++                                    net::HttpRequestHeaders::kAuthorization));
++  } else {
++    RunUntilCreateLoaderAndStartCalled();
++    EXPECT_EQ(2, num_created_loaders());
++    EXPECT_EQ("Bearer new", GetRequest().cors_exempt_headers.GetHeader(
++                                net::HttpRequestHeaders::kAuthorization));
++  }
++}
++
++TEST_F(CorsURLLoaderTest,
++       CrossOriginRedirectKeepsAuthorizationWhenFeatureDisabled) {
++  base::test::ScopedFeatureList scoped_feature_list;
++  scoped_feature_list.InitAndDisableFeature(
++      features::kStripAuthorizationOnCrossOriginRedirect);
++
++  const GURL origin("https://example.com");
++  const GURL url("https://example.com/start");
++  const GURL cross_origin_url("https://other.example.com/target");
++
++  ResourceRequest request;
++  request.mode = mojom::RequestMode::kNoCors;
++  request.redirect_mode = mojom::RedirectMode::kFollow;
++  request.method = net::HttpRequestHeaders::kGetMethod;
++  request.url = url;
++  request.request_initiator = url::Origin::Create(origin);
++  request.headers.SetHeader(net::HttpRequestHeaders::kAuthorization,
++                            "Bearer secret");
++
++  CreateLoaderAndStart(request);
++  RunUntilCreateLoaderAndStartCalled();
++
++  NotifyLoaderClientOnReceiveRedirect(
++      CreateRedirectInfo(302, "GET", cross_origin_url));
++  RunUntilRedirectReceived();
++  ClearHasReceivedRedirect();
++  FollowRedirect();
++
++  ASSERT_TRUE(base::test::RunUntil(
++      [&] { return current_loader()->follow_redirect_called(); }));
++  EXPECT_THAT(current_loader()->last_headers_update_params().removed_headers,
++              IsEmpty());
++}
++
++TEST_F(CorsURLLoaderTest,
++       CrossOriginNavigationRedirectPreservesAuthorizationHeader) {
++  ResetFactory(/*initiator=*/std::nullopt, OriginatingProcessId::browser());
++
++  ResourceRequest request;
++  request.mode = mojom::RequestMode::kNavigate;
++  request.redirect_mode = mojom::RedirectMode::kManual;
++  request.credentials_mode = mojom::CredentialsMode::kInclude;
++  request.method = net::HttpRequestHeaders::kGetMethod;
++  request.url = GURL("https://example.com/start");
++  request.headers.SetHeader(net::HttpRequestHeaders::kAuthorization,
++                            "Bearer secret");
++
++  CreateLoaderAndStart(request);
++  RunUntilCreateLoaderAndStartCalled();
++
++  NotifyLoaderClientOnReceiveRedirect(
++      CreateRedirectInfo(302, "GET", GURL("https://other.example.com/target")));
++  RunUntilRedirectReceived();
++  ClearHasReceivedRedirect();
++  FollowRedirect();
++
++  ASSERT_TRUE(base::test::RunUntil(
++      [&] { return current_loader()->follow_redirect_called(); }));
++  EXPECT_THAT(current_loader()->last_headers_update_params().removed_headers,
++              IsEmpty());
++}
++
+ }  // namespace
+ }  // namespace network::cors
+diff --git a/services/network/public/cpp/features.cc b/services/network/public/cpp/features.cc
+index 3bf4cfeef8b494b968a441f848f28e8fca45f59f..8c5e024fe277f6df85b3a53e32bce7898672c69e 100644
+--- a/services/network/public/cpp/features.cc
++++ b/services/network/public/cpp/features.cc
+@@ -362,6 +362,9 @@ BASE_FEATURE(kFrameAncestorsHeader, base::FEATURE_DISABLED_BY_DEFAULT);
+ 
+ BASE_FEATURE(kUpdateRequestForCorsRedirect, base::FEATURE_ENABLED_BY_DEFAULT);
+ 
++BASE_FEATURE(kStripAuthorizationOnCrossOriginRedirect,
++             base::FEATURE_ENABLED_BY_DEFAULT);
++
+ BASE_FEATURE(kAvoidCorsURLLoaderRestartOnRedirect,
+              base::FEATURE_ENABLED_BY_DEFAULT);
+ 
+diff --git a/services/network/public/cpp/features.h b/services/network/public/cpp/features.h
+index 075eae797719c7915b69cab384a01802da1adc92..9b2cac0efc7aa34d12a5b79694f321bc849d7bb0 100644
+--- a/services/network/public/cpp/features.h
++++ b/services/network/public/cpp/features.h
+@@ -161,6 +161,14 @@ BASE_DECLARE_FEATURE(kFrameAncestorsHeader);
+ COMPONENT_EXPORT(NETWORK_CPP_FLAGS_AND_SWITCHES)
+ BASE_DECLARE_FEATURE(kUpdateRequestForCorsRedirect);
+ 
++// https://crbug.com/566937171
++// Kill switch. Strips the `Authorization` request header when following a
++// non-navigation cross-origin HTTP redirect in `CorsURLLoader`, matching WHATWG
++// Fetch's HTTP-redirect fetch algorithm:
++// https://fetch.spec.whatwg.org/#http-redirect-fetch
++COMPONENT_EXPORT(NETWORK_CPP_FLAGS_AND_SWITCHES)
++BASE_DECLARE_FEATURE(kStripAuthorizationOnCrossOriginRedirect);
++
+ // https://crbug.com/513518289
+ // When enabled, CorsURLLoader handles CORS redirects in-place via
+ // network_loader_->FollowRedirect() rather than restarting the request via
+diff --git a/services/network/public/cpp/header_util.cc b/services/network/public/cpp/header_util.cc
+index 0a5f548f05ceb48d0d84c8bc829c5352629305b3..2651a2f52a262ba7b8a8ab0918857b8c91da608a 100644
+--- a/services/network/public/cpp/header_util.cc
++++ b/services/network/public/cpp/header_util.cc
+@@ -7,6 +7,7 @@
+ #include <algorithm>
+ #include <map>
+ #include <string>
++#include <string_view>
+ #include <vector>
+ 
+ #include "base/metrics/histogram_functions.h"
+@@ -229,11 +230,12 @@ bool ValidateRemovedHeaders(const std::vector<std::string>& removed_headers,
+   return true;
+ }
+ 
+-bool ContainsUserAgentHeaderName(base::span<const std::string> header_names) {
+-  return std::ranges::any_of(header_names, [](const std::string& name) {
+-    return base::EqualsCaseInsensitiveASCII(
+-        name, net::HttpRequestHeaders::kUserAgent);
+-  });
++bool ContainsHeaderName(base::span<const std::string> header_names,
++                        std::string_view header_name) {
++  return std::ranges::any_of(
++      header_names, [header_name](const std::string& name) {
++        return base::EqualsCaseInsensitiveASCII(name, header_name);
++      });
+ }
+ 
+ mojom::ReferrerPolicy ParseReferrerPolicy(
+diff --git a/services/network/public/cpp/header_util.h b/services/network/public/cpp/header_util.h
+index 4e7e26da10134400ef7bc04d6d9e4a3b3bd2a85a..1b7b697108bddcceab72a19d09f3acef85c8a757 100644
+--- a/services/network/public/cpp/header_util.h
++++ b/services/network/public/cpp/header_util.h
+@@ -57,10 +57,11 @@ COMPONENT_EXPORT(NETWORK_CPP)
+ bool ValidateRemovedHeaders(const std::vector<std::string>& removed_headers,
+                             std::string* out_forbidden_header_name = nullptr);
+ 
+-// Returns whether `header_names` contains the User-Agent header name, compared
++// Returns whether `header_names` contains `header_name`, compared
+ // case-insensitively.
+ COMPONENT_EXPORT(NETWORK_CPP)
+-bool ContainsUserAgentHeaderName(base::span<const std::string> header_names);
++bool ContainsHeaderName(base::span<const std::string> header_names,
++                        std::string_view header_name);
+ 
+ // Parses the referrer policy header if present. Returns
+ // mojom::ReferrerPolicy::kDefault if the header is absent.
+diff --git a/services/network/public/cpp/header_util_unittest.cc b/services/network/public/cpp/header_util_unittest.cc
+index c9e9416fabb873f6e7b80a996641779ec4bb57e9..cbc1003600067f2a0f20ef9c0d8348f10e41a7ee 100644
+--- a/services/network/public/cpp/header_util_unittest.cc
++++ b/services/network/public/cpp/header_util_unittest.cc
+@@ -419,12 +419,13 @@ TEST(HeaderUtilTest, ValidateRemovedHeaders) {
+   EXPECT_EQ(forbidden_header, "Sec-Fetch-Dest");
+ }
+ 
+-TEST(HeaderUtilTest, ContainsUserAgentHeaderName) {
+-  EXPECT_FALSE(ContainsUserAgentHeaderName({}));
+-  EXPECT_FALSE(ContainsUserAgentHeaderName({"Accept", "User-Agentx", ""}));
+-  EXPECT_TRUE(ContainsUserAgentHeaderName({"User-Agent"}));
+-  EXPECT_TRUE(ContainsUserAgentHeaderName({"Accept", "user-agent"}));
+-  EXPECT_TRUE(ContainsUserAgentHeaderName({"uSeR-aGeNt"}));
++TEST(HeaderUtilTest, ContainsHeaderName) {
++  EXPECT_FALSE(ContainsHeaderName({}, "User-Agent"));
++  EXPECT_FALSE(ContainsHeaderName({"Accept", "User-Agentx", ""}, "User-Agent"));
++  EXPECT_TRUE(ContainsHeaderName({"User-Agent"}, "User-Agent"));
++  EXPECT_TRUE(ContainsHeaderName({"Accept", "user-agent"}, "User-Agent"));
++  EXPECT_TRUE(ContainsHeaderName({"uSeR-aGeNt"}, "User-Agent"));
++  EXPECT_TRUE(ContainsHeaderName({"Authorization"}, "authorization"));
+ }
+ 
+ }  // namespace network
+diff --git a/services/network/public/cpp/simple_url_loader_unittest.cc b/services/network/public/cpp/simple_url_loader_unittest.cc
+index 3c8bcdbe40371cc797390857b0dbc73b463b531c..598d4c6b07bff7f46ef4a0351a0431f11b870b70 100644
+--- a/services/network/public/cpp/simple_url_loader_unittest.cc
++++ b/services/network/public/cpp/simple_url_loader_unittest.cc
+@@ -6,6 +6,7 @@
+ 
+ #include <stdint.h>
+ 
++#include <atomic>
+ #include <list>
+ #include <memory>
+ #include <optional>
+@@ -50,6 +51,7 @@
+ #include "mojo/public/cpp/system/data_pipe.h"
+ #include "net/base/mock_network_change_notifier.h"
+ #include "net/base/network_change_notifier.h"
++#include "net/http/http_request_headers.h"
+ #include "net/http/http_response_headers.h"
+ #include "net/http/http_status_code.h"
+ #include "net/http/http_util.h"
+@@ -75,6 +77,7 @@
+ #include "testing/gmock/include/gmock/gmock.h"
+ #include "testing/gtest/include/gtest/gtest.h"
+ #include "url/gurl.h"
++#include "url/origin.h"
+ 
+ #if BUILDFLAG(IS_ANDROID)
+ #include "base/android/radio_utils.h"
+@@ -4083,5 +4086,75 @@ TEST_P(SimpleURLLoaderTest, DeleteInDownloadProgressCallback2) {
+   run_loop.Run();
+ }
+ 
++class SimpleURLLoaderAuthorizationRedirectTest : public SimpleURLLoaderTestBase,
++                                                 public testing::Test {};
++
++// End-to-end check through NetworkContext -> CorsURLLoaderFactory -> URLLoader
++// that Authorization is preserved on same-origin redirects (A/1 -> A/2) and
++// stripped permanently after a cross-origin redirect even when redirected back
++// to the initial origin (A -> B -> A).
++TEST_F(SimpleURLLoaderAuthorizationRedirectTest,
++       CrossOriginRedirectStripsAuthorizationHeader) {
++  const GURL echo_url = test_server_.GetURL("/echoheader?Authorization");
++
++  // Same-origin redirect (A/1 -> A/2) preserves Authorization.
++  {
++    auto request = std::make_unique<network::ResourceRequest>();
++    request->url = test_server_.GetURL("/server-redirect?" + echo_url.spec());
++    request->headers.SetHeader(net::HttpRequestHeaders::kAuthorization,
++                               "Bearer secret");
++    SimpleLoaderTestHelper helper(
++        std::move(request), SimpleLoaderTestHelper::DownloadType::TO_STRING,
++        /*url_loader_factory_for_in_progress_load=*/nullptr);
++    helper.StartSimpleLoaderAndWait(url_loader_factory_.get());
++    EXPECT_EQ(net::OK, helper.simple_url_loader()->NetError());
++    ASSERT_TRUE(helper.response_body());
++    EXPECT_EQ("Bearer secret", *helper.response_body());
++  }
++
++  // Cross-origin redirect returning to the initial origin (A -> B -> A) strips
++  // Authorization on the wire for both B and the second A hop.
++  base::ScopedAllowBlockingForTesting allow_blocking;
++  std::atomic<bool> cross_origin_hop_received{false};
++  std::atomic<bool> cross_origin_saw_authorization{false};
++  net::test_server::EmbeddedTestServer cross_origin_server;
++  cross_origin_server.RegisterRequestHandler(base::BindLambdaForTesting(
++      [&](const net::test_server::HttpRequest& request)
++          -> std::unique_ptr<net::test_server::HttpResponse> {
++        if (request.GetURL().path() != "/bounce") {
++          return nullptr;
++        }
++        cross_origin_hop_received.store(true);
++        cross_origin_saw_authorization.store(
++            request.headers.contains(net::HttpRequestHeaders::kAuthorization));
++        auto response = std::make_unique<net::test_server::BasicHttpResponse>();
++        response->set_code(net::HTTP_FOUND);
++        response->AddCustomHeader("Location", echo_url.spec());
++        return response;
++      }));
++  ASSERT_TRUE(cross_origin_server.Start());
++
++  const GURL bounce_url = cross_origin_server.GetURL("/bounce");
++  ASSERT_NE(url::Origin::Create(test_server_.base_url()),
++            url::Origin::Create(bounce_url));
++
++  auto request = std::make_unique<network::ResourceRequest>();
++  request->url = test_server_.GetURL("/server-redirect?" + bounce_url.spec());
++  request->headers.SetHeader(net::HttpRequestHeaders::kAuthorization,
++                             "Bearer secret");
++  SimpleLoaderTestHelper helper(
++      std::move(request), SimpleLoaderTestHelper::DownloadType::TO_STRING,
++      /*url_loader_factory_for_in_progress_load=*/nullptr);
++  helper.StartSimpleLoaderAndWait(url_loader_factory_.get());
++
++  EXPECT_EQ(net::OK, helper.simple_url_loader()->NetError());
++  EXPECT_TRUE(cross_origin_hop_received.load());
++  EXPECT_FALSE(cross_origin_saw_authorization.load());
++  ASSERT_TRUE(helper.response_body());
++  EXPECT_EQ("None", *helper.response_body());
++
++  ASSERT_TRUE(cross_origin_server.ShutdownAndWaitUntilComplete());
++}
++
+ }  // namespace
+ }  // namespace network
