@@ -135,6 +135,11 @@ class NativeWindow : public views::WidgetDelegate {
   void SetMaximumSize(const gfx::Size& size);
   [[nodiscard]] gfx::Size GetMaximumSize() const;
 
+  // The most, in DIPs, that decorations outside the window's bounds may add to
+  // the width or height of its root surface, e.g. the shadows that Linux
+  // client-side decorations draw. GetMaxWindowDimension() leaves room for them.
+  static constexpr int kSurfaceInsetHeadroomInDIPs = 128;
+
   // The largest width or height, in DIPs, that this window's outer bounds may
   // have. Chromium's compositor CHECKs when a window's root surface is larger
   // than the GPU's maximum render target size, so we stay below the common

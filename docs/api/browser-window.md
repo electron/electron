@@ -2189,6 +2189,11 @@ further out reach the window behind, as with the shadow Electron draws for
 frameless windows. `getBounds()` and the other bounds methods keep describing
 the visible window, so the window grows by the insets.
 
+The left and right insets, and the top and bottom insets, must not add up to
+more than 128 pixels, which is the room the maximum supported window size
+described in [`win.setSize`](#winsetsizewidth-height-animate) leaves for
+decorations. Larger insets throw an error.
+
 Insets only take effect in a window created with `transparent: true` and
 `frame: false`, under a compositing window manager that supports them (Wayland,
 or X11 with `_GTK_FRAME_EXTENTS`). Otherwise this method returns `false`, and

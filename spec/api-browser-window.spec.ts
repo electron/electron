@@ -7439,6 +7439,16 @@ describe('BrowserWindow module', { retry: 0 }, () => {
       }
     });
 
+    it('rejects insets larger than the maximum window size leaves room for', () => {
+      const w = new BrowserWindow({ show: false, frame: false, transparent: true });
+      const none = { top: 0, left: 0, bottom: 0, right: 0 };
+      const message = 'insets must not add more than 128 pixels';
+      expect(() => w.setDecorationInsets({ ...none, left: 64, right: 65 })).toThrow(message);
+      expect(() => w.setDecorationInsets({ ...none, top: 65, bottom: 64 })).toThrow(message);
+      expect(() => w.setDecorationInsets({ ...none, left: 2 ** 31 - 1, right: 2 ** 31 - 1 })).toThrow(message);
+      expect(() => w.setDecorationInsets({ top: 64, left: 64, bottom: 64, right: 64 })).not.toThrow();
+    });
+
     it('returns false for a window that is not transparent', () => {
       const w = new BrowserWindow({ show: false, frame: false });
       expect(w.setDecorationInsets(insets)).toBe(false);

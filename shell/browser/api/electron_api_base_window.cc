@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "base/strings/strcat.h"
+#include "base/strings/string_number_conversions.h"
 #include "base/task/single_thread_task_runner.h"
 #include "components/prefs/scoped_user_pref_update.h"
 #include "gin/dictionary.h"
@@ -629,6 +630,15 @@ bool BaseWindow::SetDecorationInsets(v8::Local<v8::Object> insets,
           base::StrCat({"insets.", key, " must be a non-negative integer"}));
       return false;
     }
+  }
+  // The maximum window size only leaves this much room for decorations. Larger
+  // ones could grow the window past what the GPU can render.
+  constexpr int kMaxInsets = NativeWindow::kSurfaceInsetHeadroomInDIPs;
+  if (left > kMaxInsets - right || top > kMaxInsets - bottom) {
+    args->ThrowTypeError(base::StrCat(
+        {"insets must not add more than ", base::NumberToString(kMaxInsets),
+         " pixels to the width or height of the window"}));
+    return false;
   }
   return window_->SetDecorationInsets(
       gfx::Insets::TLBR(top, left, bottom, right));
