@@ -12,7 +12,7 @@
 
 #include "base/command_line.h"
 #include "base/feature_list.h"
-#include "base/i18n/rtl.h"
+#include "base/i18n/icubridge/default_icu_locale.h"
 #include "base/no_destructor.h"
 #include "base/path_service.h"
 #include "base/run_loop.h"
@@ -49,6 +49,7 @@
 #include "shell/browser/javascript_environment.h"
 #include "shell/browser/media/media_capture_devices_dispatcher.h"
 #include "shell/browser/ui/devtools_manager_delegate.h"
+#include "shell/browser/ui/menu_highlight_colors.h"
 #include "shell/common/api/electron_bindings.h"
 #include "shell/common/application_info.h"
 #include "shell/common/electron_paths.h"
@@ -84,8 +85,6 @@
 #include "electron/electron_gtk_stubs.h"
 #include "ui/base/cursor/cursor_factory.h"
 #include "ui/base/ime/linux/linux_input_method_context_factory.h"
-#include "ui/gtk/gtk_compat.h"  // nogncheck
-#include "ui/gtk/gtk_util.h"    // nogncheck
 #include "ui/linux/linux_ui.h"
 #include "ui/linux/linux_ui_factory.h"
 #include "ui/linux/linux_ui_getter.h"
@@ -94,11 +93,14 @@
 #endif
 
 #if BUILDFLAG(IS_WIN)
+#include <windows.h>
+
 #include "chrome/browser/win/chrome_select_file_dialog_factory.h"
 #include "components/os_crypt/async/browser/os_crypt_win.h"
 #include "shell/browser/win/install_dir_access.h"
 #include "ui/base/l10n/l10n_util_win.h"
 #include "ui/gfx/system_fonts_win.h"
+#include "ui/shell_dialogs/select_file_dialog_factory.h"
 #include "ui/strings/grit/app_locale_settings.h"
 #endif
 
@@ -136,23 +138,6 @@ namespace electron {
 namespace {
 
 #if BUILDFLAG(IS_LINUX)
-// The display server connection or the session bus is gone: exit like
-// Chrome's SessionEnding(), with an off-thread watchdog that crashes us if
-// exiting hangs on the dead connection.
-void ExitOnSessionLoss() {
-  class ShutdownWatchdogDelegate : public base::Watchdog::Delegate {
-   public:
-    void Alarm() override { LOG(FATAL) << "Failed to shutdown."; }
-  };
-  static base::NoDestructor<ShutdownWatchdogDelegate> delegate;
-  static base::NoDestructor<base::Watchdog> watchdog(
-      base::Seconds(10), "SessionLossShutdown", /*enabled=*/true,
-      delegate.get());
-  watchdog->Arm();
-  if (Browser* browser = Browser::Get())
-    browser->ExitWithCode(content::RESULT_CODE_NORMAL_EXIT);
-}
-
 class LinuxUiGetterImpl : public ui::LinuxUiGetter {
  public:
   LinuxUiGetterImpl() = default;
@@ -160,9 +145,6 @@ class LinuxUiGetterImpl : public ui::LinuxUiGetter {
 
   // ui::LinuxUiGetter
   ui::LinuxUiTheme* GetForWindow(aura::Window* window) override {
-    return GetForProfile(nullptr);
-  }
-  ui::LinuxUiTheme* GetForProfile(Profile* profile) override {
     return ui::GetLinuxUiTheme(ui::SystemTheme::kGtk);
   }
 };
@@ -278,9 +260,22 @@ int ElectronBrowserMainParts::PreEarlyInitialization() {
 #if BUILDFLAG(IS_MAC)
   screen_ = std::make_unique<display::ScopedNativeScreen>();
 #endif
+#if BUILDFLAG(IS_WIN)
+  // If the browser process has no attached console (e.g. launched detached),
+  // restore default Ctrl+C handling so child consoles and terminals
+  // spawned from the app handle correctly.
+  if (::GetConsoleWindow() == nullptr) {
+    ::SetConsoleCtrlHandler(nullptr, FALSE);
+  }
+#endif
 
   ui::ColorProviderManager::Get().AppendColorProviderInitializer(
       base::BindRepeating(AddChromeColorMixers));
+#if BUILDFLAG(IS_WIN)
+  // Must run after the Chromium mixers so app-supplied colors take priority.
+  ui::ColorProviderManager::Get().AppendColorProviderInitializer(
+      base::BindRepeating(AddMenuHighlightColorMixer));
+#endif
 
   return GetExitCode();
 }
@@ -421,7 +416,8 @@ int ElectronBrowserMainParts::PreCreateThreads() {
 #if BUILDFLAG(IS_MAC)
   fake_browser_process_->SetSystemLocale(GetCurrentSystemLocale());
 #else
-  fake_browser_process_->SetSystemLocale(base::i18n::GetConfiguredLocale());
+  fake_browser_process_->SetSystemLocale(
+      std::string(base::i18n::GetDefaultIcuLocale().tag_string()));
 #endif
 
   auto* command_line = base::CommandLine::ForCurrentProcess();
@@ -534,7 +530,8 @@ void ElectronBrowserMainParts::ToolkitInitialized() {
   CHECK(linux_ui);
   linux_ui_getter_ = std::make_unique<LinuxUiGetterImpl>();
 
-  electron::InitializeElectron_gdk_pixbuf(gtk::GetLibGdkPixbuf());
+  electron::InitializeElectron_gdk_pixbuf(
+      dlopen("libgdk_pixbuf-2.0.so.0", RTLD_LAZY | RTLD_GLOBAL));
   CHECK(electron::IsElectron_gdk_pixbufInitialized())
       << "Failed to initialize libgdk_pixbuf-2.0.so.0";
 
@@ -644,8 +641,8 @@ int ElectronBrowserMainParts::PreMainMessageLoopRun() {
   Browser::Get()->PreMainMessageLoopRun();
 
 #if BUILDFLAG(IS_WIN)
-  ui::SelectFileDialog::SetFactory(
-      std::make_unique<ChromeSelectFileDialogFactory>());
+  select_file_dialog_factory_ =
+      std::make_unique<ChromeSelectFileDialogFactory>();
 #endif
 
   return GetExitCode();
@@ -658,12 +655,33 @@ void ElectronBrowserMainParts::WillRunMainMessageLoop(
       run_loop->QuitWhenIdleClosure());
 }
 
+#if BUILDFLAG(IS_LINUX)
+// static
+void ElectronBrowserMainParts::ExitOnSessionLoss() {
+  // The display server connection or the session bus is gone: exit like
+  // Chrome's SessionEnding(), with an off-thread watchdog that crashes us if
+  // exiting hangs on the dead connection.
+  class ShutdownWatchdogDelegate : public base::Watchdog::Delegate {
+   public:
+    void Alarm() override { LOG(FATAL) << "Failed to shutdown."; }
+  };
+  static base::NoDestructor<ShutdownWatchdogDelegate> delegate;
+  static base::NoDestructor<base::Watchdog> watchdog(
+      base::Seconds(10), "SessionLossShutdown", /*enabled=*/true,
+      delegate.get());
+  watchdog->Arm();
+  if (Browser* browser = Browser::Get())
+    browser->ExitWithCode(content::RESULT_CODE_NORMAL_EXIT);
+}
+#endif
+
 void ElectronBrowserMainParts::PostCreateMainMessageLoop() {
 #if BUILDFLAG(IS_LINUX)
   ui::OzonePlatform::GetInstance()->PostCreateMainMessageLoop(
-      base::BindOnce(&ExitOnSessionLoss),
+      base::BindOnce(&ElectronBrowserMainParts::ExitOnSessionLoss),
       content::GetUIThreadTaskRunner({content::BrowserTaskType::kUserInput}));
-  dbus_thread_linux::Initialize(base::BindRepeating(&ExitOnSessionLoss));
+  dbus_thread_linux::Initialize(
+      base::BindRepeating(&ElectronBrowserMainParts::ExitOnSessionLoss));
 
   if (!bluez::BluezDBusManager::IsInitialized())
     bluez::DBusBluezManagerWrapperLinux::Initialize();

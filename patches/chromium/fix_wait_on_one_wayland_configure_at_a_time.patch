@@ -52,10 +52,10 @@ on one configure at a time.
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 
 diff --git a/ui/ozone/platform/wayland/host/wayland_window.cc b/ui/ozone/platform/wayland/host/wayland_window.cc
-index 55347cf96ebcf517e8e719ab9dd71689dde6f86f..444fe5e1f9f3bf2221b3db208d590f1de5c06ab2 100644
+index add1aa0b323ced0cc17bec8a9653042528433e94..bfd546bb749704fe4b4f0ffa775f3922c4be3e8d 100644
 --- a/ui/ozone/platform/wayland/host/wayland_window.cc
 +++ b/ui/ozone/platform/wayland/host/wayland_window.cc
-@@ -1655,8 +1655,8 @@ void WaylandWindow::MaybeApplyLatestStateRequest(bool force) {
+@@ -2049,8 +2049,8 @@ void WaylandWindow::MaybeApplyLatestStateRequest(bool force) {
          in_flight_requests_,
          [](const StateRequest& req) { return req.applied; });
  

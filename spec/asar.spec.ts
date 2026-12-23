@@ -14,6 +14,7 @@ import { Worker } from 'node:worker_threads';
 import {
   defer,
   getRemoteContext,
+  getSpecTimeout,
   ifdescribe,
   ifit,
   itremote,
@@ -887,6 +888,93 @@ describe('asar package', () => {
         });
       });
     });
+
+    describe('ESM importing CJS packages (legacyMainResolve)', () => {
+      let esmArchive: string;
+
+      beforeAll(() => {
+        esmArchive = j(tmp, 'esm-cjs.asar');
+        writeAsar(esmArchive, {
+          'package.json': JSON.stringify({ type: 'module' }),
+          'entry.mjs': [
+            "import pkgMainFile from 'pkg-main-file';",
+            "import pkgMainDir from 'pkg-main-dir';",
+            "import pkgIndexFallback from 'pkg-index-fallback';",
+            'export { pkgMainFile, pkgMainDir, pkgIndexFallback };'
+          ].join('\n'),
+          'main-file-only.mjs': "import v from 'pkg-main-file'; export default v;\n",
+          'missing-entry.mjs': "import 'pkg-missing';\n",
+          node_modules: {
+            'pkg-main-file': {
+              'package.json': JSON.stringify({ name: 'pkg-main-file', main: './lib/custom' }),
+              lib: { 'custom.js': 'module.exports = "from-main-file";' }
+            },
+            'pkg-main-dir': {
+              'package.json': JSON.stringify({ name: 'pkg-main-dir', main: './lib' }),
+              lib: { 'index.js': 'module.exports = "from-main-dir";' }
+            },
+            'pkg-index-fallback': {
+              'package.json': JSON.stringify({ name: 'pkg-index-fallback' }),
+              'index.js': 'module.exports = "from-index-fallback";'
+            },
+            'pkg-missing': {
+              'package.json': JSON.stringify({ name: 'pkg-missing', main: './does-not-exist' })
+            }
+          }
+        });
+      });
+
+      it('resolves CJS dependencies via main (file and directory) and index.js fallback', async () => {
+        const mod = await import(url.pathToFileURL(j(esmArchive, 'entry.mjs')).href);
+        expect(mod.pkgMainFile).toBe('from-main-file');
+        expect(mod.pkgMainDir).toBe('from-main-dir');
+        expect(mod.pkgIndexFallback).toBe('from-index-fallback');
+      });
+
+      it('throws ERR_MODULE_NOT_FOUND when a CJS package main cannot be resolved', async () => {
+        await expect(import(url.pathToFileURL(j(esmArchive, 'missing-entry.mjs')).href)).rejects.toMatchObject({
+          code: 'ERR_MODULE_NOT_FOUND'
+        });
+      });
+
+      it('respects --permission and --permission-audit modes', async () => {
+        const env = { ...process.env, ELECTRON_RUN_AS_NODE: '1' };
+        const timeout = getSpecTimeout();
+
+        // Allow reading the entry script and package.json, but not lib/custom.js,
+        // so legacyMainResolve itself enforces the fs.read permission check.
+        const mainFileOnlyUrl = url.pathToFileURL(j(esmArchive, 'main-file-only.mjs')).href;
+        const denied = await spawnAndWait(
+          process.execPath,
+          [
+            '--permission',
+            `--allow-fs-read=${j(esmArchive, 'package.json')}`,
+            `--allow-fs-read=${j(esmArchive, 'main-file-only.mjs')}`,
+            `--allow-fs-read=${j(esmArchive, 'node_modules', 'pkg-main-file', 'package.json')}`,
+            '-e',
+            `import(${JSON.stringify(mainFileOnlyUrl)}).catch((e) => { console.error(e.code, e.message); process.exit(2); })`
+          ],
+          { env, timeout }
+        );
+        expect(denied.code).toBe(2);
+        expect(denied.stderr).toContain('ERR_ACCESS_DENIED');
+        expect(denied.stderr).toContain('Use --allow-fs-read to manage permissions.');
+
+        // Under --permission-audit, Node warns instead of throwing ERR_ACCESS_DENIED.
+        const entryUrl = url.pathToFileURL(j(esmArchive, 'entry.mjs')).href;
+        const audited = await spawnAndWait(
+          process.execPath,
+          [
+            '--permission-audit',
+            '-e',
+            `import(${JSON.stringify(entryUrl)}).then((m) => console.log(JSON.stringify([m.pkgMainFile, m.pkgMainDir, m.pkgIndexFallback])))`
+          ],
+          { env, timeout }
+        );
+        expect(audited.code, audited.stderr).toBe(0);
+        expect(audited.stdout).toBe(JSON.stringify(['from-main-file', 'from-main-dir', 'from-index-fallback']));
+      });
+    });
   });
 });
 
@@ -1486,6 +1574,12 @@ describe('asar package', () => {
       itremote('throws ENOENT error when can not find file', async () => {
         const p = path.join(asarDir, 'a.asar', 'file4');
         await expectToThrowErrorWithCode(() => fs.promises.lstat(p), 'ENOENT');
+      });
+
+      itremote('rejects rather than throws for an invalid path', async () => {
+        const url = new URL('https://example.com/x');
+        await expect(fs.promises.lstat(url)).rejects.toMatchObject({ code: 'ERR_INVALID_URL_SCHEME' });
+        await expect(fs.promises.stat(url)).rejects.toMatchObject({ code: 'ERR_INVALID_URL_SCHEME' });
       });
     });
 
@@ -3067,14 +3161,21 @@ describe('asar package', () => {
           const stale = fs.openSync(p, 'r');
           originalFs.closeSync(stale);
           let fd: number;
+          let handle: any;
           if (variant === 'sync') fd = fs.openSync(real, 'r');
           else if (variant === 'async') fd = await promisify(fs.open)(real, 'r');
-          else fd = (await fs.promises.open(real, 'r')).fd;
+          else {
+            handle = await fs.promises.open(real, 'r');
+            fd = handle.fd;
+          }
           const buffer = Buffer.alloc(17);
           expect(fs.readSync(fd, buffer, 0, 17, 0)).toBe(17);
           expect(buffer.toString()).toBe('real-file-content');
           expect(fs.fstatSync(fd).size).toBe(17);
-          if (variant !== 'handle') fs.closeSync(fd);
+          // Since Node.js 26 a FileHandle left for garbage collection to close
+          // is an uncaught error.
+          if (handle) await handle.close();
+          else fs.closeSync(fd);
           // A packed open that gets the same number again works too.
           const again = fs.openSync(p, 'r');
           expect(fs.readFileSync(again).toString()).toBe('file1\n');
@@ -3279,6 +3380,20 @@ describe('asar package', () => {
           expect(fs.readlinkSync(path.join(dest, 'link2')), variant).toBe(path.join(src, 'dir1'));
           expect(fs.lstatSync(path.join(dest, 'dir1', 'link2')).isSymbolicLink(), variant).toBe(true);
           expect(fs.readlinkSync(path.join(dest, 'dir1', 'link2')), variant).toBe(path.join(src, 'dir1'));
+        }
+      });
+
+      itremote('copies a directory tree without blocking the event loop', async () => {
+        const src = path.join(asarDir, 'a.asar');
+        for (const variant of ['callback', 'promises']) {
+          let immediateRan = false;
+          setImmediate(() => {
+            immediateRan = true;
+          });
+          const dest = tempPath();
+          if (variant === 'callback') await promisify(fs.cp)(src, dest, { recursive: true });
+          else await fs.promises.cp(src, dest, { recursive: true });
+          expect(immediateRan, variant).toBe(true);
         }
       });
 
@@ -4232,22 +4347,24 @@ describe('asar package', () => {
       originalFs.createReadStream(path.join(asarDir, 'a.asar'));
     });
 
-    itremote('can recursively delete a directory with an asar file in itremote using rmdirSync', () => {
+    itremote('can recursively delete a directory with an asar file in itremote using rmSync', () => {
       const deleteDir = path.join(asarDir, 'deleteme');
       fs.mkdirSync(deleteDir);
 
       const originalFs = require('node:original-fs');
-      originalFs.rmdirSync(deleteDir, { recursive: true });
+      originalFs.copyFileSync(path.join(asarDir, 'a.asar'), path.join(deleteDir, 'a.asar'));
+      originalFs.rmSync(deleteDir, { recursive: true });
 
       expect(fs.existsSync(deleteDir)).toBe(false);
     });
 
-    itremote('can recursively delete a directory with an asar file in itremote using promises.rmdir', async () => {
+    itremote('can recursively delete a directory with an asar file in itremote using promises.rm', async () => {
       const deleteDir = path.join(asarDir, 'deleteme');
       fs.mkdirSync(deleteDir);
 
       const originalFs = require('node:original-fs');
-      await originalFs.promises.rmdir(deleteDir, { recursive: true });
+      originalFs.copyFileSync(path.join(asarDir, 'a.asar'), path.join(deleteDir, 'a.asar'));
+      await originalFs.promises.rm(deleteDir, { recursive: true });
 
       expect(fs.existsSync(deleteDir)).toBe(false);
     });

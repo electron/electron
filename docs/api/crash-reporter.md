@@ -227,6 +227,13 @@ called before `start` is called.
 
 ### `crashReporter.addExtraParameter(key, value)`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/10974
+```
+-->
+
 * `key` string - Parameter key, must be no longer than 39 bytes.
 * `value` string - Parameter value, must be no longer than 20320 bytes.
 
@@ -254,12 +261,26 @@ crashes.
 
 ### `crashReporter.removeExtraParameter(key)`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/10974
+```
+-->
+
 * `key` string - Parameter key, must be no longer than 39 bytes.
 
 Remove an extra parameter from the current set of parameters. Future crashes
 will not include this parameter.
 
 ### `crashReporter.getParameters()`
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/10974
+```
+-->
 
 Returns `Record<string, string>` - The current 'extra' parameters of the crash
 reporter in the calling process, as set with the `extra` option and
@@ -279,13 +300,34 @@ Node child process.
 
 ### `process.crashReporter.getParameters()`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/10974
+```
+-->
+
 See [`crashReporter.getParameters()`](#crashreportergetparameters).
 
 ### `process.crashReporter.addExtraParameter(key, value)`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/10974
+```
+-->
+
 See [`crashReporter.addExtraParameter(key, value)`](#crashreporteraddextraparameterkey-value).
 
 ### `process.crashReporter.removeExtraParameter(key)`
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/10974
+```
+-->
 
 See [`crashReporter.removeExtraParameter(key)`](#crashreporterremoveextraparameterkey).
 

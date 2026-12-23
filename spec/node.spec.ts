@@ -613,6 +613,27 @@ describe('node feature', () => {
       expect(errors).toEqual([]);
     });
 
+    it('keeps Node timers firing after a reload interrupts a busy timer', async () => {
+      const { w, errors } = await openWindow();
+      const startBusyTimer = `require('node:timers').setInterval(() => {
+        window.ticks = (window.ticks ?? 0) + 1;
+        const end = performance.now() + 5;
+        while (performance.now() < end) {}
+      }, 0); undefined`;
+      const sampleTicks = `new Promise((resolve) => setTimeout(() => {
+        const before = window.ticks;
+        setTimeout(() => resolve([before, window.ticks]), 250);
+      }, 250))`;
+      for (let i = 0; i < 10; i++) {
+        await w.webContents.executeJavaScript(startBusyTimer);
+        const [before, after] = await w.webContents.executeJavaScript(sampleTicks);
+        expect(after).toBeGreaterThan(before);
+        w.webContents.reload();
+        await once(w.webContents, 'did-finish-load');
+      }
+      expect(errors).toEqual([]);
+    });
+
     it('keeps the opener working when a same-process child window closes', async () => {
       const { w, errors } = await openWindow();
       for (let i = 0; i < 3; i++) {
@@ -698,6 +719,76 @@ describe('node feature', () => {
         expect(result).toBe(10);
       });
     }
+
+    // A subframe has its own ElectronBindings, freed with the frame, while the
+    // process methods bound to it can be kept alive by another frame.
+    for (const method of ['activateUvLoop', 'getCPUUsage']) {
+      it(`does not crash when calling a removed iframe's process.${method}`, async () => {
+        const w = new BrowserWindow({
+          show: false,
+          webPreferences: {
+            sandbox: false,
+            nodeIntegration: true,
+            contextIsolation: false,
+            nodeIntegrationInSubFrames: true
+          }
+        });
+        const gone = once(w.webContents, 'render-process-gone') as Promise<
+          [Electron.Event, Electron.RenderProcessGoneDetails]
+        >;
+        await w.loadFile(path.join(fixtures, 'pages', 'blank.html'));
+        const called = w.webContents.executeJavaScript(`new Promise((resolve, reject) => {
+          const frame = document.createElement('iframe');
+          frame.src = 'base-page.html';
+          frame.onload = () => {
+            try {
+              const fn = frame.contentWindow.process.${method};
+              fn();
+              frame.remove();
+              // Let the frame's environment be freed, if that was deferred.
+              setTimeout(() => {
+                try {
+                  const value = fn();
+                  resolve(${method === 'getCPUUsage'} ? typeof value.percentCPUUsage : 'called');
+                } catch (error) {
+                  reject(error);
+                }
+              }, 100);
+            } catch (error) {
+              reject(error);
+            }
+          };
+          document.body.appendChild(frame);
+        })`);
+        const result = await Promise.race([called, gone.then(([, details]) => `render process ${details.reason}`)]);
+        // getCPUUsage still returns a CPUUsage object.
+        expect(result).toBe(method === 'getCPUUsage' ? 'number' : 'called');
+      });
+    }
+
+    // The first main frame borrows the process-lifetime ElectronBindings, so
+    // its activateUvLoop stays bound after a reload while its node::Environment
+    // is gone.
+    it("does not crash when calling a reloaded opener's process.activateUvLoop", async () => {
+      const { w, errors } = await openWindow();
+      const child = await openChild(w, 'base-page.html');
+      const gone = once(w.webContents, 'render-process-gone') as Promise<
+        [Electron.Event, Electron.RenderProcessGoneDetails]
+      >;
+      await child.webContents.executeJavaScript(
+        'window.openerActivate = window.opener.process.activateUvLoop; undefined'
+      );
+      w.webContents.reload();
+      await once(w.webContents, 'did-finish-load');
+      const called = (async () => {
+        await child.webContents.executeJavaScript('window.openerActivate(); undefined');
+        await exerciseLoop(w.webContents);
+        return 'called';
+      })();
+      const result = await Promise.race([called, gone.then(([, details]) => `render process ${details.reason}`)]);
+      expect(result).toBe('called');
+      expect(errors).toEqual([]);
+    });
 
     it('runs preload promise reactions and nextTick callbacks before page scripts', async () => {
       const w = new BrowserWindow({
@@ -1655,7 +1746,7 @@ describe('node feature', () => {
       expect(code).toBe(0);
     });
 
-    it('will not transform TypeScript types without --experimental-transform-types', async () => {
+    it('does not transform TypeScript-only syntax', async () => {
       const child = childProcess.spawn(
         process.execPath,
         [path.join(fixtures, 'type-stripping', 'transform-types-node.ts')],
@@ -1665,15 +1756,6 @@ describe('node feature', () => {
       );
       const [code] = await once(child, 'exit');
       expect(code).not.toBe(0);
-    });
-
-    it('transforms TypeScript types with --experimental-transform-types', async () => {
-      const child = childProcess.spawn(process.execPath, [
-        '--experimental-transform-types',
-        path.join(fixtures, 'type-stripping', 'transform-types.ts')
-      ]);
-      const [code] = await once(child, 'exit');
-      expect(code).toBe(0);
     });
   });
 });

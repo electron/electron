@@ -162,7 +162,7 @@ Using the `Session` and `Cookies` classes as an example:
 The methods chapter must be in the following form:
 
 ```markdown
-### `objectName.methodName(required[, optional]))`
+### `objectName.methodName(required[, optional])`
 
 * `required` string - A parameter description.
 * `optional` Integer (optional) - Another parameter description.
@@ -325,7 +325,7 @@ Always adhere to this format:
 ### Descriptions
 
 * Always wrap descriptions with double quotation marks (i.e. "example").
-  * [Certain special characters (e.g. `[`, `]`) can break YAML parsing](https:/stackoverflow.com/a/37015689/19020549).
+  * [Certain special characters (e.g. `[`, `]`) can break YAML parsing](https://stackoverflow.com/a/37015689/19020549).
 * Describe the change in a way relevant to app developers and make it
   capitalized, punctuated, and past tense.
   * Refer to [Clerk](https://github.com/electron/clerk/blob/main/README.md#examples)

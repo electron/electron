@@ -6,7 +6,7 @@ Subject: fix: export zlib symbols
 This patch sets ZLIB_DLL so that we properly export zlib symbols.
 
 diff --git a/third_party/zlib/BUILD.gn b/third_party/zlib/BUILD.gn
-index 29248e1da410bfab7952bb9481dbf938d3247ffd..3c59fc986eab34b940bc3c35f09c4042f8909c3b 100644
+index 8abbede9f559e3a02c02da2dbda31b4af8b4553f..da454ca32afb7893c50d8d13a1bcf03975680755 100644
 --- a/third_party/zlib/BUILD.gn
 +++ b/third_party/zlib/BUILD.gn
 @@ -327,6 +327,10 @@ component("zlib") {

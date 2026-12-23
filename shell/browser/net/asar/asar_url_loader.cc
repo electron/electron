@@ -16,6 +16,8 @@
 #include "base/numerics/safe_conversions.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/task/thread_pool.h"
+#include "content/public/browser/browser_task_traits.h"
+#include "content/public/browser/browser_thread.h"
 #include "content/public/browser/file_url_loader.h"
 #include "mojo/public/cpp/bindings/receiver.h"
 #include "mojo/public/cpp/bindings/remote.h"
@@ -143,9 +145,15 @@ class AsarURLLoader : public network::mojom::URLLoader {
     const bool in_archive =
         GetAsarArchivePath(path, &asar_path, &relative_path);
     if (!in_archive && root.empty()) {
-      content::CreateFileURLLoaderBypassingSecurityChecks(
-          request, std::move(loader), std::move(client), nullptr, false,
-          extra_response_headers);
+      // Chromium's file loader must be created on the UI thread; it moves its
+      // own file I/O to a blocking sequence.
+      content::GetUIThreadTaskRunner({})->PostTask(
+          FROM_HERE,
+          base::BindOnce(&content::CreateFileURLLoaderBypassingSecurityChecks,
+                         request, std::move(loader), std::move(client),
+                         std::unique_ptr<content::FileURLLoaderObserver>(),
+                         /*allow_directory_listing=*/false,
+                         extra_response_headers));
       MaybeDeleteSelf();
       return;
     }
@@ -161,21 +169,37 @@ class AsarURLLoader : public network::mojom::URLLoader {
     uint64_t file_size = 0;
     if (in_archive) {
       base::FilePath real_archive;
+      // The archive must be under the root or hold it; which of its entries
+      // the path names is checked once links are resolved, below.
       if (!root.empty() &&
           (!base::NormalizeFilePath(asar_path, &real_archive) ||
-           !IsUnder(real_archive.Append(relative_path), root))) {
+           !(IsUnder(real_archive, root) || real_archive.IsParent(root)))) {
         OnClientComplete(net::ERR_FILE_NOT_FOUND);
         return;
       }
       archive = GetOrCreateAsarArchive(asar_path);
-      if (!archive || !archive->GetFileInfo(relative_path, &info)) {
+      if (!archive) {
+        OnClientComplete(net::ERR_FILE_NOT_FOUND);
+        return;
+      }
+      // "link" entries can point anywhere in the archive, so confine the
+      // entry the path resolves to, and read that entry rather than the link.
+      base::FilePath entry_path = relative_path;
+      if (!root.empty() && (!archive->ResolvePath(relative_path, &entry_path) ||
+                            entry_path.empty() || entry_path.IsAbsolute() ||
+                            entry_path.ReferencesParent() ||
+                            !IsUnder(real_archive.Append(entry_path), root))) {
+        OnClientComplete(net::ERR_FILE_NOT_FOUND);
+        return;
+      }
+      if (!archive->GetFileInfo(entry_path, &info)) {
         OnClientComplete(net::ERR_FILE_NOT_FOUND);
         return;
       }
       // For unpacked path, read like normal file.
       if (info.unpacked) {
         base::FilePath unpacked, logical = real_archive;
-        archive->CopyFileOut(relative_path, &unpacked);
+        archive->CopyFileOut(entry_path, &unpacked);
         info.offset = 0;
         if (root.empty()) {
           real_path = std::move(unpacked);

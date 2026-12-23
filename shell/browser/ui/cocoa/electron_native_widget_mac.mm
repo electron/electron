@@ -8,6 +8,7 @@
 
 #include "shell/browser/ui/cocoa/electron_ns_panel.h"
 #include "shell/browser/ui/cocoa/electron_ns_window.h"
+#include "ui/views/cocoa/native_widget_mac_ns_window_host.h"
 
 namespace electron {
 
@@ -23,14 +24,17 @@ ElectronNativeWidgetMac::ElectronNativeWidgetMac(
 
 ElectronNativeWidgetMac::~ElectronNativeWidgetMac() = default;
 
-NativeWidgetMacNSWindow* ElectronNativeWidgetMac::CreateNSWindow(
+void ElectronNativeWidgetMac::CreateInProcessNSWindow(
     const remote_cocoa::mojom::CreateWindowParams* params) {
+  NativeWidgetMacNSWindow* window = nil;
   if (window_type_ == "panel") {
-    return [[ElectronNSPanel alloc] initWithShell:shell_ styleMask:style_mask_];
+    window = [[ElectronNSPanel alloc] initWithShell:shell_
+                                          styleMask:style_mask_];
   } else {
-    return [[ElectronNSWindow alloc] initWithShell:shell_
-                                         styleMask:style_mask_];
+    window = [[ElectronNSWindow alloc] initWithShell:shell_
+                                           styleMask:style_mask_];
   }
+  GetNSWindowHost()->CreateInProcessNSWindowBridge(window);
 }
 
 }  // namespace electron

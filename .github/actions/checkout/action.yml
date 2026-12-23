@@ -17,7 +17,8 @@ runs:
   - name: Set GIT_CACHE_PATH to make gclient to use the cache
     shell: bash
     run: | # zizmor: ignore[github-env] composite action; only run by trusted push/pull_request pipelines, value is build config
-      echo "GIT_CACHE_PATH=$(pwd)/git-cache" >> $GITHUB_ENV
+      # gclient rejects a git cache inside the gclient root (the workspace).
+      echo "GIT_CACHE_PATH=$RUNNER_TEMP/git-cache" >> $GITHUB_ENV
   - name: Install Dependencies
     uses: ./src/electron/.github/actions/install-dependencies
   - name: Set Chromium Git Cookie
@@ -188,7 +189,6 @@ runs:
       rm -rf src/third_party/blink/perf_tests
       rm -rf src/chrome/test/data/xr/webvr_info
       rm -rf src/third_party/angle/third_party/VK-GL-CTS/src
-      rm -rf src/third_party/swift-toolchain
       rm -rf src/third_party/swiftshader/tests/regres/testlists
       cp src/electron/.github/actions/checkout/action.yml ./
       rm -rf src/electron

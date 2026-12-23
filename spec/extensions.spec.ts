@@ -21,16 +21,25 @@ import * as fs from 'node:fs/promises';
 import * as http from 'node:http';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { setTimeout } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 
 import { emittedNTimes, emittedUntil } from './lib/events-helpers.ts';
-import { defer, ifit, listen, startRemoteControlApp, waitUntil } from './lib/spec-helpers.ts';
+import {
+  createTempDir,
+  defer,
+  ifdescribe,
+  ifit,
+  listen,
+  startRemoteControlApp,
+  waitUntil
+} from './lib/spec-helpers.ts';
 import { expectWarningMessages } from './lib/warning-helpers.ts';
 import { closeAllWindows, closeWindow, cleanupWebContents } from './lib/window-helpers.ts';
 
 const fixtures = path.join(import.meta.dirname, 'fixtures');
 
-describe('chrome extensions', () => {
+describe('chrome extensions', { retry: 0 }, () => {
   const emptyPage = '<html><body><h1>EMPTY PAGE</h1></body></html>';
 
   // NB. extensions are only allowed on http://, https:// and ftp:// (!) urls by default.
@@ -52,6 +61,11 @@ describe('chrome extensions', () => {
         if (message.toString() === 'foo') {
           ws.send('bar');
         }
+      });
+    });
+    server.on('upgrade', (request, socket, head) => {
+      wss.handleUpgrade(request, socket, head, (ws) => {
+        wss.emit('connection', ws, request);
       });
     });
 
@@ -103,6 +117,56 @@ describe('chrome extensions', () => {
     expect(all.map((info: any) => info.id)).toContain(extension.id);
     const info = await w.webContents.executeJavaScript(`chrome.management.get('${extension.id}')`);
     expect(info).toMatchObject({ id: extension.id, name: 'chrome-management' });
+  });
+
+  // On Linux, using this API scans mounted devices. A device with no identifying
+  // udev properties, as seen on CI, fails DCHECK(!unique_id.empty()) in
+  // storage_monitor::StorageInfo::MakeDeviceId().
+  ifdescribe(process.platform !== 'linux')('chrome.system.storage', () => {
+    let w: BrowserWindow;
+
+    beforeEach(async () => {
+      const customSession = session.fromPartition(`persist:${crypto.randomUUID()}`);
+      const extension = await customSession.extensions.loadExtension(
+        path.join(fixtures, 'extensions', 'chrome-system-storage')
+      );
+      w = new BrowserWindow({ show: false, webPreferences: { session: customSession } });
+      await w.loadURL(`${extension.url}page.html`);
+    });
+
+    afterEach(() => {
+      w.destroy();
+    });
+
+    it('lists storage units', async () => {
+      const units = await w.webContents.executeJavaScript('chrome.system.storage.getInfo()');
+      expect(Array.isArray(units)).toBe(true);
+      for (const unit of units) {
+        expect(unit).toEqual(
+          expect.objectContaining({
+            id: expect.any(String),
+            name: expect.any(String),
+            type: expect.any(String),
+            capacity: expect.any(Number)
+          })
+        );
+      }
+    });
+
+    it('reports an unknown device when ejecting', async () => {
+      const result = await w.webContents.executeJavaScript("chrome.system.storage.ejectDevice('unknown-device')");
+      expect(result).toBe('no_such_device');
+    });
+
+    it('accepts device attach and detach listeners', async () => {
+      // The browser starts watching for devices when the first listener is added.
+      const units = await w.webContents.executeJavaScript(`
+        chrome.system.storage.onAttached.addListener(() => {});
+        chrome.system.storage.onDetached.addListener(() => {});
+        chrome.system.storage.getInfo();
+      `);
+      expect(Array.isArray(units)).toBe(true);
+    });
   });
 
   describe('Chrome Web Store origin', () => {
@@ -537,6 +601,39 @@ describe('chrome extensions', () => {
         w.destroy();
       }
     });
+
+    describe('storage.managed', () => {
+      let w: BrowserWindow;
+
+      beforeEach(async () => {
+        const customSession = session.fromPartition(`persist:${crypto.randomUUID()}`);
+        const extension = await customSession.extensions.loadExtension(
+          path.join(fixtures, 'extensions', 'chrome-storage-service-worker')
+        );
+        w = new BrowserWindow({ show: false, webPreferences: { session: customSession } });
+        await w.loadURL(`${extension.url}page.html`);
+      });
+
+      afterEach(() => {
+        w.destroy();
+      });
+
+      it('is empty', async () => {
+        expect(await w.webContents.executeJavaScript('chrome.storage.managed.get()')).toEqual({});
+        expect(await w.webContents.executeJavaScript("chrome.storage.managed.get('key')")).toEqual({});
+        expect(await w.webContents.executeJavaScript('chrome.storage.managed.getBytesInUse()')).toBe(0);
+      });
+
+      it('is empty in a service worker', async () => {
+        expect(await w.webContents.executeJavaScript("chrome.runtime.sendMessage('get-managed')")).toEqual({});
+      });
+
+      it('rejects writes', async () => {
+        for (const call of ["set({ key: 'value' })", "remove('key')", 'clear()']) {
+          await expect(w.webContents.executeJavaScript(`chrome.storage.managed.${call}`)).rejects.toThrow(/read-only/);
+        }
+      });
+    });
   });
 
   describe('chrome.webRequest', () => {
@@ -635,41 +732,76 @@ describe('chrome extensions', () => {
     });
 
     it('does not take precedence over Electron webRequest - http', async () => {
-      return new Promise<void>((resolve) => {
-        (async () => {
-          customSession.webRequest.onBeforeRequest((details, callback) => {
-            resolve();
-            callback({ cancel: true });
-          });
-          await w.loadURL(url);
-
-          await customSession.extensions.loadExtension(path.join(fixtures, 'extensions', 'chrome-webRequest'));
-          fetch(w.webContents, url);
-        })();
+      await w.loadURL(url);
+      await customSession.extensions.loadExtension(path.join(fixtures, 'extensions', 'chrome-webRequest'));
+      const beforeRequest = new Promise<void>((resolve) => {
+        customSession.webRequest.onBeforeRequest((details, callback) => {
+          resolve();
+          callback({ cancel: true });
+        });
       });
+      await expect(fetch(w.webContents, url)).rejects.toThrow();
+      await beforeRequest;
     });
 
-    it('does not take precedence over Electron webRequest - WebSocket', () => {
-      return new Promise<void>((resolve) => {
-        (async () => {
-          customSession.webRequest.onBeforeSendHeaders(() => {
-            resolve();
-          });
-          await w.loadFile(path.join(fixtures, 'api', 'webrequest.html'), { query: { port: `${port}` } });
-          await customSession.extensions.loadExtension(path.join(fixtures, 'extensions', 'chrome-webRequest-wss'));
-        })();
+    const loadWebSocketExtension = async () => {
+      const bgPageReady = new Promise<WebContents>((resolve) => {
+        const onCreated = (_event: Electron.Event, wc: WebContents) => {
+          if (wc.session === customSession && wc.getType() === 'backgroundPage') {
+            app.off('web-contents-created', onCreated);
+            wc.once('did-finish-load', () => resolve(wc));
+          }
+        };
+        app.on('web-contents-created', onCreated);
+        defer(() => app.off('web-contents-created', onCreated));
       });
+      await customSession.extensions.loadExtension(path.join(fixtures, 'extensions', 'chrome-webRequest-wss'));
+      const bgPage = await bgPageReady;
+      // Flush the background page's addListener() IPC to the browser process
+      // before issuing requests so negative tests cannot pass merely because
+      // the extension listener had not finished registering yet.
+      await bgPage.executeJavaScript('new Promise((resolve) => chrome.webRequest.handlerBehaviorChanged(resolve))');
+    };
+
+    const connectWebSocket = (contents: WebContents, wsUrl: string): Promise<string> =>
+      contents.executeJavaScript(`
+        new Promise((resolve, reject) => {
+          const ws = new WebSocket(${JSON.stringify(wsUrl)});
+          ws.onopen = () => ws.send('foo');
+          ws.onmessage = (event) => {
+            ws.close();
+            resolve(event.data);
+          };
+          ws.onerror = () => reject(new Error('WebSocket error'));
+        })
+      `);
+
+    it('does not take precedence over Electron webRequest - WebSocket', async () => {
+      await w.loadURL(url);
+      await loadWebSocketExtension();
+      const beforeSendHeaders = new Promise<void>((resolve) => {
+        customSession.webRequest.onBeforeSendHeaders((details, callback) => {
+          if (details.url.startsWith('ws://')) resolve();
+          callback({});
+        });
+      });
+      const connection = once(wss, 'connection') as Promise<[any, http.IncomingMessage]>;
+      const reply = await connectWebSocket(w.webContents, `ws://127.0.0.1:${port}/websocket`);
+      await beforeSendHeaders;
+      const [, req] = await connection;
+      expect(reply).toBe('bar');
+      expect(req.headers.foo).toBeUndefined();
     });
 
     describe('WebSocket', () => {
       it('can be proxied', async () => {
-        await w.loadFile(path.join(fixtures, 'api', 'webrequest.html'), { query: { port: `${port}` } });
-        await customSession.extensions.loadExtension(path.join(fixtures, 'extensions', 'chrome-webRequest-wss'));
-        customSession.webRequest.onSendHeaders((details) => {
-          if (details.url.startsWith('ws://')) {
-            expect(details.requestHeaders.foo).toBe('bar');
-          }
-        });
+        await w.loadURL(url);
+        await loadWebSocketExtension();
+        const connection = once(wss, 'connection') as Promise<[any, http.IncomingMessage]>;
+        const reply = await connectWebSocket(w.webContents, `ws://127.0.0.1:${port}/websocket`);
+        const [, req] = await connection;
+        expect(reply).toBe('bar');
+        expect(req.headers.foo).toBe('bar');
       });
     });
 
@@ -838,6 +970,22 @@ describe('chrome extensions', () => {
       expect(receivedMessage).toEqual({ some: 'message' });
     });
 
+    it('exposes the extension dynamicId as chrome.runtime.dynamicId in the background page', async () => {
+      const customSession = session.fromPartition(`persist:${randomUUID()}`);
+      const extension = await customSession.extensions.loadExtension(
+        path.join(fixtures, 'extensions', 'lazy-background-page')
+      );
+      const w = new BrowserWindow({ show: false, webPreferences: { session: customSession } });
+      await w.loadURL(`chrome-extension://${extension.id}/page-runtime-get-background.html`);
+      await w.webContents.executeJavaScript('window.completionPromise');
+      const backgroundDynamicId = await w.webContents.executeJavaScript(
+        'new Promise((resolve) => chrome.runtime.getBackgroundPage((bg) => resolve(bg.chrome.runtime.dynamicId)))'
+      );
+      expect(extension.dynamicId).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
+      expect(extension.dynamicId).not.toBe(extension.id);
+      expect(backgroundDynamicId).toBe(extension.dynamicId);
+    });
+
     it('has session in background page', async () => {
       const customSession = session.fromPartition(`persist:${randomUUID()}`);
       const promise = once(app, 'web-contents-created') as Promise<[any, WebContents]>;
@@ -863,48 +1011,59 @@ describe('chrome extensions', () => {
   });
 
   describe('devtools extensions', () => {
-    let showPanelTimeoutId: any = null;
-    afterEach(async () => {
-      if (showPanelTimeoutId) clearTimeout(showPanelTimeoutId);
-      await closeAllWindows();
-    });
-    const showLastDevToolsPanel = (w: BrowserWindow) => {
-      w.webContents.once('devtools-opened', () => {
-        const show = () => {
-          if (w == null || w.isDestroyed()) return;
-          const { devToolsWebContents } = w as unknown as { devToolsWebContents: WebContents | undefined };
-          if (devToolsWebContents == null || devToolsWebContents.isDestroyed()) {
-            return;
-          }
+    afterEach(closeAllWindows);
 
-          // Executed in the DevTools page.
-          const showLastPanel = `(async () => {
-            const { InspectorView } = await import('./ui/legacy/legacy.js');
-            const instance = InspectorView.InspectorView.instance();
-            const tabs = instance.tabbedPane.tabs;
-            instance.showPanel(tabs[tabs.length - 1].id);
-          })()`;
-          devToolsWebContents.executeJavaScript(showLastPanel, false).then(() => {
-            showPanelTimeoutId = setTimeout(show, 100);
-          });
-        };
-        showPanelTimeoutId = setTimeout(show, 100);
-      });
+    const showLastDevToolsPanel = async (w: BrowserWindow, signal: AbortSignal) => {
+      try {
+        await once(w.webContents, 'devtools-opened', { signal });
+      } catch {
+        return;
+      }
+
+      // Executed in the DevTools page.
+      const showLastPanel = `(async () => {
+        const { InspectorView } = await import('./ui/legacy/legacy.js');
+        const instance = InspectorView.InspectorView.instance();
+        const tabs = instance.tabbedPane.tabs;
+        instance.showPanel(tabs[tabs.length - 1].id);
+      })()`;
+
+      while (!signal.aborted && !w.isDestroyed()) {
+        try {
+          await setTimeout(100, undefined, { signal });
+        } catch {
+          return;
+        }
+        if (w.isDestroyed()) return;
+        const { devToolsWebContents } = w as unknown as { devToolsWebContents: WebContents | undefined };
+        if (devToolsWebContents == null || devToolsWebContents.isDestroyed()) return;
+        try {
+          await devToolsWebContents.executeJavaScript(showLastPanel, false);
+        } catch {
+          // DevTools may still be initializing or closing.
+        }
+      }
     };
 
     // TODO(jkleinsc) fix this flaky test on WOA
     ifit(process.platform !== 'win32' || process.arch !== 'arm64')('loads a devtools extension', async () => {
       const customSession = session.fromPartition(`persist:${randomUUID()}`);
-      customSession.extensions.loadExtension(path.join(fixtures, 'extensions', 'devtools-extension'));
+      await customSession.extensions.loadExtension(path.join(fixtures, 'extensions', 'devtools-extension'));
       const winningMessage = once(ipcMain, 'winning');
       const w = new BrowserWindow({
         show: true,
         webPreferences: { session: customSession, nodeIntegration: true, contextIsolation: false }
       });
       await w.loadURL(url);
+      const ac = new AbortController();
+      const poll = showLastDevToolsPanel(w, ac.signal);
       w.webContents.openDevTools();
-      showLastDevToolsPanel(w);
-      await winningMessage;
+      try {
+        await winningMessage;
+      } finally {
+        ac.abort();
+        await poll;
+      }
     });
   });
 
@@ -957,11 +1116,12 @@ describe('chrome extensions', () => {
 
           it('should run content script at document_start', async () => {
             await addExtension('content-script-document-start');
-            w.webContents.once('dom-ready', async () => {
-              const result = await w.webContents.executeJavaScript('document.documentElement.style.backgroundColor');
-              expect(result).toBe('red');
-            });
-            w.loadURL(url);
+            const domReady = once(w.webContents, 'dom-ready');
+            const loaded = w.loadURL(url);
+            await domReady;
+            const result = await w.webContents.executeJavaScript('document.documentElement.style.backgroundColor');
+            await loaded;
+            expect(result).toBe('red');
           });
 
           const getWorldDiscoveryState = async () => {
@@ -1034,18 +1194,16 @@ describe('chrome extensions', () => {
 
           it('should run content script at document_idle', async () => {
             await addExtension('content-script-document-idle');
-            w.loadURL(url);
+            await w.loadURL(url);
             const result = await w.webContents.executeJavaScript('document.body.style.backgroundColor');
             expect(result).toBe('red');
           });
 
           it('should run content script at document_end', async () => {
             await addExtension('content-script-document-end');
-            w.webContents.once('did-finish-load', async () => {
-              const result = await w.webContents.executeJavaScript('document.documentElement.style.backgroundColor');
-              expect(result).toBe('red');
-            });
-            w.loadURL(url);
+            await w.loadURL(url);
+            const result = await w.webContents.executeJavaScript('document.documentElement.style.backgroundColor');
+            expect(result).toBe('red');
           });
         });
 
@@ -1264,20 +1422,26 @@ describe('chrome extensions', () => {
     // Regression test for https://github.com/electron/electron/issues/41613
     it('launches background service worker after restarting the app', async () => {
       const partition = `persist:${randomUUID()}`;
+      const userDataDir = createTempDir('electron-rc-');
       const extensionPath = path.join(fixtures, 'extensions', 'mv3-service-worker');
 
       const runRemoteControlApp = async () => {
-        const rc = await startRemoteControlApp();
+        const rc = await startRemoteControlApp([`--user-data-dir=${userDataDir}`]);
 
         const exitPromise = once(rc.process, 'exit');
 
         const { workerScopes, extensionUrl } = await rc.remotely(
           async (partition: string, extensionPath: string) => {
             const { session } = require('electron/main');
-            const { setTimeout } = require('node:timers/promises');
 
             const customSession = session.fromPartition(partition);
 
+            // The extension's worker is registered again on every launch. Chromium
+            // emits 'registration-completed' only after storing the registration,
+            // so the next launch finds it on disk.
+            const registrationPromise = new Promise<void>((resolve) => {
+              customSession.serviceWorkers.once('registration-completed', () => resolve());
+            });
             const launchPromise = new Promise<void>((resolve) => {
               customSession.serviceWorkers.on(
                 'running-status-changed',
@@ -1287,14 +1451,11 @@ describe('chrome extensions', () => {
               );
             });
             const extension = await customSession.extensions.loadExtension(extensionPath);
-            await launchPromise;
+            await Promise.all([launchPromise, registrationPromise]);
             const serviceWorkers = customSession.serviceWorkers.getAllRunning();
 
             const workerScopes = Object.values(serviceWorkers).map((worker) => (worker as ServiceWorkerInfo).scope);
             const extensionUrl = extension.url;
-
-            // Give Chromium some time to update extensions::kPrefHasStartedServiceWorker on disk
-            await setTimeout(500);
 
             global.setTimeout(() => require('electron').app.quit());
 
@@ -1316,10 +1477,10 @@ describe('chrome extensions', () => {
 
     // Loads a generated extension in a fresh app, reports what its worker saw
     // and quits. `write` replaces the extension's files between launches.
-    const setUpRestartingExtension = async () => {
+    const setUpRestartingExtension = () => {
       const partition = `persist:${crypto.randomUUID()}`;
-      const extensionPath = await fs.mkdtemp(path.join(os.tmpdir(), 'electron-extension-'));
-      defer(() => fs.rm(extensionPath, { recursive: true, force: true }));
+      const userDataDir = createTempDir('electron-rc-');
+      const extensionPath = createTempDir('electron-extension-');
 
       const writeExtension = async (version: string, marker: string) => {
         await fs.writeFile(
@@ -1341,23 +1502,25 @@ describe('chrome extensions', () => {
       };
 
       const runRemoteControlApp = async () => {
-        const rc = await startRemoteControlApp();
+        const rc = await startRemoteControlApp([`--user-data-dir=${userDataDir}`]);
         const exitPromise = once(rc.process, 'exit');
 
         const state = await rc.remotely(
           async (partition: string, extensionPath: string) => {
             const { BrowserWindow, session } = require('electron/main');
-            const { setTimeout } = require('node:timers/promises');
 
             const customSession = session.fromPartition(partition);
+            // Chromium emits 'registration-completed' only after storing the
+            // worker's registration, so the next launch finds it on disk.
+            const registrationPromise = new Promise<void>((resolve) => {
+              customSession.serviceWorkers.once('registration-completed', () => resolve());
+            });
             const extension = await customSession.extensions.loadExtension(extensionPath);
             const w = new BrowserWindow({ show: false, webPreferences: { session: customSession } });
             await w.loadURL(`${extension.url}page.html`);
 
             const state = await w.webContents.executeJavaScript('chrome.runtime.sendMessage({})');
-
-            // Give Chromium some time to write the extension's prefs to disk.
-            await setTimeout(500);
+            await registrationPromise;
 
             global.setTimeout(() => require('electron').app.quit());
 
@@ -1375,7 +1538,7 @@ describe('chrome extensions', () => {
     };
 
     it('runs the worker script on disk after restarting the app', async () => {
-      const extension = await setUpRestartingExtension();
+      const extension = setUpRestartingExtension();
 
       await extension.write('1.0', 'first');
       expect((await extension.launch()).marker).toBe('first');
@@ -1387,37 +1550,41 @@ describe('chrome extensions', () => {
 
     it('persists alarms and dynamic content scripts across restarts', async () => {
       const partition = `persist:${crypto.randomUUID()}`;
+      const userDataDir = createTempDir('electron-rc-');
       const extensionPath = path.join(fixtures, 'extensions', 'persistent-state');
 
-      const runRemoteControlApp = async (script: string) => {
-        const rc = await startRemoteControlApp();
+      const launchRemoteControlApp = async () => {
+        const rc = await startRemoteControlApp([`--user-data-dir=${userDataDir}`]);
         const exitPromise = once(rc.process, 'exit');
 
-        const result = await rc.remotely(
-          async (partition: string, extensionPath: string, script: string) => {
+        await rc.remotely(
+          async (partition: string, extensionPath: string) => {
             const { BrowserWindow, session } = require('electron/main');
-            const { setTimeout } = require('node:timers/promises');
 
             const customSession = session.fromPartition(partition);
             const extension = await customSession.extensions.loadExtension(extensionPath);
             const w = new BrowserWindow({ show: false, webPreferences: { session: customSession } });
             await w.loadURL(`${extension.url}page.html`);
-            const result = await w.webContents.executeJavaScript(script);
-
-            // Give Chromium some time to write the extension's state to disk.
-            await setTimeout(500);
-
-            global.setTimeout(() => require('electron').app.quit());
-
-            return result;
+            (globalThis as any).extensionWindow = w;
           },
           partition,
-          extensionPath,
-          script
+          extensionPath
         );
 
-        await exitPromise;
-        return result;
+        const run = (script: string) =>
+          rc.remotely(
+            (script: string) => (globalThis as any).extensionWindow.webContents.executeJavaScript(script),
+            script
+          );
+
+        const quit = async () => {
+          await rc.remotely(() => {
+            global.setTimeout(() => require('electron').app.quit());
+          });
+          await exitPromise;
+        };
+
+        return { run, quit };
       };
 
       const getState = `(async () => ({
@@ -1425,16 +1592,33 @@ describe('chrome extensions', () => {
         scripts: (await chrome.scripting.getRegisteredContentScripts()).map((script) => script.id)
       }))()`;
 
-      const created = await runRemoteControlApp(`(async () => {
+      const first = await launchRemoteControlApp();
+      const created = await first.run(`(async () => {
         await chrome.alarms.create('persisted', { delayInMinutes: 60 });
         await chrome.scripting.registerContentScripts([
           { id: 'persisted', js: ['content.js'], matches: ['<all_urls>'], persistAcrossSessions: true }
         ]);
+        // Alarms and dynamic content scripts are saved to disk by tasks on the
+        // extensions file sequence, which skips tasks that have not started by
+        // shutdown. chrome.storage runs on that same sequence, so once this call
+        // returns the writes queued above have finished.
+        await chrome.storage.local.get(null);
         return ${getState};
       })()`);
+      await first.quit();
       expect(created).toEqual({ alarms: ['persisted'], scripts: ['persisted'] });
 
-      expect(await runRemoteControlApp(getState)).toEqual({ alarms: ['persisted'], scripts: ['persisted'] });
+      // Persisted dynamic content scripts are read back from disk asynchronously
+      // after the extension loads, and getRegisteredContentScripts() only reports
+      // scripts that have finished loading, so wait for them to show up.
+      const second = await launchRemoteControlApp();
+      let restored: any;
+      await waitUntil(async () => {
+        restored = await second.run(getState);
+        return restored.scripts.length > 0;
+      });
+      await second.quit();
+      expect(restored).toEqual({ alarms: ['persisted'], scripts: ['persisted'] });
     });
 
     it('keeps the background service worker when storage data is cleared', async () => {
@@ -1451,8 +1635,9 @@ describe('chrome extensions', () => {
         return JSON.parse(responseString).message;
       };
 
-      // A reply means the worker has finished registering. Until then the
-      // registration is not protected.
+      // The worker replies once it has activated, which is after its
+      // registration has been stored. Until then clearStorageData() would
+      // delete the registration.
       expect(await messageWorker()).toBe('Hello from background.js');
 
       await customSession.clearStorageData();
@@ -2101,12 +2286,12 @@ describe('chrome extensions', () => {
       const args = [path.join(fixtures, 'extensions', name, 'main.js'), `--user-data-dir=${userDataDir}`];
       if (process.platform === 'darwin') args.push('--use-mock-keychain');
       const appProcess = spawn(process.execPath, args);
-      const exited = once(appProcess, 'exit');
+      const closed = once(appProcess, 'close');
       defer(async () => {
         // A hung app would keep its profile open into the retry.
-        if (appProcess.exitCode === null && appProcess.signalCode === null) {
+        if (appProcess.pid && appProcess.exitCode === null && appProcess.signalCode === null) {
           appProcess.kill();
-          await exited;
+          await closed;
         }
         await fs.rm(userDataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 });
       });
@@ -2115,7 +2300,15 @@ describe('chrome extensions', () => {
       appProcess.stdout.on('data', (data) => {
         output += data;
       });
-      await once(appProcess.stdout, 'end');
+      let stderr = '';
+      appProcess.stderr.on('data', (data) => {
+        stderr += data;
+      });
+      const [code, signal] = await closed;
+      expect({ code, signal }, `Fixture ${name} failed.\nstdout:\n${output}\nstderr:\n${stderr}`).toEqual({
+        code: 0,
+        signal: null
+      });
 
       return output.trim();
     }

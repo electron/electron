@@ -156,6 +156,13 @@ dumpClipboard()
 
 ### `clipboard.write(data)`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/2144
+```
+-->
+
 * `data` [ClipboardItem](clipboard-item.md)[] - An array of
   [`ClipboardItem`](clipboard-item.md) instances constructed via
   `new ClipboardItem({ [mime]: payload })`.
@@ -216,6 +223,13 @@ Clears the clipboard content.
 ## Properties
 
 ### `clipboard.selection` _Linux_ _Readonly_
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/51707
+```
+-->
 
 A `Clipboard` property — a `Clipboard` object on Linux that
 operates against the selection clipboard instead of the system clipboard,

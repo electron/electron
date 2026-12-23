@@ -276,7 +276,7 @@ This bridge:
 
 ## 5) Implementing the Swift Code
 
-Now, let's implement our Objective-C code in `src/SwiftCode.swift`. This is where we'll create our native macOS GUI using SwiftUI.
+Now, let's implement our Swift code in `src/SwiftCode.swift`. This is where we'll create our native macOS GUI using SwiftUI.
 
 To make this tutorial easier to follow, we'll start with the basic structure and add features incrementally - step by step.
 

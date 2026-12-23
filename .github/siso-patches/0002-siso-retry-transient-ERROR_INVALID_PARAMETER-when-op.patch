@@ -18,10 +18,10 @@ visible in CI step output where glog warnings are file-only by default.
 Other platforms keep the direct os.Open path.
 
 diff --git a/siso/hashfs/state.go b/siso/hashfs/state.go
-index 6f010ec..cb8f515 100644
+index 4fc4b77..f76c8fe 100644
 --- a/siso/hashfs/state.go
 +++ b/siso/hashfs/state.go
-@@ -264,7 +264,7 @@ func loadFile(ctx context.Context, opts Option) ([]byte, error) {
+@@ -270,7 +270,7 @@ func loadFile(ctx context.Context, opts Option) ([]byte, error) {
  	if opts.UseMmap {
  		// Use mmap to read the compressed file. The data is backed by the
  		// OS page cache rather than the Go heap, avoiding a large allocation.
@@ -31,10 +31,10 @@ index 6f010ec..cb8f515 100644
  			return nil, err
  		}
 diff --git a/siso/mmapfile/mmap_unix.go b/siso/mmapfile/mmap_unix.go
-index 345c02d..9bafe56 100644
+index 94f8e39..dbc175e 100644
 --- a/siso/mmapfile/mmap_unix.go
 +++ b/siso/mmapfile/mmap_unix.go
-@@ -7,6 +7,7 @@
+@@ -7,16 +7,22 @@
  package mmapfile
  
  import (
@@ -42,7 +42,14 @@ index 345c02d..9bafe56 100644
  	"fmt"
  	"os"
  
-@@ -16,7 +17,7 @@ import (
+ 	"golang.org/x/sys/unix"
+ )
+ 
++// Open opens path for reading.
++func Open(_ context.Context, path string) (*os.File, error) {
++	return os.Open(path)
++}
++
  // Read maps path read-only into memory. The returned slice is page-cache
  // backed and stays valid until Unmap is called. An empty file returns
  // (nil, nil).
@@ -52,7 +59,7 @@ index 345c02d..9bafe56 100644
  	if err != nil {
  		return nil, err
 diff --git a/siso/mmapfile/mmap_windows.go b/siso/mmapfile/mmap_windows.go
-index 46a2cb2..4a0f40b 100644
+index da4c01e..14bc741 100644
 --- a/siso/mmapfile/mmap_windows.go
 +++ b/siso/mmapfile/mmap_windows.go
 @@ -7,6 +7,7 @@
@@ -70,13 +77,13 @@ index 46a2cb2..4a0f40b 100644
 -func Read(path string) ([]byte, error) {
 -	f, err := os.Open(path)
 +func Read(ctx context.Context, path string) ([]byte, error) {
-+	f, err := openFile(ctx, path)
++	f, err := Open(ctx, path)
  	if err != nil {
  		return nil, err
  	}
 diff --git a/siso/mmapfile/openfile_windows.go b/siso/mmapfile/openfile_windows.go
 new file mode 100644
-index 0000000..2c71562
+index 0000000..14bb533
 --- /dev/null
 +++ b/siso/mmapfile/openfile_windows.go
 @@ -0,0 +1,50 @@
@@ -100,7 +107,7 @@ index 0000000..2c71562
 +	"go.chromium.org/build/siso/o11y/clog"
 +)
 +
-+// openFile opens fname for reading, retrying transient
++// Open opens fname for reading, retrying transient
 +// ERROR_INVALID_PARAMETER failures.
 +//
 +// On Windows, CreateFileW can intermittently return
@@ -109,7 +116,7 @@ index 0000000..2c71562
 +// highly concurrent opens. loadFile fans out across ~90k subninja
 +// files at NumCPU parallelism, so a single transient failure would
 +// otherwise abort the whole manifest load.
-+func openFile(ctx context.Context, fname string) (*os.File, error) {
++func Open(ctx context.Context, fname string) (*os.File, error) {
 +	const maxAttempts = 5
 +	delay := 5 * time.Millisecond
 +	for i := 0; ; i++ {
@@ -131,15 +138,23 @@ index 0000000..2c71562
 +	}
 +}
 diff --git a/siso/toolsupport/ninjautil/file_parser.go b/siso/toolsupport/ninjautil/file_parser.go
-index 39ed7af..a81fc9a 100644
+index 177f3d9..bb15ff7 100644
 --- a/siso/toolsupport/ninjautil/file_parser.go
 +++ b/siso/toolsupport/ninjautil/file_parser.go
-@@ -110,7 +110,7 @@ func (p *fileParser) parseFile(ctx context.Context, fname string) error {
- // not outlive Load, which releases all mappings before returning.
+@@ -10,7 +10,6 @@ import (
+ 	"errors"
+ 	"fmt"
+ 	"io"
+-	"os"
+ 	"path/filepath"
+ 	"runtime/trace"
+ 	"slices"
+@@ -126,7 +125,7 @@ func (p *fileParser) parseFile(ctx context.Context, fname string) error {
+ // Load unmaps when it returns, so sub-slices of it must not outlive Load.
  func (p *fileParser) readFile(ctx context.Context, fname string) ([]byte, error) {
  	defer trace.StartRegion(ctx, "ninja.read").End()
--	buf, err := mmapfile.Read(fname)
-+	buf, err := mmapfile.Read(ctx, fname)
+-	f, err := os.Open(fname)
++	f, err := mmapfile.Open(ctx, fname)
  	if err != nil {
  		return nil, err
  	}

@@ -12,6 +12,7 @@
 #include "base/functional/callback_forward.h"
 #include "base/values.h"
 #include "content/public/browser/permission_controller_delegate.h"
+#include "shell/common/electron_permission_type.h"
 
 namespace content {
 class WebContents;
@@ -48,12 +49,12 @@ class ElectronPermissionManager : public content::PermissionControllerDelegate {
       base::OnceCallback<void(const std::vector<content::PermissionResult>&)>;
   using PairCallback = base::OnceCallback<void(base::DictValue)>;
   using RequestHandler = base::RepeatingCallback<void(content::WebContents*,
-                                                      blink::PermissionType,
+                                                      PermissionType,
                                                       StatusCallback,
                                                       const base::Value&)>;
   using CheckHandler =
       base::RepeatingCallback<bool(content::WebContents*,
-                                   blink::PermissionType,
+                                   PermissionType,
                                    const GURL& requesting_origin,
                                    const base::Value&)>;
 
@@ -68,13 +69,11 @@ class ElectronPermissionManager : public content::PermissionControllerDelegate {
 
   static bool IsGeolocationDisabledViaCommandLine();
 
-  void RequestPermissionWithDetails(
-      blink::mojom::PermissionDescriptorPtr permission,
-      content::RenderFrameHost* render_frame_host,
-      const GURL& requesting_origin,
-      bool user_gesture,
-      base::DictValue details,
-      StatusCallback response_callback);
+  void RequestPermissionWithDetails(PermissionType permission,
+                                    content::RenderFrameHost* render_frame_host,
+                                    bool user_gesture,
+                                    base::DictValue details,
+                                    StatusCallback response_callback);
 
   // Handler to dispatch permission requests in JS.
   void SetPermissionRequestHandler(const RequestHandler& handler);
@@ -90,22 +89,26 @@ class ElectronPermissionManager : public content::PermissionControllerDelegate {
   void CheckBluetoothDevicePair(gin_helper::Dictionary details,
                                 PairCallback pair_callback) const;
 
-  bool CheckPermissionWithDetails(blink::PermissionType permission,
+  blink::mojom::PermissionStatus GetPermissionStatusForCurrentDocument(
+      PermissionType permission,
+      content::RenderFrameHost* render_frame_host) const;
+
+  bool CheckPermissionWithDetails(PermissionType permission,
                                   content::RenderFrameHost* render_frame_host,
                                   const GURL& requesting_origin,
                                   base::DictValue details) const;
 
-  bool CheckDevicePermission(blink::PermissionType permission,
+  bool CheckDevicePermission(PermissionType permission,
                              const url::Origin& origin,
                              const base::Value& object,
                              ElectronBrowserContext* browser_context) const;
 
-  void GrantDevicePermission(blink::PermissionType permission,
+  void GrantDevicePermission(PermissionType permission,
                              const url::Origin& origin,
                              const base::Value& object,
                              ElectronBrowserContext* browser_context) const;
 
-  void RevokeDevicePermission(blink::PermissionType permission,
+  void RevokeDevicePermission(PermissionType permission,
                               const url::Origin& origin,
                               const base::Value& object,
                               ElectronBrowserContext* browser_context) const;
@@ -143,10 +146,6 @@ class ElectronPermissionManager : public content::PermissionControllerDelegate {
       const blink::mojom::PermissionDescriptorPtr& permission_descriptor,
       content::RenderProcessHost* render_process_host,
       const GURL& worker_origin) override;
-  content::PermissionResult GetPermissionResultForEmbeddedRequester(
-      const blink::mojom::PermissionDescriptorPtr& permission_descriptor,
-      content::RenderFrameHost* render_frame_host,
-      const url::Origin& requesting_origin) override;
 
  private:
   class PendingRequest;
@@ -154,7 +153,7 @@ class ElectronPermissionManager : public content::PermissionControllerDelegate {
 
   void RequestPermissionsWithDetails(
       content::RenderFrameHost* render_frame_host,
-      const content::PermissionRequestDescription& request_description,
+      std::vector<PermissionType> permissions,
       base::DictValue details,
       StatusesCallback callback);
 

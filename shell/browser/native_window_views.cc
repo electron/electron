@@ -77,7 +77,6 @@
 #if BUILDFLAG(SUPPORTS_OZONE_X11)
 #include "shell/browser/ui/views/global_menu_bar_x11.h"
 #include "shell/browser/ui/x/x_window_utils.h"
-#include "ui/gfx/x/atom_cache.h"
 #include "ui/gfx/x/connection.h"
 #include "ui/gfx/x/xproto.h"
 #endif
@@ -262,17 +261,16 @@ NativeWindowViews::NativeWindowViews(const int32_t base_window_id,
   taskbar_created_message_ = RegisterWindowMessage(TEXT("TaskbarCreated"));
 #endif
 
-  if (enable_larger_than_screen())
+  if (enable_larger_than_screen()) {
     // We need to set a default maximum window size here otherwise Windows
-    // will not allow us to resize the window larger than scree.
-    // Setting directly to INT_MAX somehow doesn't work, so we just divide
-    // by 10, which should still be large enough.
+    // will not allow us to resize the window larger than the screen. Keep it
+    // below the size at which Chromium's compositor crashes.
+    const int max_dimension = GetMaxWindowDimension();
     SetContentSizeConstraints(extensions::SizeConstraints(
-        gfx::Size(), gfx::Size(INT_MAX / 10, INT_MAX / 10)));
+        gfx::Size(), gfx::Size(max_dimension, max_dimension)));
+  }
 
-  const int width = options.ValueOrDefault(options::kWidth, 800);
-  const int height = options.ValueOrDefault(options::kHeight, 600);
-  gfx::Rect bounds{0, 0, width, height};
+  gfx::Rect bounds{GetInitialSizeFromOptions(options)};
   // If an explicit position is provided, place the HWND on the target monitor
   // at creation time. On Windows, DesktopWindowTreeHostWin::SetBoundsInDIP
   // resolves the display from the bounds' DIP position (with a null window),
@@ -356,13 +354,16 @@ NativeWindowViews::NativeWindowViews(const int32_t base_window_id,
     SetParentWindow(parent);
 
   if (x11_util::IsX11()) {
+    auto* connection = x11::Connection::Get();
+
     // Before the window is mapped the SetWMSpecState can not work, so we have
     // to manually set the _NET_WM_STATE.
     std::vector<x11::Atom> state_atom_list;
 
     // Before the window is mapped, there is no SHOW_FULLSCREEN_STATE.
     if (fullscreen) {
-      state_atom_list.push_back(x11::GetAtom("_NET_WM_STATE_FULLSCREEN"));
+      state_atom_list.push_back(
+          connection->GetAtom("_NET_WM_STATE_FULLSCREEN"));
     }
 
     if (parent) {
@@ -371,14 +372,14 @@ NativeWindowViews::NativeWindowViews(const int32_t base_window_id,
 
       // Modal window needs the _NET_WM_STATE_MODAL hint.
       if (is_modal())
-        state_atom_list.push_back(x11::GetAtom("_NET_WM_STATE_MODAL"));
+        state_atom_list.push_back(connection->GetAtom("_NET_WM_STATE_MODAL"));
     }
 
     if (!state_atom_list.empty()) {
-      auto* connection = x11::Connection::Get();
       connection->SetArrayProperty(
           static_cast<x11::Window>(GetAcceleratedWidget()),
-          x11::GetAtom("_NET_WM_STATE"), x11::Atom::ATOM, state_atom_list);
+          connection->GetAtom("_NET_WM_STATE"), x11::Atom::ATOM,
+          state_atom_list);
     }
 
     // Set the _NET_WM_WINDOW_TYPE.
@@ -559,7 +560,8 @@ void NativeWindowViews::SetGTKDarkThemeEnabled(bool use_dark_theme) {
     auto* connection = x11::Connection::Get();
     connection->SetStringProperty(
         static_cast<x11::Window>(GetAcceleratedWidget()),
-        x11::GetAtom("_GTK_THEME_VARIANT"), x11::GetAtom("UTF8_STRING"), color);
+        connection->GetAtom("_GTK_THEME_VARIANT"),
+        connection->GetAtom("UTF8_STRING"), color);
   }
 #endif
 }
@@ -906,7 +908,9 @@ bool NativeWindowViews::IsFullscreen() const {
   return widget()->IsFullscreen();
 }
 
-void NativeWindowViews::SetBounds(const gfx::Rect& bounds, bool animate) {
+void NativeWindowViews::SetBounds(const gfx::Rect& requested_bounds,
+                                  bool animate) {
+  const gfx::Rect bounds = ClampWindowBounds(requested_bounds);
 #if BUILDFLAG(IS_WIN)
   if (is_moving_ || is_resizing_) {
     pending_bounds_change_ = bounds;
@@ -2012,7 +2016,7 @@ std::unique_ptr<views::FrameView> NativeWindowViews::CreateFrameView(
     return std::make_unique<NativeFrameView>(this, widget);
 
   if (has_frame()) {
-    if (auto* linux_ui_theme = ui::LinuxUiTheme::GetForProfile(nullptr)) {
+    if (auto* linux_ui_theme = ui::LinuxUiTheme::GetDefault()) {
       auto getter = base::BindRepeating(
           [](ui::LinuxUiTheme* theme, bool tiled,
              bool maximized) -> ui::WindowFrameProvider* {

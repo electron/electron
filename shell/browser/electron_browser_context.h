@@ -16,12 +16,12 @@
 #include "base/memory/weak_ptr.h"
 #include "content/public/browser/browser_context.h"
 #include "content/public/browser/media_stream_request.h"
+#include "electron/shell/common/electron_permission_type.h"
 #include "mojo/public/cpp/bindings/remote.h"
 #include "services/network/public/cpp/url_loader_factory_builder.h"
 #include "services/network/public/mojom/network_context.mojom.h"
 #include "services/network/public/mojom/ssl_config.mojom.h"
 #include "services/network/public/mojom/url_loader_factory.mojom.h"
-#include "third_party/blink/public/common/permissions/permission_utils.h"
 
 class PrefService;
 class ValueMapPrefStore;
@@ -102,7 +102,12 @@ class ElectronBrowserContext : public content::BrowserContext {
   InterceptState* intercept_state() const { return intercept_state_.get(); }
   void InterceptedProtocolsChanged();
   scoped_refptr<network::SharedURLLoaderFactory> InterceptURLLoaderFactory(
-      scoped_refptr<network::SharedURLLoaderFactory> factory);
+      mojo::PendingRemote<network::mojom::URLLoaderFactory> factory);
+
+  // The net module's factory for file: URLs. Interception is decided per
+  // request, so one factory serves every request in this context.
+  [[nodiscard]] scoped_refptr<network::SharedURLLoaderFactory>
+  GetFileURLLoaderFactory();
 
   base::WeakPtr<ElectronBrowserContext> GetWeakPtr() {
     return weak_factory_.GetWeakPtr();
@@ -135,8 +140,6 @@ class ElectronBrowserContext : public content::BrowserContext {
   content::ClientHintsControllerDelegate* GetClientHintsControllerDelegate()
       override;
   content::StorageNotificationService* GetStorageNotificationService() override;
-  content::ReduceAcceptLanguageControllerDelegate*
-  GetReduceAcceptLanguageControllerDelegate() override;
   content::FileSystemAccessPermissionContext*
   GetFileSystemAccessPermissionContext() override;
 
@@ -158,7 +161,8 @@ class ElectronBrowserContext : public content::BrowserContext {
 
   bool ChooseDisplayMediaDevice(const content::MediaStreamRequest& request,
                                 content::MediaResponseCallback callback);
-  void SetDisplayMediaRequestHandler(DisplayMediaRequestHandler handler);
+  void SetDisplayMediaRequestHandler(DisplayMediaRequestHandler handler,
+                                     bool use_system_picker);
 
   ~ElectronBrowserContext() override;
 
@@ -166,24 +170,24 @@ class ElectronBrowserContext : public content::BrowserContext {
   // To be used in place of ObjectPermissionContextBase::GrantObjectPermission.
   void GrantDevicePermission(const url::Origin& origin,
                              const base::Value& device,
-                             blink::PermissionType permissionType);
+                             PermissionType permission_type);
 
   // Revokes |origin| access to |device|.
   // To be used in place of ObjectPermissionContextBase::RevokeObjectPermission.
   void RevokeDevicePermission(const url::Origin& origin,
                               const base::Value& device,
-                              blink::PermissionType permission_type);
+                              PermissionType permission_type);
 
   // Returns the list of devices that |origin| has been granted permission to
   // access. To be used in place of
   // ObjectPermissionContextBase::GetGrantedObjects.
   bool CheckDevicePermission(const url::Origin& origin,
                              const base::Value& device,
-                             blink::PermissionType permissionType);
+                             PermissionType permission_type);
 
  private:
   using DevicePermissionMap = std::map<
-      blink::PermissionType,
+      PermissionType,
       std::map<url::Origin, std::vector<std::unique_ptr<base::Value>>>>;
 
   using PartitionOrPath =
@@ -231,12 +235,15 @@ class ElectronBrowserContext : public content::BrowserContext {
 
   // Shared URLLoaderFactory.
   scoped_refptr<content::ReconnectableURLLoaderFactory> url_loader_factory_;
+  // Created on first use by GetFileURLLoaderFactory().
+  scoped_refptr<network::SharedURLLoaderFactory> file_url_loader_factory_;
   scoped_refptr<InterceptState> intercept_state_;
 
   network::mojom::SSLConfigPtr ssl_config_;
   mojo::Remote<network::mojom::SSLConfigClient> ssl_config_client_;
 
   DisplayMediaRequestHandler display_media_request_handler_;
+  bool use_system_picker_ = false;
 
   // In-memory cache that holds objects that have been granted permissions.
   DevicePermissionMap granted_devices_;

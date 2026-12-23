@@ -14,6 +14,7 @@ import {
   type MessageBoxOptions
 } from 'electron/main';
 
+import * as dbus from 'dbus-native';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { WebSocket, WebSocketServer } from 'ws';
 
@@ -26,6 +27,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { setTimeout } from 'node:timers/promises';
 import * as url from 'node:url';
+import { promisify } from 'node:util';
 
 import { emittedUntil } from './lib/events-helpers.ts';
 import { withTempDirectory } from './lib/fs-helpers.ts';
@@ -34,6 +36,7 @@ import {
   ifdescribe,
   defer,
   focusWebContents,
+  getSpecTimeout,
   itremote,
   listen,
   spawnAndWait,
@@ -566,6 +569,52 @@ describe('web security', () => {
   });
 });
 
+describe('WebAssembly traps', () => {
+  // The fixture runs the module in a separate app so a regression shows up as
+  // a crashed process rather than taking down the spec runner.
+  const runWasmTrapFixture = async (mode: string, ...args: string[]) => {
+    const appPath = path.join(fixturesPath, 'apps', 'wasm-trap', 'main.js');
+    const timeout = getSpecTimeout() - 5_000;
+    const result = await spawnAndWait(process.execPath, [appPath, mode, ...args], { timeout });
+    const resultLine = result.stdout.split(/\r?\n/).find((line) => line.startsWith('RESULT '));
+    return { ...result, resultLine };
+  };
+
+  const places = {
+    main: 'the main process',
+    sandboxed: 'a sandboxed renderer',
+    unsandboxed: 'an unsandboxed renderer'
+  };
+  for (const [mode, where] of Object.entries(places)) {
+    it(`throws a catchable RuntimeError for an out-of-bounds access in ${where}`, async () => {
+      const { code, signal, stderr, resultLine } = await runWasmTrapFixture(mode);
+      expect(resultLine, `code ${code} signal ${signal} stderr ${stderr}`).toBe(
+        'RESULT caught RuntimeError: memory access out of bounds'
+      );
+    });
+  }
+
+  ifit(process.platform === 'linux')(
+    'throws a catchable RuntimeError in the main process after crashReporter.start()',
+    async () => {
+      const crashesDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'electron-wasm-trap-'));
+      defer(() => fs.promises.rm(crashesDir, { recursive: true, force: true }));
+      const { code, signal, stderr, resultLine } = await runWasmTrapFixture('main-crash-reporter', crashesDir);
+      // The Crashpad handler is a separate process, so give it a moment to
+      // finish writing a dump if the trap reached it.
+      await setTimeout(1000);
+      const dumps = ['completed', 'new', 'pending'].flatMap((dir) => {
+        const dirPath = path.join(crashesDir, dir);
+        return fs.existsSync(dirPath) ? fs.readdirSync(dirPath).filter((file) => file.endsWith('.dmp')) : [];
+      });
+      expect(resultLine, `code ${code} signal ${signal} stderr ${stderr}`).toBe(
+        'RESULT caught RuntimeError: memory access out of bounds'
+      );
+      expect(dumps).toEqual([]);
+    }
+  );
+});
+
 describe('command line switches', () => {
   let appProcess: ChildProcess.ChildProcessWithoutNullStreams | undefined;
   afterEach(() => {
@@ -694,8 +743,73 @@ describe('command line switches', () => {
         NodeJS.ReadableStream
       ];
       const pipe = new PipeTransport(stdio[3], stdio[4]);
+      const response = new Promise((resolve) => {
+        pipe.onmessage = resolve;
+      });
+      const exited = once(appProcess, 'exit');
+      // 'close' comes after the pipes have been drained, so a reply that was
+      // written is seen first.
+      const closed = once(appProcess, 'close').then(() => null);
       pipe.send({ id: 1, method: 'Browser.close', params: {} });
-      await once(appProcess, 'exit');
+      // As in Chrome, the reply is best-effort: the pipe can be shut down
+      // before it has been written, and then the client only sees EOF.
+      const reply = await Promise.race([response, closed]);
+      if (reply !== null) expect(reply).toEqual({ id: 1, result: {} });
+      await exited;
+    });
+    it('should handle Browser window commands for a target', async () => {
+      const rc = await startRemoteControlApp(['--remote-debugging-pipe'], {
+        stdio: ['pipe', 'pipe', 'pipe', 'pipe', 'pipe']
+      });
+      const stdio = rc.process.stdio as unknown as [
+        NodeJS.WritableStream,
+        NodeJS.ReadableStream,
+        NodeJS.ReadableStream,
+        NodeJS.WritableStream,
+        NodeJS.ReadableStream
+      ];
+      const pipe = new PipeTransport(stdio[3], stdio[4]);
+      const pending = new Map<number, (message: any) => void>();
+      pipe.onmessage = (message: any) => {
+        pending.get(message.id)?.(message);
+        pending.delete(message.id);
+      };
+      let lastId = 0;
+      const send = (method: string, params: object = {}) =>
+        new Promise<any>((resolve) => {
+          const id = ++lastId;
+          pending.set(id, resolve);
+          pipe.send({ id, method, params });
+        });
+
+      const windowId = await rc.remotely(async () => {
+        const { BrowserWindow } = require('electron');
+        const w = new BrowserWindow({ show: false });
+        await w.loadURL('about:blank');
+        return w.id;
+      });
+
+      // This session is attached to the browser target, which has no window.
+      const { error } = await send('Browser.getWindowForTarget');
+      expect(error.message).toBe('No web contents in the target');
+
+      // ChromeDriver passes the page's targetId instead.
+      const { targetInfos } = (await send('Target.getTargets')).result;
+      const page = targetInfos.find((info: any) => info.type === 'page');
+      const { result } = await send('Browser.getWindowForTarget', { targetId: page.targetId });
+      expect(result.windowId).toBe(windowId);
+
+      const setBounds = await send('Browser.setWindowBounds', { windowId, bounds: { width: 320, height: 240 } });
+      expect(setBounds.result).toEqual({});
+      const size = await rc.remotely((id: number) => {
+        return require('electron').BrowserWindow.fromId(id).getSize();
+      }, windowId);
+      expect(size).toEqual([320, 240]);
+      const { bounds } = (await send('Browser.getWindowBounds', { windowId })).result;
+      expect(bounds).toMatchObject({ width: 320, height: 240, windowState: 'normal' });
+
+      const notFound = await send('Browser.getWindowBounds', { windowId: windowId + 1000 });
+      expect(notFound.error.message).toBe('Browser window not found');
     });
   });
 
@@ -896,6 +1010,74 @@ describe('command line switches', () => {
       const sessionB = await clientB.attachToPage();
       await waitUntil(async () => (await innerSize(clientB, sessionB)) === originalSize);
       clientB.socket.close();
+    });
+
+    it('should handle Browser window commands', async () => {
+      const appPath = path.join(fixturesPath, 'apps', 'remote-debugging-emulation');
+      appProcess = ChildProcess.spawn(process.execPath, [appPath, '--remote-debugging-port=0']);
+
+      let stderr = '';
+      const browserWsUrl = await new Promise<string>((resolve, reject) => {
+        appProcess!.stderr.on('data', (data: Buffer) => {
+          stderr += data.toString();
+          const m = /DevTools listening on (ws:\/\/\S+)/.exec(stderr);
+          if (m) {
+            appProcess!.stderr.removeAllListeners('data');
+            resolve(m[1]);
+          }
+        });
+        appProcess!.on('exit', () =>
+          reject(new Error(`Process exited before DevTools URL was found. stderr: ${stderr}`))
+        );
+      });
+
+      const socket = new WebSocket(browserWsUrl);
+      await once(socket, 'open');
+      defer(() => socket.close());
+      let nextId = 1;
+      const pending = new Map<number, (message: any) => void>();
+      socket.on('message', (data) => {
+        const message = JSON.parse(data.toString());
+        pending.get(message.id)?.(message);
+        pending.delete(message.id);
+      });
+      const send = (method: string, params: unknown = {}, sessionId?: string) =>
+        new Promise<any>((resolve) => {
+          const id = nextId++;
+          pending.set(id, resolve);
+          socket.send(JSON.stringify({ id, method, params, sessionId }));
+        });
+
+      // The window may not exist yet when the DevTools server comes up.
+      let page: any;
+      await waitUntil(async () => {
+        const { targetInfos } = (await send('Target.getTargets')).result;
+        page = targetInfos.find((target: any) => target.type === 'page');
+        return page !== undefined;
+      });
+      const { sessionId } = (await send('Target.attachToTarget', { targetId: page.targetId, flatten: true })).result;
+
+      // Without a targetId, the command applies to the session's own target.
+      const forTarget = await send('Browser.getWindowForTarget', {}, sessionId);
+      expect(forTarget.sessionId).toBe(sessionId);
+      const { windowId } = forTarget.result;
+      expect(forTarget.result.bounds).toMatchObject({ windowState: 'normal' });
+
+      const unknownTarget = await send('Browser.getWindowForTarget', { targetId: 'unknown' });
+      expect(unknownTarget.error.message).toBe('No target with given id');
+
+      const setBounds = await send('Browser.setWindowBounds', { windowId, bounds: { width: 500, height: 300 } });
+      expect(setBounds.result).toEqual({});
+      const { bounds } = (await send('Browser.getWindowBounds', { windowId })).result;
+      expect(bounds).toMatchObject({ width: 500, height: 300, windowState: 'normal' });
+
+      const combined = await send('Browser.setWindowBounds', {
+        windowId,
+        bounds: { width: 500, windowState: 'maximized' }
+      });
+      expect(combined.error.message).toBe(
+        "The 'minimized', 'maximized' and 'fullscreen' states cannot be combined with 'left', 'top', 'width' or 'height'"
+      );
     });
   });
 
@@ -2232,6 +2414,376 @@ describe('chromium features', () => {
     });
   });
 
+  // Picks a directory for a webkitdirectory <input type=file> through the
+  // mock xdg-desktop-portal FileChooser that script/dbus_mock.py hosts on the
+  // fake session bus. A pick succeeds with the URIs queued through
+  // QueueResponse; with nothing queued the mock cancels it.
+  ifdescribe(
+    process.platform === 'linux' &&
+      process.arch !== 'ia32' &&
+      !process.arch.startsWith('arm') &&
+      !!process.env.DBUS_SESSION_BUS_ADDRESS
+  )('webkitdirectory input (Linux portal)', { tags: ['serial'] }, () => {
+    let bus: any;
+    let getCalls: () => Promise<any[]>;
+    let clearCalls: () => Promise<void>;
+    let queueResponse: (uris: string[]) => Promise<void>;
+    let clearQueuedResponses: () => Promise<void>;
+
+    beforeAll(async () => {
+      bus = dbus.sessionBus();
+      const service = bus.getService('org.freedesktop.portal.Desktop');
+      const getInterface = promisify(service.getInterface.bind(service));
+      const mock: any = await getInterface('/org/freedesktop/portal/desktop', 'org.freedesktop.DBus.Mock');
+      getCalls = promisify(mock.GetCalls.bind(mock));
+      clearCalls = promisify(mock.ClearCalls.bind(mock));
+      queueResponse = promisify(mock.QueueResponse.bind(mock));
+      clearQueuedResponses = promisify(mock.ClearQueuedResponses.bind(mock));
+    });
+
+    afterAll(() => {
+      bus?.connection.end();
+    });
+
+    beforeEach(async () => {
+      await clearCalls();
+    });
+
+    afterEach(closeAllWindows);
+
+    // A call is [timestamp, methodName, [parent_window, title, options]];
+    // args and dict values are [signature, [value]] variant pairs.
+    const getLoggedOptions = (call: any) => {
+      const options: Record<string, any> = {};
+      for (const entry of call[2][2][1][0]) {
+        options[entry[0]] = entry[1][1][0];
+      }
+      return options;
+    };
+
+    it('lists the files in the picked directory', async () => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'portal-picker-'));
+      defer(() => fs.rmSync(dir, { recursive: true, force: true }));
+      const picked = path.join(dir, 'picked-dir');
+      fs.mkdirSync(path.join(picked, 'nested'), { recursive: true });
+      fs.writeFileSync(path.join(picked, 'a.txt'), 'a');
+      fs.writeFileSync(path.join(picked, 'nested', 'b.txt'), 'b');
+      // Whatever the test leaves unanswered is dropped so it cannot answer
+      // a later pick.
+      defer(() => clearQueuedResponses());
+      await queueResponse([url.pathToFileURL(picked).href]);
+
+      const w = new BrowserWindow({
+        show: false,
+        webPreferences: { session: session.fromPartition(`portal-picker-${Math.random()}`) }
+      });
+      await w.loadFile(path.join(fixturesPath, 'pages', 'blank.html'));
+      // Clicks a new webkitdirectory input with a user gesture and resolves
+      // with the relative path and text of each file it was given.
+      const files = await w.webContents.executeJavaScript(
+        `new Promise((resolve) => {
+          const input = document.createElement('input');
+          input.type = 'file';
+          input.setAttribute('webkitdirectory', '');
+          input.onchange = async () => {
+            resolve(await Promise.all(Array.from(input.files, async (file) => ({
+              name: file.name,
+              relativePath: file.webkitRelativePath,
+              text: await file.text()
+            }))));
+          };
+          input.oncancel = () => resolve(null);
+          document.body.appendChild(input);
+          input.click();
+        })`,
+        true
+      );
+      expect(files.map((file: any) => file.relativePath).sort()).toEqual([
+        'picked-dir/a.txt',
+        'picked-dir/nested/b.txt'
+      ]);
+      expect(files.find((file: any) => file.name === 'b.txt')?.text).toBe('b');
+
+      const calls = (await getCalls()).filter((call) => call[1] === 'OpenFile');
+      expect(calls).toHaveLength(1);
+      expect(getLoggedOptions(calls[0]).directory).toBe(true);
+    });
+  });
+
+  // Drives <input type=file> and the File System Access pickers against the
+  // mock xdg-desktop-portal FileChooser that script/dbus_mock.py hosts on the
+  // fake session bus. A pick succeeds with the URIs queued through
+  // QueueResponse; with nothing queued the mock cancels it.
+  ifdescribe(
+    process.platform === 'linux' &&
+      process.arch !== 'ia32' &&
+      !process.arch.startsWith('arm') &&
+      !!process.env.DBUS_SESSION_BUS_ADDRESS
+  )('file pickers (Linux portal)', { tags: ['serial'] }, () => {
+    let bus: any;
+    let getCalls: () => Promise<any[]>;
+    let clearCalls: () => Promise<void>;
+    let queueResponse: (uris: string[]) => Promise<void>;
+    let clearQueuedResponses: () => Promise<void>;
+
+    beforeAll(async () => {
+      bus = dbus.sessionBus();
+      const service = bus.getService('org.freedesktop.portal.Desktop');
+      const getInterface = promisify(service.getInterface.bind(service));
+      const mock: any = await getInterface('/org/freedesktop/portal/desktop', 'org.freedesktop.DBus.Mock');
+      getCalls = promisify(mock.GetCalls.bind(mock));
+      clearCalls = promisify(mock.ClearCalls.bind(mock));
+      queueResponse = promisify(mock.QueueResponse.bind(mock));
+      clearQueuedResponses = promisify(mock.ClearQueuedResponses.bind(mock));
+    });
+
+    afterAll(() => {
+      bus?.connection.end();
+    });
+
+    beforeEach(async () => {
+      await clearCalls();
+    });
+
+    afterEach(closeAllWindows);
+
+    // Makes the next portal request succeed with these paths. Whatever a
+    // test leaves unanswered is dropped so it cannot answer the next test.
+    const queuePick = async (...paths: string[]) => {
+      defer(() => clearQueuedResponses());
+      await queueResponse(paths.map((p) => url.pathToFileURL(p).href));
+    };
+
+    const makeTempDir = () => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'portal-picker-'));
+      defer(() => fs.rmSync(dir, { recursive: true, force: true }));
+      return dir;
+    };
+
+    // A call is [timestamp, methodName, [parent_window, title, options]];
+    // args and dict values are [signature, [value]] variant pairs.
+    const getLoggedOptions = (call: any) => {
+      const options: Record<string, any> = {};
+      for (const entry of call[2][2][1][0]) {
+        options[entry[0]] = entry[1][1][0];
+      }
+      return options;
+    };
+
+    // current_folder is an 'ay' (null-terminated byte array).
+    const getCurrentFolder = (options: Record<string, any>) => {
+      const bytes = Buffer.from(options.current_folder);
+      const nul = bytes.indexOf(0);
+      return path.resolve(bytes.toString('utf8', 0, nul === -1 ? bytes.length : nul));
+    };
+
+    const getPortalCalls = async (method: string) => (await getCalls()).filter((call) => call[1] === method);
+
+    const loadPage = async () => {
+      const w = new BrowserWindow({
+        show: false,
+        webPreferences: { session: session.fromPartition(`portal-picker-${Math.random()}`) }
+      });
+      await w.loadFile(path.join(fixturesPath, 'pages', 'blank.html'));
+      return w;
+    };
+
+    describe('<input type=file>', () => {
+      // Clicks a new file input with a user gesture and resolves with the
+      // name, relative path and text of each file it was given, or null if
+      // the pick was cancelled.
+      const pickWithInput = (w: BrowserWindow, attributes: Record<string, string> = {}) =>
+        w.webContents.executeJavaScript(
+          `new Promise((resolve) => {
+            const input = document.createElement('input');
+            input.type = 'file';
+            for (const [name, value] of Object.entries(${JSON.stringify(attributes)})) {
+              input.setAttribute(name, value);
+            }
+            input.onchange = async () => {
+              resolve(await Promise.all(Array.from(input.files, async (file) => ({
+                name: file.name,
+                relativePath: file.webkitRelativePath,
+                text: await file.text()
+              }))));
+            };
+            input.oncancel = () => resolve(null);
+            document.body.appendChild(input);
+            input.click();
+          })`,
+          true
+        );
+
+      it('reads the file picked through the portal', async () => {
+        const dir = makeTempDir();
+        const file = path.join(dir, 'picked.txt');
+        fs.writeFileSync(file, 'picked through the portal');
+        await queuePick(file);
+
+        const w = await loadPage();
+        expect(await pickWithInput(w)).toEqual([
+          { name: 'picked.txt', relativePath: '', text: 'picked through the portal' }
+        ]);
+
+        const calls = await getPortalCalls('OpenFile');
+        expect(calls).toHaveLength(1);
+        const options = getLoggedOptions(calls[0]);
+        expect(options.multiple).toBeFalsy();
+        expect(options.directory).toBeFalsy();
+      });
+
+      it('resolves to no files when the pick is cancelled', async () => {
+        const w = await loadPage();
+        expect(await pickWithInput(w)).toBeNull();
+        expect(await getPortalCalls('OpenFile')).toHaveLength(1);
+      });
+
+      it('reads every file picked for a multiple input', async () => {
+        const dir = makeTempDir();
+        const first = path.join(dir, 'first.txt');
+        const second = path.join(dir, 'second.txt');
+        fs.writeFileSync(first, 'one');
+        fs.writeFileSync(second, 'two');
+        await queuePick(first, second);
+
+        const w = await loadPage();
+        const files = await pickWithInput(w, { multiple: '' });
+        expect(files).toHaveLength(2);
+        expect(files).toEqual(
+          expect.arrayContaining([
+            { name: 'first.txt', relativePath: '', text: 'one' },
+            { name: 'second.txt', relativePath: '', text: 'two' }
+          ])
+        );
+
+        const calls = await getPortalCalls('OpenFile');
+        expect(calls).toHaveLength(1);
+        expect(getLoggedOptions(calls[0]).multiple).toBe(true);
+      });
+
+      it('sends the accept types as portal filters', async () => {
+        const dir = makeTempDir();
+        const file = path.join(dir, 'notes.txt');
+        fs.writeFileSync(file, 'filtered');
+        await queuePick(file);
+
+        const w = await loadPage();
+        expect(await pickWithInput(w, { accept: '.txt,image/png' })).toEqual([
+          { name: 'notes.txt', relativePath: '', text: 'filtered' }
+        ]);
+
+        const calls = await getPortalCalls('OpenFile');
+        expect(calls).toHaveLength(1);
+        // Filters are a(sa(us)): a name and its (type, glob) patterns, where
+        // type 0 is a glob. Chromium adds an "All Files" filter after them.
+        // The name lists the patterns after the description
+        // (https://chromium-review.googlesource.com/c/chromium/src/+/8866586).
+        const options = getLoggedOptions(calls[0]);
+        const customFilter = [
+          'Custom Files (*.png, *.txt)',
+          [
+            [0, '*.[pP][nN][gG]'],
+            [0, '*.[tT][xX][tT]']
+          ]
+        ];
+        expect(options.filters).toEqual([customFilter, ['All Files', [[0, '*.*']]]]);
+        expect(options.current_filter).toEqual(customFilter);
+      });
+    });
+
+    describe('File System Access pickers', () => {
+      it('showOpenFilePicker() returns a handle to the picked file', async () => {
+        const dir = makeTempDir();
+        const file = path.join(dir, 'open.txt');
+        fs.writeFileSync(file, 'opened through the portal');
+        await queuePick(file);
+
+        const w = await loadPage();
+        const result = await w.webContents.executeJavaScript(
+          `showOpenFilePicker({ id: 'notes', startIn: 'documents' }).then(async ([handle]) => {
+            const file = await handle.getFile();
+            return { kind: handle.kind, name: handle.name, text: await file.text() };
+          })`,
+          true
+        );
+        expect(result).toEqual({ kind: 'file', name: 'open.txt', text: 'opened through the portal' });
+
+        const calls = await getPortalCalls('OpenFile');
+        expect(calls).toHaveLength(1);
+        // startIn falls back to the home directory when the well-known
+        // directory does not exist.
+        expect([app.getPath('documents'), app.getPath('home')]).toContain(getCurrentFolder(getLoggedOptions(calls[0])));
+      });
+
+      it('showOpenFilePicker() starts in the directory last picked for the same id', async () => {
+        const dir = makeTempDir();
+        const file = path.join(dir, 'first.txt');
+        fs.writeFileSync(file, 'first');
+
+        const w = await loadPage();
+        const pick = () =>
+          w.webContents.executeJavaScript(
+            `showOpenFilePicker({ id: 'notes' }).then(([handle]) => handle.name, (error) => error.name)`,
+            true
+          );
+        await queuePick(file);
+        expect(await pick()).toBe('first.txt');
+        expect(await pick()).toBe('AbortError');
+
+        const calls = await getPortalCalls('OpenFile');
+        expect(calls).toHaveLength(2);
+        expect(getCurrentFolder(getLoggedOptions(calls[1]))).toBe(dir);
+      });
+
+      it('showSaveFilePicker() returns a handle that writes to the picked file', async () => {
+        const dir = makeTempDir();
+        const file = path.join(dir, 'saved.txt');
+        await queuePick(file);
+
+        const w = await loadPage();
+        const name = await w.webContents.executeJavaScript(
+          `showSaveFilePicker({ suggestedName: 'suggested.txt' }).then(async (handle) => {
+            const writable = await handle.createWritable();
+            await writable.write('written through the portal');
+            await writable.close();
+            return handle.name;
+          })`,
+          true
+        );
+        expect(name).toBe('saved.txt');
+        expect(fs.readFileSync(file, 'utf8')).toBe('written through the portal');
+
+        const calls = await getPortalCalls('SaveFile');
+        expect(calls).toHaveLength(1);
+        expect(getLoggedOptions(calls[0]).current_name).toBe('suggested.txt');
+      });
+
+      it('showDirectoryPicker() returns a handle to the picked directory', async () => {
+        const dir = makeTempDir();
+        const picked = path.join(dir, 'picked-dir');
+        fs.mkdirSync(picked);
+        fs.writeFileSync(path.join(picked, 'a.txt'), 'a');
+        fs.writeFileSync(path.join(picked, 'b.txt'), 'b');
+        await queuePick(picked);
+
+        const w = await loadPage();
+        const result = await w.webContents.executeJavaScript(
+          `showDirectoryPicker().then(async (handle) => {
+            const names = [];
+            for await (const name of handle.keys()) names.push(name);
+            return { kind: handle.kind, name: handle.name, entries: names.sort() };
+          })`,
+          true
+        );
+        expect(result).toEqual({ kind: 'directory', name: 'picked-dir', entries: ['a.txt', 'b.txt'] });
+
+        const calls = await getPortalCalls('OpenFile');
+        expect(calls).toHaveLength(1);
+        expect(getLoggedOptions(calls[0]).directory).toBe(true);
+      });
+    });
+  });
+
   describe('web workers', () => {
     let appProcess: ChildProcess.ChildProcessWithoutNullStreams | undefined;
 
@@ -2408,12 +2960,15 @@ describe('chromium features', () => {
       }));
 
       await w.loadURL(`file://${fixturesPath}/pages/blank.html`);
-      const childCreated = once(app, 'browser-window-created') as Promise<[any, BrowserWindow]>;
-      w.webContents.executeJavaScript(
+      const childLoaded = new Promise<BrowserWindow>((resolve) => {
+        app.once('browser-window-created', (_event, child) => {
+          child.webContents.once('did-finish-load', () => resolve(child));
+        });
+      });
+      await w.webContents.executeJavaScript(
         `window.open(${JSON.stringify(`file://${fixturesPath}/pages/blank.html`)}); void 0;`
       );
-      const [, child] = await childCreated;
-      await once(child.webContents, 'did-finish-load');
+      const child = await childLoaded;
 
       const data = await child.webContents.executeJavaScript(`
         const worker = new Worker('../workers/worker_node.js');
@@ -2455,12 +3010,15 @@ describe('chromium features', () => {
       `);
       expect(parentData).toBe('undefined undefined undefined undefined');
 
-      const childCreated = once(app, 'browser-window-created') as Promise<[any, BrowserWindow]>;
-      w.webContents.executeJavaScript(
+      const childLoaded = new Promise<BrowserWindow>((resolve) => {
+        app.once('browser-window-created', (_event, child) => {
+          child.webContents.once('did-finish-load', () => resolve(child));
+        });
+      });
+      await w.webContents.executeJavaScript(
         `window.open(${JSON.stringify(`file://${fixturesPath}/pages/blank.html`)}); void 0;`
       );
-      const [, child] = await childCreated;
-      await once(child.webContents, 'did-finish-load');
+      const child = await childLoaded;
 
       // Child's workers should have node integration.
       const childData = await child.webContents.executeJavaScript(`
@@ -2552,6 +3110,24 @@ describe('chromium features', () => {
         `);
         expect(data).toBe('undefined undefined undefined undefined');
       });
+
+      it('works with --enable-experimental-web-platform-features', async () => {
+        const appPath = path.join(fixturesPath, 'apps', 'shared-worker-experimental-features');
+        const args = [appPath];
+        if (process.platform === 'darwin') args.push('--use-mock-keychain');
+        appProcess = ChildProcess.spawn(process.execPath, args);
+        defer(() => {
+          if (appProcess?.pid) appProcess.kill();
+        });
+
+        let output = '';
+        appProcess.stdout.on('data', (data) => {
+          output += data;
+        });
+        const [code] = await once(appProcess, 'close');
+        expect(output).toContain('title: hello');
+        expect(code).toBe(0);
+      });
     });
   });
 
@@ -2591,11 +3167,13 @@ describe('chromium features', () => {
 
           const loadPromise = once(w.webContents, 'did-finish-load');
 
-          w.webContents.executeJavaScript(`
+          w.webContents
+            .executeJavaScript(`
             const form = document.querySelector('form')
             form.action = '${serverUrl}';
             form.submit();
-          `);
+          `)
+            .catch(() => {});
 
           await loadPromise;
 
@@ -2615,7 +3193,7 @@ describe('chromium features', () => {
 
           const windowCreatedPromise = once(app, 'browser-window-created') as Promise<[any, BrowserWindow]>;
 
-          w.webContents.executeJavaScript(`
+          await w.webContents.executeJavaScript(`
             const form = document.querySelector('form')
             form.action = '${serverUrl}';
             form.target = '_blank';
@@ -2632,6 +3210,13 @@ describe('chromium features', () => {
   });
 
   describe('window.open', () => {
+    const waitForPopupLoad = () =>
+      new Promise<WebContents>((resolve) => {
+        app.once('browser-window-created', (_event, win) => {
+          win.webContents.once('did-finish-load', () => resolve(win.webContents));
+        });
+      });
+
     for (const show of [true, false]) {
       it(`shows the child regardless of parent visibility when parent {show=${show}}`, async () => {
         const w = new BrowserWindow({ show });
@@ -2656,11 +3241,12 @@ describe('chromium features', () => {
 
     it('is always resizable', async () => {
       const w = new BrowserWindow({ show: false });
-      w.loadFile(path.resolve(import.meta.dirname, 'fixtures', 'blank.html'));
-      w.webContents.executeJavaScript(`
+      await w.loadFile(path.resolve(import.meta.dirname, 'fixtures', 'blank.html'));
+      const created = once(app, 'browser-window-created') as Promise<[any, BrowserWindow]>;
+      await w.webContents.executeJavaScript(`
         { b = window.open('about:blank', '', 'resizable=no,show=no'); null }
       `);
-      const [, popup] = (await once(app, 'browser-window-created')) as [any, BrowserWindow];
+      const [, popup] = await created;
       expect(popup.isResizable()).toBe(true);
     });
 
@@ -2692,22 +3278,24 @@ describe('chromium features', () => {
       // NB. webSecurity is disabled because native window.open() is not
       // allowed to load devtools:// URLs.
       const w = new BrowserWindow({ show: false, webPreferences: { nodeIntegration: true, webSecurity: false } });
-      w.loadURL('about:blank');
-      w.webContents.executeJavaScript(`
+      await w.loadURL('about:blank');
+      const created = once(app, 'web-contents-created') as Promise<[any, WebContents]>;
+      await w.webContents.executeJavaScript(`
         { b = window.open('devtools://devtools/bundled/inspector.html', '', 'nodeIntegration=no,show=no'); null }
       `);
-      const [, contents] = (await once(app, 'web-contents-created')) as [any, WebContents];
+      const [, contents] = await created;
       const typeofProcessGlobal = await contents.executeJavaScript('typeof process');
       expect(typeofProcessGlobal).toBe('undefined');
     });
 
     it('can disable node integration when it is enabled on the parent window', async () => {
       const w = new BrowserWindow({ show: false, webPreferences: { nodeIntegration: true } });
-      w.loadURL('about:blank');
-      w.webContents.executeJavaScript(`
+      await w.loadURL('about:blank');
+      const created = once(app, 'web-contents-created') as Promise<[any, WebContents]>;
+      await w.webContents.executeJavaScript(`
         { b = window.open('about:blank', '', 'nodeIntegration=no,show=no'); null }
       `);
-      const [, contents] = (await once(app, 'web-contents-created')) as [any, WebContents];
+      const [, contents] = await created;
       const typeofProcessGlobal = await contents.executeJavaScript('typeof process');
       expect(typeofProcessGlobal).toBe('undefined');
     });
@@ -2717,21 +3305,26 @@ describe('chromium features', () => {
       'disables JavaScript when it is disabled on the parent window',
       async () => {
         const w = new BrowserWindow({ show: true, webPreferences: { nodeIntegration: true } });
-        w.webContents.loadFile(path.resolve(import.meta.dirname, 'fixtures', 'blank.html'));
+        await w.webContents.loadFile(path.resolve(import.meta.dirname, 'fixtures', 'blank.html'));
         const windowUrl = url.format({
           pathname: `${fixturesPath}/pages/window-no-javascript.html`,
           protocol: 'file',
           slashes: true
         });
-        w.webContents.executeJavaScript(`
+        const created = new Promise<WebContents>((resolve) => {
+          app.once('web-contents-created', (_event, contents) => {
+            contents.once('did-finish-load', () => resolve(contents));
+          });
+        });
+        await w.webContents.executeJavaScript(`
         { b = window.open(${JSON.stringify(windowUrl)}, '', 'javascript=no,show=no'); null }
       `);
-        const [, contents] = (await once(app, 'web-contents-created')) as [any, WebContents];
-        await once(contents, 'did-finish-load');
+        const contents = await created;
         // Click link on page
+        const popupCreated = once(app, 'browser-window-created') as Promise<[any, BrowserWindow]>;
         contents.sendInputEvent({ type: 'mouseDown', clickCount: 1, x: 1, y: 1 });
         contents.sendInputEvent({ type: 'mouseUp', clickCount: 1, x: 1, y: 1 });
-        const [, window] = (await once(app, 'browser-window-created')) as [any, BrowserWindow];
+        const [, window] = await popupCreated;
         const preferences = window.webContents.getLastWebPreferences();
         expect(preferences!.javascript).toBe(false);
       }
@@ -2745,67 +3338,70 @@ describe('chromium features', () => {
         targetURL = `file://${fixturesPath}/pages/base-page.html`;
       }
       const w = new BrowserWindow({ show: false });
-      w.webContents.loadFile(path.resolve(import.meta.dirname, 'fixtures', 'blank.html'));
-      w.webContents.executeJavaScript(`{ b = window.open(${JSON.stringify(targetURL)}); null }`);
-      const [, window] = (await once(app, 'browser-window-created')) as [any, BrowserWindow];
-      await once(window.webContents, 'did-finish-load');
+      await w.webContents.loadFile(path.resolve(import.meta.dirname, 'fixtures', 'blank.html'));
+      const loaded = waitForPopupLoad();
+      await w.webContents.executeJavaScript(`{ b = window.open(${JSON.stringify(targetURL)}); null }`);
+      await loaded;
       expect(await w.webContents.executeJavaScript('b.location.href')).toBe(targetURL);
     });
 
     it('defines a window.location setter', async () => {
       const w = new BrowserWindow({ show: false });
-      w.webContents.loadFile(path.resolve(import.meta.dirname, 'fixtures', 'blank.html'));
-      w.webContents.executeJavaScript('{ b = window.open("about:blank"); null }');
-      const [, { webContents }] = (await once(app, 'browser-window-created')) as [any, BrowserWindow];
-      await once(webContents, 'did-finish-load');
+      await w.webContents.loadFile(path.resolve(import.meta.dirname, 'fixtures', 'blank.html'));
+      const loaded = waitForPopupLoad();
+      await w.webContents.executeJavaScript('{ b = window.open("about:blank"); null }');
+      const webContents = await loaded;
       // When it loads, redirect
-      w.webContents.executeJavaScript(
+      const redirected = once(webContents, 'did-finish-load');
+      await w.webContents.executeJavaScript(
         `{ b.location = ${JSON.stringify(`file://${fixturesPath}/pages/base-page.html`)}; null }`
       );
-      await once(webContents, 'did-finish-load');
+      await redirected;
     });
 
     it('defines a window.location.href setter', async () => {
       const w = new BrowserWindow({ show: false });
-      w.webContents.loadFile(path.resolve(import.meta.dirname, 'fixtures', 'blank.html'));
-      w.webContents.executeJavaScript('{ b = window.open("about:blank"); null }');
-      const [, { webContents }] = (await once(app, 'browser-window-created')) as [any, BrowserWindow];
-      await once(webContents, 'did-finish-load');
+      await w.webContents.loadFile(path.resolve(import.meta.dirname, 'fixtures', 'blank.html'));
+      const loaded = waitForPopupLoad();
+      await w.webContents.executeJavaScript('{ b = window.open("about:blank"); null }');
+      const webContents = await loaded;
       // When it loads, redirect
-      w.webContents.executeJavaScript(
+      const redirected = once(webContents, 'did-finish-load');
+      await w.webContents.executeJavaScript(
         `{ b.location.href = ${JSON.stringify(`file://${fixturesPath}/pages/base-page.html`)}; null }`
       );
-      await once(webContents, 'did-finish-load');
+      await redirected;
     });
 
     it('open a blank page when no URL is specified', async () => {
       const w = new BrowserWindow({ show: false });
-      w.loadURL('about:blank');
-      w.webContents.executeJavaScript('{ b = window.open(); null }');
-      const [, { webContents }] = (await once(app, 'browser-window-created')) as [any, BrowserWindow];
-      await once(webContents, 'did-finish-load');
+      await w.loadURL('about:blank');
+      const loaded = waitForPopupLoad();
+      await w.webContents.executeJavaScript('{ b = window.open(); null }');
+      await loaded;
       expect(await w.webContents.executeJavaScript('b.location.href')).toBe('about:blank');
     });
 
     it('open a blank page when an empty URL is specified', async () => {
       const w = new BrowserWindow({ show: false });
-      w.loadURL('about:blank');
-      w.webContents.executeJavaScript("{ b = window.open(''); null }");
-      const [, { webContents }] = (await once(app, 'browser-window-created')) as [any, BrowserWindow];
-      await once(webContents, 'did-finish-load');
+      await w.loadURL('about:blank');
+      const loaded = waitForPopupLoad();
+      await w.webContents.executeJavaScript("{ b = window.open(''); null }");
+      await loaded;
       expect(await w.webContents.executeJavaScript('b.location.href')).toBe('about:blank');
     });
 
     it('does not throw an exception when the frameName is a built-in object property', async () => {
       const w = new BrowserWindow({ show: false });
-      w.loadURL('about:blank');
-      w.webContents.executeJavaScript("{ b = window.open('', '__proto__'); null }");
-      const frameName = await new Promise((resolve) => {
+      await w.loadURL('about:blank');
+      const frameNamePromise = new Promise((resolve) => {
         w.webContents.setWindowOpenHandler((details) => {
           setImmediate(() => resolve(details.frameName));
           return { action: 'allow' };
         });
       });
+      await w.webContents.executeJavaScript("{ b = window.open('', '__proto__'); null }");
+      const frameName = await frameNamePromise;
       expect(frameName).toBe('__proto__');
     });
 
@@ -2912,10 +3508,14 @@ describe('chromium features', () => {
           }
         }
       }));
-      w.loadURL('about:blank');
-      w.webContents.executeJavaScript('window.child = window.open(); child.opener = null');
-      const [, { webContents }] = await once(app, 'browser-window-created');
-      const [{ message }] = await once(webContents, 'console-message');
+      await w.loadURL('about:blank');
+      const messagePromise = new Promise<string>((resolve) => {
+        app.once('browser-window-created', (_event, win) => {
+          win.webContents.once('console-message', ({ message }) => resolve(message));
+        });
+      });
+      await w.webContents.executeJavaScript('window.child = window.open(); child.opener = null');
+      const message = await messagePromise;
       expect(message).toBe(
         '{"require":"function","module":"object","exports":"object","process":"object","Buffer":"undefined"}'
       );
@@ -3218,7 +3818,7 @@ describe('chromium features', () => {
         true
       );
 
-      expect(result).toBe('Idle detection permission denied');
+      expect(result).toMatch(/Idle detection permission denied/);
     });
   });
 
@@ -3518,14 +4118,15 @@ describe('chromium features', () => {
         await w.loadFile(path.join(fixturesPath, 'pages', 'blank.html'));
 
         const loadIframe = async (allow: string) => {
-          w.webContents.executeJavaScript(`(() => {
+          const frameLoaded = once(w.webContents, 'did-frame-finish-load');
+          await w.webContents.executeJavaScript(`(() => {
             for (const f of document.querySelectorAll('iframe')) f.remove();
             const iframe = document.createElement('iframe');
             iframe.src = ${JSON.stringify(iframeUrl)};
             iframe.allow = ${JSON.stringify(allow)};
             document.body.appendChild(iframe);
           })()`);
-          const [, , frameProcessId, frameRoutingId] = await once(w.webContents, 'did-frame-finish-load');
+          const [, , frameProcessId, frameRoutingId] = await frameLoaded;
           return webFrameMain.fromId(frameProcessId, frameRoutingId)!;
         };
 
@@ -3941,7 +4542,7 @@ describe('chromium features', () => {
         expect(w.webContents.navigationHistory.length()).toBe(1);
 
         const waitCommit = once(w.webContents, 'navigation-entry-committed');
-        w.webContents.executeJavaScript('window.history.pushState({}, "")');
+        await w.webContents.executeJavaScript('window.history.pushState({}, "")');
         await waitCommit;
         // Initial page + pushed state.
         expect(w.webContents.navigationHistory.length()).toBe(2);
@@ -3951,15 +4552,15 @@ describe('chromium features', () => {
     describe('window.history.back', () => {
       it('should not allow sandboxed iframe to modify main frame state', async () => {
         const w = new BrowserWindow({ show: false });
-        w.loadURL('data:text/html,<iframe sandbox="allow-scripts"></iframe>');
         await Promise.all([
+          w.loadURL('data:text/html,<iframe sandbox="allow-scripts"></iframe>'),
           once(w.webContents, 'navigation-entry-committed'),
           once(w.webContents, 'did-frame-navigate'),
           once(w.webContents, 'did-navigate')
         ]);
 
-        w.webContents.executeJavaScript('window.history.pushState(1, "")');
         await Promise.all([
+          w.webContents.executeJavaScript('window.history.pushState(1, "")'),
           once(w.webContents, 'navigation-entry-committed'),
           once(w.webContents, 'did-navigate-in-page')
         ]);
@@ -4195,9 +4796,10 @@ describe('chromium features', () => {
         });
       });
       const w = new BrowserWindow({ show: false });
-      w.loadURL('about:blank');
-      w.webContents.executeJavaScript(`
+      await w.loadURL('about:blank');
+      await w.webContents.executeJavaScript(`
         new WebSocket('ws://127.0.0.1:${port}');
+        null;
       `);
       expect(await finished).toContain('Electron');
     });
@@ -4277,20 +4879,22 @@ describe('chromium features', () => {
 
       it('shows a message box', async () => {
         const w = new BrowserWindow({ show: false });
-        w.loadURL('about:blank');
+        await w.loadURL('about:blank');
         const p = once(w.webContents, '-run-dialog');
-        w.webContents.executeJavaScript('alert("hello")', true);
-        const [info] = await p;
+        const resultPromise = w.webContents.executeJavaScript('alert("hello")', true);
+        const [info, cb] = await p;
         expect(info.frame).toBe(w.webContents.mainFrame);
         expect(info.messageText).toBe('hello');
         expect(info.dialogType).toBe('alert');
+        cb(true, '');
+        await resultPromise;
       });
 
       it('does not crash if a webContents is destroyed while an alert is showing', async () => {
         const w = new BrowserWindow({ show: false });
-        w.loadURL('about:blank');
+        await w.loadURL('about:blank');
         const p = once(w.webContents, '-run-dialog');
-        w.webContents.executeJavaScript('alert("hello")', true);
+        w.webContents.executeJavaScript('alert("hello")', true).catch(() => {});
         await p;
         w.webContents.close();
       });
@@ -4670,6 +5274,137 @@ describe('font fallback', () => {
   });
 });
 
+// Font strings go through Blink's CSS font shorthand parser
+// (CSSParser::ParseFont), which Chromium cherry-picks touch from time to time.
+// See https://github.com/electron/electron/issues/55616: leading whitespace was
+// rejected, so canvas text silently fell back to the default "10px sans-serif".
+// These checks are about parsing and relative metrics, not which system font
+// is installed, so they hold on every platform and CI image.
+describe('canvas font parsing', () => {
+  let w: BrowserWindow;
+  beforeAll(async () => {
+    w = new BrowserWindow({ show: false });
+    await w.loadURL('about:blank');
+  });
+  afterAll(closeAllWindows);
+
+  const cases = [
+    ['24px monospace', '24px monospace'],
+    [' 24px monospace', '24px monospace'],
+    ['\t24px monospace', '24px monospace'],
+    ['  15px sans-serif  ', '15px sans-serif'],
+    ['bold 20PX   SERIF', 'bold 20px serif']
+  ];
+
+  it.each(cases)('CanvasRenderingContext2D.font accepts %j', async (input, expected) => {
+    const font = await w.webContents.executeJavaScript(`{
+      const ctx = document.createElement('canvas').getContext('2d');
+      ctx.font = ${JSON.stringify(input)};
+      ctx.font;
+    }`);
+    expect(font).toBe(expected);
+  });
+
+  it.each(cases)('OffscreenCanvasRenderingContext2D.font accepts %j', async (input, expected) => {
+    const font = await w.webContents.executeJavaScript(`{
+      const ctx = new OffscreenCanvas(1, 1).getContext('2d');
+      ctx.font = ${JSON.stringify(input)};
+      ctx.font;
+    }`);
+    expect(font).toBe(expected);
+  });
+
+  it('OffscreenCanvas in a worker accepts a font with leading whitespace', async () => {
+    const font = await w.webContents.executeJavaScript(`new Promise((resolve) => {
+      const src = "const ctx = new OffscreenCanvas(1, 1).getContext('2d'); ctx.font = ' 24px monospace'; postMessage(ctx.font);";
+      const worker = new Worker(URL.createObjectURL(new Blob([src], { type: 'text/javascript' })));
+      worker.onmessage = (e) => { worker.terminate(); resolve(e.data); };
+    })`);
+    expect(font).toBe('24px monospace');
+  });
+
+  it.each(cases)('document.fonts.check() accepts %j', async (input) => {
+    const result = await w.webContents.executeJavaScript(`{
+      let r;
+      try { r = document.fonts.check(${JSON.stringify(input)}); } catch (e) { r = e.name; }
+      r;
+    }`);
+    expect(result).toBe(true);
+  });
+
+  it('measures text with the size from a font with leading whitespace', async () => {
+    // What users actually saw: xterm.js glyphs drawn at 10px instead of 24px.
+    const widths = await w.webContents.executeJavaScript(`{
+      const ctx = document.createElement('canvas').getContext('2d');
+      const measure = (font) => { ctx.font = '10px sans-serif'; ctx.font = font; return ctx.measureText('MMMMMMMMMM').width; };
+      ({ plain: measure('24px monospace'), spaced: measure(' 24px monospace'), fallback: measure('10px sans-serif') });
+    }`);
+    expect(widths.spaced).toBe(widths.plain);
+    expect(widths.spaced).toBeGreaterThan(widths.fallback);
+  });
+});
+
+// Ahem (spec/fixtures/fonts/Ahem.ttf, from web-platform-tests) draws nearly
+// every glyph as a 1em square with a 1em advance, an 0.8em ascent and an 0.2em
+// descent, so these metrics are exact on every platform whatever fonts the
+// system has installed.
+describe('web font metrics (Ahem)', () => {
+  let w: BrowserWindow;
+  beforeAll(async () => {
+    w = new BrowserWindow({ show: false });
+    await w.loadFile(path.join(fixturesPath, 'fonts', 'ahem.html'));
+    await w.webContents.executeJavaScript("document.fonts.load('20px AhemTest')");
+  });
+  afterAll(closeAllWindows);
+
+  it('loads the @font-face', async () => {
+    const result = await w.webContents.executeJavaScript(`({
+      faces: [...document.fonts].map((f) => [f.family, f.status]),
+      check: document.fonts.check('20px AhemTest')
+    })`);
+    expect(result.faces).toEqual([['AhemTest', 'loaded']]);
+    expect(result.check).toBe(true);
+  });
+
+  it('lays out DOM text with exact Ahem metrics', async () => {
+    const rects = await w.webContents.executeJavaScript(`
+      Object.fromEntries(['s20', 's37', 'fallback'].map((id) => {
+        const { width, height } = document.getElementById(id).getBoundingClientRect();
+        return [id, { width, height }];
+      }))
+    `);
+    expect(rects.s20).toEqual({ width: 80, height: 20 });
+    expect(rects.s37).toEqual({ width: 185, height: 37 });
+    // Same text and size in the system monospace font must not match, or the
+    // assertions above would not prove the web font was used.
+    expect(rects.fallback.width).not.toBe(80);
+  });
+
+  it('measures canvas text with exact Ahem metrics', async () => {
+    const metrics = await w.webContents.executeJavaScript(`{
+      const ctx = document.createElement('canvas').getContext('2d');
+      const measure = (font, text) => {
+        ctx.font = font;
+        const m = ctx.measureText(text);
+        return { width: m.width, ascent: m.fontBoundingBoxAscent, descent: m.fontBoundingBoxDescent };
+      };
+      ({
+        s20: measure('20px AhemTest', 'XXXX'),
+        s37: measure('37px AhemTest', 'XpX X'),
+        spaced: measure(' 20px AhemTest', 'XXXX'),
+        fallback: measure('20px monospace', 'XXXX')
+      });
+    }`);
+    // Canvas widths are summed in single precision (e.g. 79.99993896484375).
+    expect(metrics.s20.width).toBeCloseTo(80, 2);
+    expect(metrics.s20.ascent).toBe(16);
+    expect(metrics.s20.descent).toBe(4);
+    expect(metrics.s37.width).toBeCloseTo(185, 2);
+    expect(metrics.spaced).toEqual(metrics.s20);
+    expect(metrics.fallback.width).not.toBe(80);
+  });
+});
+
 describe('iframe using HTML fullscreen API while window is OS-fullscreened', { tags: ['serial'] }, () => {
   const fullscreenChildHtml = fs.promises.readFile(path.join(fixturesPath, 'pages', 'fullscreen-oopif.html'));
   let w: BrowserWindow;
@@ -4956,7 +5691,7 @@ describe('window.getScreenDetails', () => {
       }
     });
     const screens = await getScreenDetails();
-    expect(screens).toBe('Permission denied.');
+    expect(screens).toBe("Failed to execute 'getScreenDetails' on 'Window': Permission denied.");
   });
 
   it('returns screens when permission is granted', async () => {
@@ -5146,8 +5881,7 @@ describe('paste execCommand', { tags: ['serial'] }, () => {
   const readClipboard = async (w: BrowserWindow) => {
     await focusWebContents(w.webContents);
 
-    // No user gesture: these tests exercise the permission path, and a
-    // gesture on the requesting frame allows paste by itself.
+    // Run without a user gesture, as an ordinary page script would.
     const { focused, text } = await w.webContents.executeJavaScript(
       `
       new Promise((resolve) => {
@@ -5192,179 +5926,19 @@ describe('paste execCommand', { tags: ['serial'] }, () => {
     expect(await clipboard.readText()).toBe(text);
   });
 
-  it('does not execute with default permissions', async () => {
+  it('is not enabled by a permission check handler that allows everything', async () => {
     const w: BrowserWindow = new BrowserWindow({
       webPreferences: {
-        enableDeprecatedPaste: true,
         session: ses
       }
     });
     await w.loadFile(path.join(fixturesPath, 'pages', 'blank.html'));
-    const text = 'Sync Clipboard Disabled by default permissions';
+    ses.setPermissionCheckHandler(() => true);
+    const text = 'Sync Clipboard Disabled with permissive check handler';
     await clipboard.writeText(text);
     const paste = await readClipboard(w);
     expect(paste).toHaveLength(0);
     expect(await clipboard.readText()).toBe(text);
-  });
-
-  it('does not execute with permission denied', async () => {
-    const w: BrowserWindow = new BrowserWindow({
-      webPreferences: {
-        enableDeprecatedPaste: true,
-        session: ses
-      }
-    });
-    await w.loadFile(path.join(fixturesPath, 'pages', 'blank.html'));
-    ses.setPermissionCheckHandler((webContents, permission) => {
-      if (permission === 'deprecated-sync-clipboard-read') {
-        return false;
-      }
-      return true;
-    });
-    const text = 'Sync Clipboard Disabled by permission denied';
-    await clipboard.writeText(text);
-    const paste = await readClipboard(w);
-    expect(paste).toHaveLength(0);
-    expect(await clipboard.readText()).toBe(text);
-  });
-
-  it('can trigger paste event when permission is granted', async () => {
-    const w: BrowserWindow = new BrowserWindow({
-      webPreferences: {
-        enableDeprecatedPaste: true,
-        session: ses
-      }
-    });
-    await w.loadFile(path.join(fixturesPath, 'pages', 'blank.html'));
-    ses.setPermissionCheckHandler((webContents, permission) => {
-      if (permission === 'deprecated-sync-clipboard-read') {
-        return true;
-      }
-      return false;
-    });
-    const text = 'Sync Clipboard Test';
-    await clipboard.writeText(text);
-    const paste = await readClipboard(w);
-    expect(paste).toBe(text);
-  });
-
-  it('can trigger paste event when permission is granted for child windows', async () => {
-    const w: BrowserWindow = new BrowserWindow({
-      webPreferences: {
-        session: ses
-      }
-    });
-    await w.loadFile(path.join(fixturesPath, 'pages', 'blank.html'));
-    w.webContents.setWindowOpenHandler((details) => {
-      if (details.url === 'about:blank') {
-        return {
-          action: 'allow',
-          overrideBrowserWindowOptions: {
-            webPreferences: {
-              enableDeprecatedPaste: true,
-              session: ses
-            }
-          }
-        };
-      } else {
-        return {
-          action: 'deny'
-        };
-      }
-    });
-    ses.setPermissionCheckHandler((webContents, permission, requestingOrigin, details) => {
-      if (
-        requestingOrigin === `${webContents?.opener?.origin}/` &&
-        details.requestingUrl === 'about:blank' &&
-        permission === 'deprecated-sync-clipboard-read'
-      ) {
-        return true;
-      }
-      return false;
-    });
-    const childPromise = once(w.webContents, 'did-create-window') as Promise<
-      [BrowserWindow, Electron.DidCreateWindowDetails]
-    >;
-    w.webContents.executeJavaScript('window.open("about:blank")', true);
-    const [childWindow] = await childPromise;
-    expect(childWindow.webContents.opener).toBe(w.webContents.mainFrame);
-    const text = 'Sync Clipboard Test for Child Window';
-    await clipboard.writeText(text);
-    const paste = await readClipboard(childWindow);
-    expect(paste).toBe(text);
-  });
-
-  describe('user activation', () => {
-    // A cross-origin iframe next to a main frame that the user just clicked in.
-    let server: http.Server;
-    let crossOriginUrl: string;
-    beforeAll(async () => {
-      server = http.createServer((_req, res) => {
-        res.setHeader('content-type', 'text/html');
-        res.end('<!doctype html><body contenteditable>frame</body>');
-      });
-      crossOriginUrl = (await listen(server)).url;
-    });
-    afterAll(() => server.close());
-
-    const pasteIn = (frame: Electron.WebFrameMain) =>
-      frame.executeJavaScript(
-        `new Promise((resolve) => {
-          const timeout = setTimeout(() => resolve(''), 1000);
-          document.addEventListener('paste', (event) => {
-            clearTimeout(timeout);
-            event.preventDefault();
-            resolve(event.clipboardData.getData('text'));
-          }, { once: true });
-          document.execCommand('paste');
-        })`,
-        false
-      );
-
-    const clickMainFrame = async (w: BrowserWindow) => {
-      await focusWebContents(w.webContents);
-      w.webContents.sendInputEvent({ type: 'mouseDown', x: 5, y: 5, button: 'left', clickCount: 1 });
-      w.webContents.sendInputEvent({ type: 'mouseUp', x: 5, y: 5, button: 'left', clickCount: 1 });
-      await waitUntil(
-        async () => (await w.webContents.mainFrame.executeJavaScript('navigator.userActivation.isActive')) === true
-      );
-    };
-
-    it('lets the frame the user interacted with paste without a permission grant', async () => {
-      const w = new BrowserWindow({ show: true, webPreferences: { enableDeprecatedPaste: true, session: ses } });
-      await w.loadFile(path.join(fixturesPath, 'pages', 'blank.html'));
-      const text = 'paste with activation';
-      clipboard.writeText(text);
-      await clickMainFrame(w);
-      expect(await pasteIn(w.webContents.mainFrame)).toBe(text);
-    });
-
-    it('does not extend a click in the main frame to a cross-origin iframe', async () => {
-      const w = new BrowserWindow({ show: true, webPreferences: { enableDeprecatedPaste: true, session: ses } });
-      await w.loadFile(path.join(fixturesPath, 'pages', 'blank.html'));
-      await w.webContents.executeJavaScript(`new Promise((resolve) => {
-        const f = document.createElement('iframe');
-        f.style.cssText = 'position:absolute;top:200px;left:0;width:200px;height:100px';
-        f.src = ${JSON.stringify(crossOriginUrl)};
-        f.onload = resolve;
-        document.body.appendChild(f);
-      })`);
-      const iframe = w.webContents.mainFrame.frames[0];
-      const checks: string[] = [];
-      ses.setPermissionCheckHandler((_wc, permission, requestingOrigin) => {
-        if (permission === 'deprecated-sync-clipboard-read') checks.push(requestingOrigin);
-        return false;
-      });
-      const text = 'main frame click, iframe paste';
-      clipboard.writeText(text);
-      await clickMainFrame(w);
-      expect(await pasteIn(iframe)).toBe('');
-      // The iframe had no activation of its own, so the decision went to the
-      // check handler, attributed to the iframe.
-      expect(checks).not.toHaveLength(0);
-      for (const origin of checks) expect(origin).toBe(`${crossOriginUrl}/`);
-      expect(await clipboard.readText()).toBe(text);
-    });
   });
 });
 
@@ -6145,7 +6719,7 @@ describe('external protocol permission attribution', () => {
     });
     // The trusted main frame navigates itself to an untrusted URL that
     // redirects to the external protocol; the requester is still that frame.
-    w.webContents.executeJavaScript(`location.href = ${JSON.stringify(untrustedUrl + '/slow-redirect')}; true`);
+    await w.webContents.executeJavaScript(`location.href = ${JSON.stringify(untrustedUrl + '/slow-redirect')}; true`);
     const details = await request;
     expect(details.externalURL).toBe('magnet:attribution-test');
     expect(details.requestingUrl).toBe(`${trustedUrl}/blank`);

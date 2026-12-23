@@ -6,7 +6,7 @@ Subject: boringssl BUILD.gn
 Build BoringSSL with some extra functions that nodejs needs.
 
 diff --git a/third_party/boringssl/BUILD.gn b/third_party/boringssl/BUILD.gn
-index f4e51bfcfc4dbad4b70a39e7db0f22c3b32cc399..07ef26289ecf11acfdf901a100559ff6e005a8b9 100644
+index 44c66fe7aa2d329cda67eca680ce5df2c520218f..2f0313a77b0575f68dbf62879bdc0fb6086fbb65 100644
 --- a/third_party/boringssl/BUILD.gn
 +++ b/third_party/boringssl/BUILD.gn
 @@ -47,6 +47,21 @@ all_sources = bcm_internal_headers + bcm_sources + crypto_internal_headers +

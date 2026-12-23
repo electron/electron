@@ -10,6 +10,7 @@ import {
   type WebFrameMain
 } from 'electron/main';
 
+import * as dbus from 'dbus-native';
 import send from 'send';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 
@@ -18,14 +19,27 @@ import { once } from 'node:events';
 import * as fs from 'node:fs';
 import * as http from 'node:http';
 import * as https from 'node:https';
+import * as os from 'node:os';
 import * as path from 'node:path';
 import { setTimeout } from 'node:timers/promises';
+import { pathToFileURL } from 'node:url';
+import { promisify } from 'node:util';
 
+import { collectGarbage } from './lib/heapsnapshot-helpers.js';
 import { parseBasicAuth } from './lib/net-helpers.ts';
-import { defer, deferKillUtilityProcess, ifit, listen, spawnAndWait, waitUntil } from './lib/spec-helpers.ts';
+import {
+  defer,
+  deferKillUtilityProcess,
+  ifdescribe,
+  ifit,
+  isTestingBindingAvailable,
+  listen,
+  spawnAndWait,
+  waitUntil
+} from './lib/spec-helpers.ts';
 import { closeAllWindows } from './lib/window-helpers.ts';
 
-describe('session module', () => {
+describe('session module', { retry: 0 }, () => {
   const fixtures = path.resolve(import.meta.dirname, 'fixtures');
   const url = 'http://127.0.0.1';
 
@@ -956,6 +970,22 @@ describe('session module', () => {
         expect(proxy).toBe(`PROXY myproxy:${proxyPort}`);
       }
     });
+
+    ifit(isTestingBindingAvailable())(
+      'survives a network service restart when a proxy switch is set',
+      { timeout: 60000 },
+      async () => {
+        const appPath = path.join(fixtures, 'api', 'set-proxy-network-service-restart');
+        const { code, signal, stdout, stderr } = await spawnAndWait(process.execPath, [appPath], { timeout: 30_000 });
+        const details = `stdout:\n${stdout}\nstderr:\n${stderr}`;
+        expect({ code, signal }, details).toEqual({ code: 0, signal: null });
+        const proxies = {
+          own: 'PROXY session-proxy.invalid:2222',
+          inherited: 'PROXY switch-proxy.invalid:1111'
+        };
+        expect(JSON.parse(stdout), details).toEqual({ before: proxies, after: proxies });
+      }
+    );
   });
 
   describe('ses.resolveHost(host)', () => {
@@ -1058,7 +1088,6 @@ describe('session module', () => {
   describe('ses.getBlobData() (gc)', () => {
     const scheme = 'cors-blob';
     const protocol = session.defaultSession.protocol;
-    const v8Util = process._linkedBinding('electron_common_v8_util');
 
     const waitForBlobDataRejection = (uuid: string) =>
       waitUntil(async () => {
@@ -1069,13 +1098,6 @@ describe('session module', () => {
         const deadline = setTimeout(1000).then(() => false);
         const rejected = await Promise.race([attempt, deadline]);
         return rejected;
-      });
-
-    const waitForGarbageCollection = (weak: WeakRef<object>) =>
-      waitUntil(() => {
-        v8Util.requestGarbageCollectionForTesting();
-        v8Util.runUntilIdle();
-        return weak.deref() === undefined;
       });
 
     const makeContent = (url: string, postData: string) => `<html>
@@ -1123,7 +1145,7 @@ describe('session module', () => {
         await w.loadURL(url);
 
         const { uuid } = await postInfo;
-        v8Util.requestGarbageCollectionForTesting();
+        await collectGarbage();
 
         const result = await session.defaultSession.getBlobData(uuid);
         expect(result.toString()).toBe(postData);
@@ -1151,7 +1173,8 @@ describe('session module', () => {
         const weak = new WeakRef(heldDataPipe as object);
         heldDataPipe = null;
 
-        await waitForGarbageCollection(weak);
+        const collected = await collectGarbage(() => weak.deref() === undefined);
+        expect(collected, 'data pipe should be garbage collected').toBe(true);
         await waitForBlobDataRejection(uuid);
       } finally {
         await protocol.unregisterProtocol(scheme);
@@ -1861,6 +1884,92 @@ describe('session module', () => {
         assertDownload(state, item);
       });
     });
+
+    // With no save path set in 'will-download', the download asks for one
+    // through the mock xdg-desktop-portal FileChooser that script/dbus_mock.py
+    // hosts on the fake session bus. The mock answers with the path queued
+    // through QueueResponse, or cancels when nothing is queued.
+    ifdescribe(
+      process.platform === 'linux' &&
+        process.arch !== 'ia32' &&
+        !process.arch.startsWith('arm') &&
+        !!process.env.DBUS_SESSION_BUS_ADDRESS
+    )('save dialog (Linux portal)', { tags: ['serial'] }, () => {
+      let bus: any;
+      let getCalls: () => Promise<any[]>;
+      let clearCalls: () => Promise<void>;
+      let queueResponse: (uris: string[]) => Promise<void>;
+      let clearQueuedResponses: () => Promise<void>;
+
+      beforeAll(async () => {
+        bus = dbus.sessionBus();
+        const service = bus.getService('org.freedesktop.portal.Desktop');
+        const getInterface = promisify(service.getInterface.bind(service));
+        const mock: any = await getInterface('/org/freedesktop/portal/desktop', 'org.freedesktop.DBus.Mock');
+        getCalls = promisify(mock.GetCalls.bind(mock));
+        clearCalls = promisify(mock.ClearCalls.bind(mock));
+        queueResponse = promisify(mock.QueueResponse.bind(mock));
+        clearQueuedResponses = promisify(mock.ClearQueuedResponses.bind(mock));
+      });
+
+      afterAll(() => {
+        bus?.connection.end();
+      });
+
+      beforeEach(async () => {
+        await clearCalls();
+      });
+
+      // A call is [timestamp, methodName, [parent_window, title, options]];
+      // args and dict values are [signature, [value]] variant pairs.
+      const getSaveFileCall = async () => {
+        const calls = (await getCalls()).filter((call) => call[1] === 'SaveFile');
+        expect(calls).toHaveLength(1);
+        const options: Record<string, any> = {};
+        for (const entry of calls[0][2][2][1][0]) {
+          options[entry[0]] = entry[1][1][0];
+        }
+        return { title: calls[0][2][1][1][0], options };
+      };
+
+      const download = async () => {
+        const w = new BrowserWindow({
+          show: false,
+          webPreferences: { session: session.fromPartition(`download-portal-${Math.random()}`) }
+        });
+        const willDownload = once(w.webContents.session, 'will-download');
+        w.webContents.downloadURL(`${url}:${port}/`);
+        const [, item] = await willDownload;
+        const [, state] = await once(item, 'done');
+        return { item, state };
+      };
+
+      it('saves to the path picked in the save dialog', async () => {
+        const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'download-portal-'));
+        defer(() => fs.rmSync(dir, { recursive: true, force: true }));
+        const target = path.join(dir, 'picked.pdf');
+        defer(() => clearQueuedResponses());
+        await queueResponse([pathToFileURL(target).href]);
+
+        const { item, state } = await download();
+        expect(state).toBe('completed');
+        expect(item.savePath).toBe(target);
+        expect(fs.statSync(target).size).toBe(mockPDF.length);
+
+        const { title, options } = await getSaveFileCall();
+        expect(title).toBe(`${url}:${port}/`);
+        expect(options.current_name).toBe('mock.pdf');
+      });
+
+      it('is cancelled when the save dialog is cancelled', async () => {
+        const { item, state } = await download();
+        expect(state).toBe('cancelled');
+        expect(item.savePath).toBe('');
+
+        const { options } = await getSaveFileCall();
+        expect(options.current_name).toBe('mock.pdf');
+      });
+    });
   });
 
   describe('ses.createInterruptedDownload(options)', () => {
@@ -1949,6 +2058,47 @@ describe('session module', () => {
       } finally {
         rangeServer.close();
       }
+    });
+
+    it('resumes from the offset of a partial file at the save path', async () => {
+      const sourcePath = path.join(fixtures, 'assets', 'logo.png');
+      const source = fs.readFileSync(sourcePath);
+      const offset = 4096;
+      const downloadDir = fs.mkdtempSync(path.join(os.tmpdir(), 'electron-resume-'));
+      defer(() => fs.rmSync(downloadDir, { recursive: true, force: true }));
+      // Electron writes partial data straight to the save path, so the
+      // partial file has no .crdownload extension.
+      const downloadFilePath = path.join(downloadDir, 'logo.png');
+      fs.writeFileSync(downloadFilePath, source.subarray(0, offset));
+
+      const rangeHeaders: (string | undefined)[] = [];
+      const rangeServer = http.createServer((req, res) => {
+        rangeHeaders.push(req.headers.range);
+        send(req, req.url!, { root: fixtures, etag: false }).pipe(res);
+      });
+      defer(() => rangeServer.close());
+      const { url } = await listen(rangeServer);
+
+      const w = new BrowserWindow({ show: false });
+      const resumed = new Promise<Electron.DownloadItem>((resolve) => {
+        w.webContents.session.once('will-download', (e, item) => {
+          item.on('done', () => resolve(item));
+          item.resume();
+        });
+      });
+      w.webContents.session.createInterruptedDownload({
+        path: downloadFilePath,
+        urlChain: [`${url}/assets/logo.png`],
+        mimeType: 'image/png',
+        offset,
+        length: source.length,
+        lastModified: fs.statSync(sourcePath).mtime.toUTCString()
+      });
+      const item = await resumed;
+      expect(item.getState()).toBe('completed');
+      expect(item.savePath).toBe(downloadFilePath);
+      expect(rangeHeaders).toEqual([`bytes=${offset}-`]);
+      expect(fs.readFileSync(downloadFilePath).equals(source)).toBe(true);
     });
   });
 
@@ -2116,14 +2266,15 @@ describe('session module', () => {
       };
 
       await w.loadFile(path.join(fixtures, 'api', 'blank.html'));
-      w.webContents.executeJavaScript(`
+      const frameLoaded = once(w.webContents, 'did-frame-finish-load');
+      await w.webContents.executeJavaScript(`
         var iframe = document.createElement('iframe');
         iframe.src = '${loadUrl}';
         iframe.allow = 'clipboard-read';
         document.body.appendChild(iframe);
         null;
       `);
-      const [, , frameProcessId, frameRoutingId] = await once(w.webContents, 'did-frame-finish-load');
+      const [, , frameProcessId, frameRoutingId] = await frameLoaded;
       const state = await readClipboardPermission(webFrameMain.fromId(frameProcessId, frameRoutingId));
       expect(state).toBe('granted');
       expect(handlerDetails!.requestingUrl).toBe(loadUrl);
@@ -2161,14 +2312,15 @@ describe('session module', () => {
 
       try {
         await w.loadFile(path.join(fixtures, 'api', 'blank.html'));
-        w.webContents.executeJavaScript(`
+        const frameLoaded = once(w.webContents, 'did-frame-finish-load');
+        await w.webContents.executeJavaScript(`
           var iframe = document.createElement('iframe');
           iframe.src = '${iframeUrl}';
           iframe.allow = 'camera; microphone';
           document.body.appendChild(iframe);
           null;
         `);
-        const [, , frameProcessId, frameRoutingId] = await once(w.webContents, 'did-frame-finish-load');
+        const [, , frameProcessId, frameRoutingId] = await frameLoaded;
         const frame = webFrameMain.fromId(frameProcessId, frameRoutingId)!;
         await frame.executeJavaScript(
           'navigator.mediaDevices.enumerateDevices().then(() => {}).catch(() => {});',
@@ -2213,14 +2365,15 @@ describe('session module', () => {
 
         try {
           await w.loadFile(path.join(fixtures, 'api', 'blank.html'));
-          w.webContents.executeJavaScript(`
+          const frameLoaded = once(w.webContents, 'did-frame-finish-load');
+          await w.webContents.executeJavaScript(`
             var iframe = document.createElement('iframe');
             iframe.src = '${iframeUrl}';
             iframe.allow = '${permission}';
             document.body.appendChild(iframe);
             null;
           `);
-          const [, , frameProcessId, frameRoutingId] = await once(w.webContents, 'did-frame-finish-load');
+          const [, , frameProcessId, frameRoutingId] = await frameLoaded;
           const frame = webFrameMain.fromId(frameProcessId, frameRoutingId)!;
           await frame.executeJavaScript(`${api}.then(() => {}).catch(() => {});`, true);
 
@@ -2577,7 +2730,7 @@ describe('session module', () => {
       session.registerLocalAIHandler(null);
       await expect(
         w.webContents.executeJavaScript('LanguageModel.create().catch(err => { throw err.message; })')
-      ).rejects.toThrow(/unable to create/);
+      ).rejects.toThrow(/model is not available/);
     });
 
     it('can re-register a new handler after clearing', async () => {

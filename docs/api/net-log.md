@@ -8,9 +8,10 @@ Process: [Main](../glossary.md#main-process)
 const { app, netLog } = require('electron')
 
 app.whenReady().then(async () => {
-  await netLog.startLogging('/path/to/net-log')
+  const path = '/path/to/net-log'
+  await netLog.startLogging(path)
   // After some network events
-  const path = await netLog.stopLogging()
+  await netLog.stopLogging()
   console.log('Net-logs written to', path)
 })
 ```
@@ -24,6 +25,13 @@ See [`--log-net-log`](command-line-switches.md#--log-net-logpath) to log network
 ## Methods
 
 ### `netLog.startLogging(path[, options])`
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/13068
+```
+-->
 
 * `path` string - File path to record network logs.
 * `options` Object (optional)
@@ -41,6 +49,17 @@ Starts recording network events to `path`.
 
 ### `netLog.stopLogging()`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/13068
+changes:
+  - pr-url: https://github.com/electron/electron/pull/16862
+    description: "This method now returns a Promise instead of using a callback function."
+    breaking-changes-header: api-changed-callback-based-versions-of-promisified-apis
+```
+-->
+
 Returns `Promise<void>` - resolves when the net log has been flushed to disk.
 
 Stops recording network events. If not called, net logging will automatically end when app quits.
@@ -48,5 +67,12 @@ Stops recording network events. If not called, net logging will automatically en
 ## Properties
 
 ### `netLog.currentlyLogging` _Readonly_
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/13068
+```
+-->
 
 A `boolean` property that indicates whether network logs are currently being recorded.

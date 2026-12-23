@@ -1,5 +1,12 @@
 ## Class: TouchBarSlider
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/8095
+```
+-->
+
 > Create a slider in the touch bar for native macOS applications
 
 Process: [Main](../glossary.md#main-process)<br />
@@ -21,20 +28,48 @@ The following properties are available on instances of `TouchBarSlider`:
 
 #### `touchBarSlider.label`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/8095
+```
+-->
+
 A `string` representing the slider's current text. Changing this value immediately updates the slider
 in the touch bar.
 
 #### `touchBarSlider.value`
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/8095
+```
+-->
 
 A `number` representing the slider's current value. Changing this value immediately updates the slider
 in the touch bar.
 
 #### `touchBarSlider.minValue`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/8095
+```
+-->
+
 A `number` representing the slider's current minimum value. Changing this value immediately updates the
 slider in the touch bar.
 
 #### `touchBarSlider.maxValue`
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/8095
+```
+-->
 
 A `number` representing the slider's current maximum value. Changing this value immediately updates the
 slider in the touch bar.

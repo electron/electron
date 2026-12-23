@@ -42,6 +42,10 @@ declare_args() {
   # same mechanism that makes V8's mksnapshot cross-arch correct. Cross-OS is
   # untested and stays off.
   electron_generate_js2c_code_cache = host_os == target_os
+
+  # Generating the credits file requires walking the full source tree for
+  # third-party licenses, which is slow in developer builds.
+  generate_chromium_licenses = is_official_build
 }
 
 if (is_mac) {
@@ -65,9 +69,28 @@ if (is_mac) {
 }
 
 if (is_linux) {
+  import("//build/config/linux/gtk/gtk.gni")
   import("//build/config/linux/pkg_config.gni")
   import("//electron/build/linux/strip_binary.gni")
+  import("//third_party/angle/gni/angle.gni")
   import("//tools/generate_stubs/rules.gni")
+
+  pkg_config("electron_gtk_config") {
+    packages = [
+      "gmodule-2.0",
+      "gthread-2.0",
+    ]
+    if (gtk_version == 3) {
+      packages += [ "gtk+-3.0" ]
+    } else {
+      assert(gtk_version == 4)
+      packages += [ "gtk4" ]
+    }
+  }
+
+  group("electron_gtk") {
+    public_configs = [ ":electron_gtk_config" ]
+  }
 
   pkg_config("gio_unix") {
     packages = [ "gio-unix-2.0" ]
@@ -350,8 +373,41 @@ asar("default_app_asar") {
   outputs = [ "$root_out_dir/resources/default_app.asar" ]
 }
 
+action("electron_resource_ids") {
+  script = "build/generate_resource_ids.py"
+  inputs = [
+    "build/resource_ids.spec",
+    "//build/action_helpers.py",
+    "//build/gn_helpers.py",
+    "//tools/gritsettings/resource_ids.spec",
+  ]
+
+  # The script imports GRIT's modules from //tools/grit. Like
+  # :electron_generate_preload_realm_bindings, read GRIT's own .pydeps so that
+  # upstream changes to those modules are picked up on rolls.
+  _grit_pydeps = "//tools/grit/grit.pydeps"
+  _grit_pydeps_entries =
+      filter_exclude(read_file(_grit_pydeps, "list lines"), [ "#*" ])
+  inputs +=
+      rebase_path(_grit_pydeps_entries, ".", "//tools/grit") + [ _grit_pydeps ]
+
+  outputs = [ "$target_gen_dir/resource_ids" ]
+  depfile = "$target_gen_dir/$target_name.d"
+  args = [
+    "--chromium-spec",
+    rebase_path("//tools/gritsettings/resource_ids.spec", root_build_dir),
+    "--electron-spec",
+    rebase_path("build/resource_ids.spec", root_build_dir),
+    "--output",
+    rebase_path(outputs[0], root_build_dir),
+    "--depfile",
+    rebase_path(depfile, root_build_dir),
+  ]
+}
+
 grit("resources") {
   source = "build/electron_resources.grd"
+  resource_ids = "$target_gen_dir/resource_ids"
 
   outputs = [
     "grit/electron_resources.h",
@@ -385,7 +441,10 @@ grit("resources") {
     grit_flags += [ "--translate-genders" ]
   }
 
-  deps = [ ":copy_shell_devtools_discovery_page" ]
+  deps = [
+    ":copy_shell_devtools_discovery_page",
+    ":electron_resource_ids",
+  ]
 
   output_dir = "$target_gen_dir"
 }
@@ -464,8 +523,9 @@ action("electron_generate_node_defines") {
   script = "build/generate_node_defines.py"
 
   inputs = [
-    "//third_party/electron_node/src/tracing/trace_event_common.h",
     "//third_party/electron_node/src/tracing/trace_event.h",
+    "//third_party/electron_node/src/tracing/trace_event_legacy.h",
+    "//third_party/electron_node/src/tracing/trace_event_legacy_inl.h",
     "//third_party/electron_node/src/util.h",
   ]
 
@@ -585,9 +645,7 @@ source_set("electron_lib") {
   ]
 
   deps = [
-    ":electron_fuses",
     ":electron_generate_node_defines",
-    ":electron_generate_preload_realm_bindings",
     ":electron_js2c",
     ":electron_version_header",
     ":resources",
@@ -627,6 +685,7 @@ source_set("electron_lib") {
     "//components/tracing:tracing_metrics",
     "//components/upload_list",
     "//components/user_prefs",
+    "//components/viz/common",
     "//components/viz/host",
     "//components/viz/service",
     "//components/webrtc",
@@ -694,7 +753,11 @@ source_set("electron_lib") {
     deps += [ ":mksnapshot_checksum_gen" ]
   }
 
+  # These generate headers that are listed in sources, which makes them
+  # public headers of this target, so GN requires them to be public_deps.
   public_deps = [
+    ":electron_fuses",
+    ":electron_generate_preload_realm_bindings",
     "//base",
     "//base:i18n",
     "//build/config/compiler:compiler_buildflags",
@@ -798,6 +861,7 @@ source_set("electron_lib") {
     }
 
     frameworks = [
+      "Accessibility.framework",
       "AuthenticationServices.framework",
       "AVFoundation.framework",
       "Carbon.framework",
@@ -845,9 +909,9 @@ source_set("electron_lib") {
   if (is_linux) {
     libs = [ "xshmfence" ]
     deps += [
+      ":electron_gtk",
       ":electron_gtk_stubs",
       ":libnotify_loader",
-      "//build/config/linux/gtk",
       "//components/crash/content/browser",
       "//components/os_crypt/async/browser:freedesktop_secret_key_provider",
       "//components/os_crypt/async/browser:posix_key_provider",
@@ -866,10 +930,7 @@ source_set("electron_lib") {
     ]
     if (ozone_platform_x11) {
       sources += filenames.lib_sources_linux_x11
-      public_deps += [
-        "//ui/base/x",
-        "//ui/ozone/platform/x11",
-      ]
+      public_deps += [ "//ui/base/x" ]
     }
     configs += [ ":gio_unix" ]
     defines += [
@@ -944,6 +1005,7 @@ source_set("electron_lib") {
       "shell/common/extensions/api:extensions_features",
       "//chrome/browser/resources:component_extension_resources",
       "//components/guest_view/common:mojom",
+      "//components/storage_monitor",
       "//components/update_client",
       "//components/zoom",
       "//extensions/browser",
@@ -953,6 +1015,7 @@ source_set("electron_lib") {
       "//extensions/common",
       "//extensions/common:core_api_provider",
       "//extensions/renderer",
+      "//services/preferences/public/cpp",
     ]
   }
 
@@ -1062,7 +1125,9 @@ if (electron_generate_js2c_code_cache) {
 
   # One generated cache per process flavor: V8's code-cache key includes
   # FlagList::Hash() over non-default flags, which differs per process type.
-  # The flag deltas below were captured from live processes.
+  # The flag deltas below were captured from live processes. Node.js adds
+  # --external-memory-max-reasonable-size=0 in every process that initializes
+  # it (ProcessGlobalArgsInternal in src/node.cc).
   # `node_builtins`: whether the flavor also carries a cache for Node's own
   # builtins, i.e. whether its processes bootstrap their Node.js environment
   # from scratch on this build instead of deserializing it from the embedded
@@ -1080,17 +1145,20 @@ if (electron_generate_js2c_code_cache) {
     {
       name = "renderer"
       flags = "--enable-sharedarraybuffer-per-context --rehash-snapshot " +
-              "--no-freeze-flags-after-init"
+              "--no-freeze-flags-after-init " +
+              "--external-memory-max-reasonable-size=0"
       node_builtins = true
     },
     {
       name = "utility"
-      flags = "--rehash-snapshot --no-freeze-flags-after-init"
+      flags = "--rehash-snapshot --no-freeze-flags-after-init " +
+              "--external-memory-max-reasonable-size=0"
       node_builtins = !node_use_node_snapshot
     },
     {
       name = "worker"
-      flags = "--rehash-snapshot --no-freeze-flags-after-init"
+      flags = "--rehash-snapshot --no-freeze-flags-after-init " +
+              "--external-memory-max-reasonable-size=0"
       node_builtins = false
     },
   ]
@@ -1103,7 +1171,8 @@ if (electron_generate_js2c_code_cache) {
     _js2c_cc_flavors += [
       {
         name = "browser"
-        flags = "--rehash-snapshot --no-freeze-flags-after-init"
+        flags = "--rehash-snapshot --no-freeze-flags-after-init " +
+                "--external-memory-max-reasonable-size=0"
         node_builtins = true
       },
     ]
@@ -1163,7 +1232,8 @@ if (electron_generate_js2c_code_cache) {
         # real node_snapshot is linked).
         rebase_path("$root_out_dir/snapshot_blob.bin", root_build_dir),
         "browser",
-        "--rehash-snapshot --no-freeze-flags-after-init",
+        "--rehash-snapshot --no-freeze-flags-after-init " +
+            "--external-memory-max-reasonable-size=0",
 
         # Processes created from the Node snapshot deserialize Node's builtins'
         # code cache from it.
@@ -2012,10 +2082,61 @@ copy("electron_license") {
   outputs = [ "$root_build_dir/{{source_file_part}}" ]
 }
 
-copy("chromium_licenses") {
-  deps = [ "//components/resources:about_credits" ]
-  sources = [ "$root_gen_dir/components/resources/about_credits.html" ]
-  outputs = [ "$root_build_dir/LICENSES.chromium.html" ]
+_license_check_inputs = [
+  "//build/action_helpers.py",
+  "//build/find_depot_tools.py",
+  "//build/gn_helpers.py",
+  "//electron/build/licenses/README.chromium",
+  "//tools/licenses/licenses.py",
+  "//tools/licenses/spdx_writer.py",
+]
+
+if (generate_chromium_licenses) {
+  action("chromium_licenses") {
+    script = "//electron/script/generate-credits.py"
+    depfile = "$target_gen_dir/$target_name.d"
+
+    inputs =
+        _license_check_inputs + [
+          "//components/webui/about/resources/about_credits.tmpl",
+          "//components/webui/about/resources/about_credits_entry.tmpl",
+          "//components/webui/about/resources/about_credits_reciprocal.tmpl",
+        ]
+
+    outputs = [ "$root_build_dir/LICENSES.chromium.html" ]
+
+    args = [
+      "credits",
+      "--target-os=$target_os",
+      "--depfile",
+      rebase_path(depfile, root_build_dir),
+      rebase_path(outputs[0], root_build_dir),
+    ]
+  }
+} else {
+  # These builds skip the full-tree scan, but still check Electron's own
+  # license metadata so that CI catches errors in it before an official build.
+  action("chromium_licenses_metadata_check") {
+    script = "//electron/script/generate-credits.py"
+    depfile = "$target_gen_dir/$target_name.d"
+
+    inputs = _license_check_inputs
+
+    outputs = [ "$target_gen_dir/$target_name.stamp" ]
+
+    args = [
+      "check-metadata",
+      "--depfile",
+      rebase_path(depfile, root_build_dir),
+      rebase_path(outputs[0], root_build_dir),
+    ]
+  }
+
+  copy("chromium_licenses") {
+    deps = [ ":chromium_licenses_metadata_check" ]
+    sources = [ "//components/resources/sample_credits.html" ]
+    outputs = [ "$root_build_dir/LICENSES.chromium.html" ]
+  }
 }
 
 group("licenses") {
@@ -2040,6 +2161,9 @@ dist_zip("electron_dist_zip") {
         ":strip_libffmpeg_shlib",
         ":strip_libvk_swiftshader_shlib",
       ]
+      if (angle_shared_libvulkan) {
+        data_deps += [ ":strip_libvulkan_shlib" ]
+      }
     }
 
     data_deps += [ "//sandbox/linux:chrome_sandbox" ]
@@ -2053,6 +2177,9 @@ dist_zip("electron_dist_zip") {
 
 dist_zip("electron_ffmpeg_zip") {
   data_deps = [ "//third_party/ffmpeg" ]
+  if (is_linux && is_official_build) {
+    data_deps += [ ":strip_libffmpeg_shlib" ]
+  }
   deps = data_deps
   outputs = [ "$root_build_dir/ffmpeg.zip" ]
 }
@@ -2101,7 +2228,6 @@ dist_zip("electron_mksnapshot_zip") {
   if (is_linux && is_official_build) {
     data_deps += [
       ":strip_libffmpeg_shlib",
-      ":strip_libvk_swiftshader_shlib",
       ":strip_mksnapshot_binary",
       ":strip_v8_context_snapshot_generator_binary",
     ]
@@ -2171,11 +2297,25 @@ dist_zip("libcxxabi_headers_zip") {
   outputs = [ "$root_build_dir/libcxxabi_headers.zip" ]
 }
 
-action("libcxx_objects_zip") {
-  deps = [ "//buildtools/third_party/libc++" ]
-  script = "build/zip_libcxx.py"
-  outputs = [ "$root_build_dir/libcxx_objects.zip" ]
-  args = rebase_path(outputs)
+if (is_linux) {
+  # Empty loadable_module so BUILDCONFIG.gn pulls in libc++ and libc++abi via
+  # its public template contract instead of patching libc++'s visibility or
+  # referencing private //build/config:*_deps groups. Uses loadable_module
+  # (solink_module) rather than shared_library (solink) because solink uses a
+  # restat .TOC file whose unchanged contents would skip rebuilding
+  # libcxx_objects.zip when libc++.a changes.
+  loadable_module("libcxx_objects_dep") {
+    visibility = [ ":libcxx_objects_zip" ]
+    output_dir = target_out_dir
+    sources = []
+  }
+
+  action("libcxx_objects_zip") {
+    deps = [ ":libcxx_objects_dep" ]
+    script = "build/zip_libcxx.py"
+    outputs = [ "$root_build_dir/libcxx_objects.zip" ]
+    args = rebase_path(outputs)
+  }
 }
 
 if (is_debug || dcheck_always_on) {
@@ -2288,7 +2428,12 @@ group("release_build") {
   }
 }
 
-if (is_linux && is_official_build) {
+# Release binary stripping is only packaged in the default toolchain (where
+# $root_out_dir == $root_build_dir); evaluating these targets in a secondary
+# toolchain like $v8_snapshot_toolchain is unnecessary and doubles the
+# toolchain subdir if $root_out_dir is prepended to a root_build_dir-relative
+# path.
+if (is_linux && is_official_build && current_toolchain == default_toolchain) {
   strip_binary("strip_electron_binary") {
     binary_input = "$root_out_dir/$electron_project_name"
     symbol_output = "$root_out_dir/debug/$electron_project_name.debug"
@@ -2331,14 +2476,23 @@ if (is_linux && is_official_build) {
     deps = [ "//third_party/swiftshader/src/Vulkan:swiftshader_libvulkan" ]
   }
 
+  if (angle_shared_libvulkan) {
+    strip_binary("strip_libvulkan_shlib") {
+      binary_input = "$root_out_dir/libvulkan.so.1"
+      symbol_output = "$root_out_dir/debug/libvulkan.so.1.debug"
+      compress_debug_sections = true
+      deps = [ "//third_party/vulkan-loader/src:libvulkan" ]
+    }
+  }
+
   strip_binary("strip_mksnapshot_binary") {
     _binary_path = rebase_path(
             get_label_info(
                     ":v8_context_snapshot_generator($v8_snapshot_toolchain)",
                     "root_out_dir") + "/mksnapshot",
             root_build_dir)
-    binary_input = "$root_out_dir/$_binary_path"
-    symbol_output = "$root_out_dir/debug/${_binary_path}.debug"
+    binary_input = "$root_build_dir/$_binary_path"
+    symbol_output = "$root_build_dir/debug/${_binary_path}.debug"
     compress_debug_sections = true
     deps = mksnapshot_deps
   }
@@ -2349,8 +2503,8 @@ if (is_linux && is_official_build) {
                     ":v8_context_snapshot_generator($v8_snapshot_toolchain)",
                     "root_out_dir") + "/v8_context_snapshot_generator",
             root_build_dir)
-    binary_input = "$root_out_dir/$_binary_path"
-    symbol_output = "$root_out_dir/debug/${_binary_path}.debug"
+    binary_input = "$root_build_dir/$_binary_path"
+    symbol_output = "$root_build_dir/debug/${_binary_path}.debug"
     compress_debug_sections = true
     deps = mksnapshot_deps
   }

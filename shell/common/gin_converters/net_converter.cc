@@ -5,6 +5,7 @@
 #include "shell/common/gin_converters/net_converter.h"
 
 #include <map>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -18,6 +19,7 @@
 #include "gin/data_object_builder.h"
 #include "gin/dictionary.h"
 #include "gin/object_template_builder.h"
+#include "gin/persistent.h"
 #include "gin/wrappable.h"
 #include "net/cert/x509_certificate.h"
 #include "net/cert/x509_util.h"
@@ -371,10 +373,10 @@ class ChunkedDataPipeReadableStream final
     }
     chunked_data_pipe_getter_.set_disconnect_handler(
         base::BindOnce(&ChunkedDataPipeReadableStream::OnDataPipeGetterClosed,
-                       base::Unretained(this)));
+                       gin::WrapWeakPersistent(this)));
     chunked_data_pipe_getter_->GetSize(
         base::BindOnce(&ChunkedDataPipeReadableStream::OnSizeReceived,
-                       base::Unretained(this)));
+                       gin::WrapWeakPersistent(this)));
     mojo::ScopedDataPipeProducerHandle data_pipe_producer;
     mojo::ScopedDataPipeConsumerHandle data_pipe_consumer;
     MojoResult result =
@@ -429,7 +431,7 @@ class ChunkedDataPipeReadableStream final
           data_pipe_.get(),
           MOJO_HANDLE_SIGNAL_READABLE | MOJO_HANDLE_SIGNAL_PEER_CLOSED,
           base::BindRepeating(&ChunkedDataPipeReadableStream::OnHandleReadable,
-                              base::Unretained(this)));
+                              gin::WrapWeakPersistent(this)));
     }
 
     size_t num_bytes = buf->ByteLength();
@@ -473,19 +475,20 @@ class ChunkedDataPipeReadableStream final
     return net::ERR_FAILED;
   }
 
-  void OnSizeReceived(int32_t status, uint64_t size) {
+  void OnSizeReceived(std::optional<uint64_t> size) {
     DCHECK(!size_);
     DCHECK_EQ(net::OK, status_);
 
-    status_ = status;
-    if (status == net::OK) {
-      size_ = size;
-      if (size == bytes_read_) {
+    if (!size) {
+      status_ = net::ERR_FAILED;
+    } else {
+      size_ = *size;
+      if (*size == bytes_read_) {
         // Only set this as a final chunk if there's a read in progress. Setting
         // it asynchronously could result in confusing consumers.
         if (!buf_.IsEmpty())
           is_eof_ = true;
-      } else if (size < bytes_read_ ||
+      } else if (*size < bytes_read_ ||
                  (!buf_.IsEmpty() && !data_pipe_.is_valid())) {
         // If more data was received than was expected, or there's a pending
         // read and data pipe was closed without passing in as many bytes as
@@ -546,7 +549,7 @@ class ChunkedDataPipeReadableStream final
     // Otherwise, this will only be a problem if/when InitInternal() tries to
     // start reading again, so do nothing.
     if (status_ == net::OK && !size_)
-      OnSizeReceived(net::ERR_FAILED, 0);
+      OnSizeReceived(std::nullopt);
   }
 
   raw_ptr<v8::Isolate> isolate_;

@@ -16,6 +16,7 @@
 #include "content/public/browser/storage_partition.h"
 #include "gin/dictionary.h"
 #include "gin/object_template_builder.h"
+#include "gin/persistent.h"
 #include "net/cookies/canonical_cookie.h"
 #include "net/cookies/cookie_change_dispatcher.h"
 #include "net/cookies/cookie_inclusion_status.h"
@@ -237,7 +238,10 @@ const std::string InclusionStatusToString(net::CookieInclusionStatus status) {
             "The cookie was set with an invalid Path attribute."},
            {Reason::EXCLUDE_AMBIGUOUS_SERIALIZATION,
             "Cookie was rejected in parsing due to having an ambiguous "
-            "serialization."}});
+            "serialization."},
+           {Reason::EXCLUDE_INVALID_HOST,
+            "Cookie was accessed from or set by a URL with an invalid host "
+            "name."}});
   static_assert(
       Reasons.size() ==
           net::CookieInclusionStatus::ExclusionReasonBitset::kValueCount,
@@ -299,7 +303,7 @@ Cookies::Cookies(ElectronBrowserContext* browser_context)
   cookie_change_subscription_ =
       browser_context_->cookie_change_notifier()->RegisterCookieChangeCallback(
           base::BindRepeating(&Cookies::OnCookieChanged,
-                              base::Unretained(this)));
+                              gin::WrapWeakPersistent(this)));
 }
 
 Cookies::~Cookies() = default;

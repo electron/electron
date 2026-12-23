@@ -10,6 +10,13 @@ Process: [Main](../glossary.md#main-process)<br />
 
 ### `utilityProcess.fork(modulePath[, args][, options])`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/34980
+```
+-->
+
 * `modulePath` string - Path to the script that should run as entrypoint in the child process.
 * `args` string[] (optional) - List of string arguments that will be available as `process.argv`
   in the child process.
@@ -69,6 +76,13 @@ Returns [`UtilityProcess`](utility-process.md#class-utilityprocess)
 
 ## Class: UtilityProcess
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/34980
+```
+-->
+
 > Instances of the `UtilityProcess` represent the Chromium spawned child process
 > with Node.js integration.
 
@@ -77,6 +91,13 @@ Returns [`UtilityProcess`](utility-process.md#class-utilityprocess)
 ### Instance Methods
 
 #### `child.postMessage(message, [transfer])`
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/34980
+```
+-->
 
 * `message` any
 * `transfer` MessagePortMain[] (optional)
@@ -101,6 +122,13 @@ process.parentPort.once('message', (e) => {
 
 #### `child.kill()`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/34980
+```
+-->
+
 Returns `boolean`
 
 Terminates the process gracefully. On POSIX, it sends `SIGTERM`; on Windows,
@@ -114,6 +142,13 @@ and `false` otherwise.
 ### Instance Properties
 
 #### `child.pid`
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/34980
+```
+-->
 
 A `Integer | undefined` representing the process identifier (PID) of the child process.
 Until the child process has spawned successfully, the value is `undefined`. When
@@ -138,6 +173,13 @@ child.on('exit', () => {
 
 #### `child.stdout`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/34980
+```
+-->
+
 A `NodeJS.ReadableStream | null` that represents the child process's stdout.
 If the child was spawned with options.stdio\[1] set to anything other than 'pipe', then this will be `null`.
 When the child process exits, then the value is `null` after the `exit` event is emitted.
@@ -153,6 +195,13 @@ child.stdout.on('data', (data) => {
 
 #### `child.stderr`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/34980
+```
+-->
+
 A `NodeJS.ReadableStream | null` that represents the child process's stderr.
 If the child was spawned with options.stdio\[2] set to anything other than 'pipe', then this will be `null`.
 When the child process exits, then the value is `null` after the `exit` event is emitted.
@@ -161,9 +210,23 @@ When the child process exits, then the value is `null` after the `exit` event is
 
 #### Event: 'spawn'
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/34980
+```
+-->
+
 Emitted once the child process has spawned successfully.
 
 #### Event: 'error' _Experimental_
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/43774
+```
+-->
 
 Returns:
 
@@ -179,6 +242,13 @@ child process terminates.
 
 #### Event: 'exit'
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/34980
+```
+-->
+
 Returns:
 
 * `code` number - Contains the exit code for
@@ -188,6 +258,13 @@ Emitted after the child process ends.
 
 #### Event: 'message'
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/34980
+```
+-->
+
 Returns:
 
 * `message` any
@@ -195,6 +272,13 @@ Returns:
 Emitted when the child process sends a message using [`process.parentPort.postMessage()`](process.md#processparentport).
 
 #### Event: 'login'
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/51279
+```
+-->
 
 Returns:
 

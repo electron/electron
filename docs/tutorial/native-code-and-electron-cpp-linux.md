@@ -579,7 +579,7 @@ The UI layout is defined inline using XML, which is a common pattern in GTK appl
 
 ### Main GUI function and thread management
 
-Now that we have everything wired, up, we can add our two core GUI functions: `hello_gui()` (which we'll call from JavaScript) and `cleanup_gui()` to get rid of everything. You'll be hopefully delighted to hear that our careful setup of GTK app, context, and threads makes this straightforward:
+Now that we have everything wired up, we can add our two core GUI functions: `hello_gui()` (which we'll call from JavaScript) and `cleanup_gui()` to get rid of everything. You'll be hopefully delighted to hear that our careful setup of GTK app, context, and threads makes this straightforward:
 
 ```cpp title='src/cpp_code.cc'
   void hello_gui()

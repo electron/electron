@@ -14,7 +14,176 @@ This document uses the following convention to categorize breaking changes:
 * **Deprecated:** An API was marked as deprecated. The API will continue to function, but will emit a deprecation warning, and will be removed in a future release.
 * **Removed:** An API or feature was removed, and is no longer supported by Electron.
 
+## Breaking API Changes (47.0)
+
+### Removed: `BrowserView`
+
+The `BrowserView` class, deprecated in Electron 30, has been removed. Use the
+[`WebContentsView`](./api/web-contents-view.md) class instead.
+
+The `BrowserView` related methods on [`BrowserWindow`](./api/browser-window.md)
+have also been removed:
+
+```js
+BrowserWindow.fromBrowserView(browserView)
+win.setBrowserView(browserView)
+win.getBrowserView()
+win.addBrowserView(browserView)
+win.removeBrowserView(browserView)
+win.setTopBrowserView(browserView)
+win.getBrowserViews()
+```
+
+`webContents.getType()` no longer returns `browserView`.
+
+```js
+// Removed
+const browserView = new BrowserView()
+win.addBrowserView(browserView)
+browserView.setBounds({ x: 0, y: 0, width: 400, height: 300 })
+
+// Replace with
+const view = new WebContentsView()
+win.contentView.addChildView(view)
+view.setBounds({ x: 0, y: 0, width: 400, height: 300 })
+win.on('closed', () => {
+  view.webContents?.close()
+})
+```
+
+Note these behavioral differences when migrating:
+
+* **Resource management:** Unlike `BrowserView`, closing the owning window does
+  not automatically close child `WebContentsView`s, and does not run their
+  `beforeunload` handlers. Close `view.webContents` yourself when the window
+  closes (pass `{ waitForBeforeUnload: true }` to `close()` if you need
+  `beforeunload` handlers to run). See
+  [`BaseWindow` resource management](./api/base-window.md#resource-management).
+* **Default background color:** `BrowserView` defaulted to a transparent
+  background, whereas `WebContentsView` defaults to opaque white. Call
+  `view.setBackgroundColor('#00000000')` if you need transparency.
+* **Auto-resizing:** `WebContentsView` has no equivalent to
+  `BrowserView.setAutoResize()`. Listen for the window's `resize` event and call
+  `view.setBounds()` instead.
+
+### Removed: `level`, `message`, `line`, and `sourceId` arguments in `console-message` event on `WebContents`
+
+The positional arguments of the `console-message` event on `WebContents`,
+deprecated in Electron 35, have been removed. Use the properties of the `Event`
+argument instead.
+
+```js
+// Removed
+webContents.on('console-message', (event, level, message, line, sourceId) => {})
+
+// Replace with:
+webContents.on('console-message', ({ level, message, lineNumber, sourceId, frame }) => {})
+```
+
+Note that `level` on the `Event` is a string with possible values of `info`,
+`warning`, `error`, and `debug`.
+
+The `console-message` event on `<webview>` is unchanged.
+
+### Behavior Changed: `useSystemPicker` follows `displaySurface`
+
+On macOS 15+, `session.setDisplayMediaRequestHandler(handler, { useSystemPicker: true })`
+now opens the same system picker Chrome uses:
+
+* The picker offers what the page asks for: windows for
+  `getDisplayMedia({ video: { displaySurface: 'window' } })`, screens for
+  `'monitor'`, and windows, applications and screens otherwise (screens only
+  on macOS 15.0 and 15.1). Previously it always offered everything.
+* When the page also asks for audio, the stream now includes system audio,
+  unless the page opts out. Previously the stream was video only. See
+  [`ses.setDisplayMediaRequestHandler`](api/session.md#sessetdisplaymediarequesthandlerhandler-opts).
+* The video track reports the picked kind: a screen now reports
+  `displaySurface: 'monitor'` instead of `'window'`. Its `deviceId` also
+  changes format.
+
+### Removed: `top-level-storage-access` permission
+
+Chromium has removed the `top-level-storage-access` permission type, so it is
+no longer a possible `permission` value in
+[`ses.setPermissionRequestHandler(handler)`](api/session.md#sessetpermissionrequesthandlerhandler)
+or [`ses.setPermissionCheckHandler(handler)`](api/session.md#sessetpermissioncheckhandlerhandler).
+Web content lost the ability to trigger this permission in Electron 46 when
+`document.requestStorageAccessFor` was removed.
+
+### Removed: `enableDeprecatedPaste` and `deprecated-sync-clipboard-read` permission
+
+The `enableDeprecatedPaste` option on `WebPreferences` and the associated
+`deprecated-sync-clipboard-read` permission type, deprecated in Electron 33,
+have been removed. `document.execCommand("paste")` from page script is now
+always disallowed, matching Chromium's default. Use the
+[async Clipboard API](https://developer.mozilla.org/en-US/docs/Web/API/Clipboard_API)
+(`navigator.clipboard.readText()`, gated by the `clipboard-read` permission)
+in the renderer, or the [`clipboard`](api/clipboard.md) module in the main
+process, instead.
+
+```js
+// Removed
+const win = new BrowserWindow({ webPreferences: { enableDeprecatedPaste: true } })
+document.execCommand('paste')
+
+// Replace with:
+const text = await navigator.clipboard.readText()
+```
+
+### Deprecated: `preconnect` event on `session`
+
+The `preconnect` event on `Session` is deprecated. Use the
+[`preconnect` event on `WebFrameMain`](api/web-frame-main.md#event-preconnect)
+instead, since preconnection hints belong to the frame that requested them.
+The session event continues to forward hints from live frames with a
+deprecation warning. Hints from frames that have already been destroyed are
+no longer emitted.
+
+```js
+// Deprecated
+win.webContents.session.on('preconnect', (event, url, allowCredentials, frame) => {})
+
+// Replace with:
+win.webContents.mainFrame.on('preconnect', (event, url, allowCredentials) => {})
+
+// To observe newly created frames, including subframes:
+win.webContents.on('frame-created', (event, { frame }) => {
+  frame?.on('preconnect', (event, url, allowCredentials) => {})
+})
+```
+
+### Behavior Changed: window sizes are capped below the GPU limit
+
+A window's outer size, frame included, is now clamped to the maximum
+supported window size: 16384 physical pixels divided by the highest scale
+factor the window can render at, minus 128 for shadows (16256 at 1x, 8064 at
+2x). Offscreen windows use their `deviceScaleFactor`. Larger windows crash
+Chromium's GPU compositor. This applies to every programmatic resize, including
+`win.setSize`, `win.setContentSize`, `win.setBounds`, `win.setContentBounds`,
+`window.resizeTo()` and the DevTools protocol's `Browser.setWindowBounds`, as
+well as `win.setMinimumSize`, `win.setMaximumSize` and the `width`, `height`,
+`minWidth`, `minHeight`, `maxWidth` and `maxHeight` constructor options.
+Resizing a window by dragging its edges is capped at the same size on every
+platform, including macOS with `enableLargerThanScreen: true`. On Linux and
+Windows `win.getMaximumSize()` still returns `0` for an axis with no maximum
+set.
+
+Oversized values are no longer passed through to the OS. They are clamped
+without throwing, and a `WindowSizeClamped` process warning is emitted. Apps that size windows past
+the cap on purpose, for example a hidden window sized for a full-page
+`capturePage()`, now get a smaller window and should capture in tiles instead.
+See [`win.setSize`](api/browser-window.md#winsetsizewidth-height-animate).
+
 ## Breaking API Changes (46.0)
+
+### Removed: `--experimental-transform-types` command-line switch
+
+Node.js 26 removed the `--experimental-transform-types` flag, so Electron no
+longer accepts it. Electron ignores it on its command line, and
+`ELECTRON_RUN_AS_NODE` exits with a "bad option" error, as Node.js does.
+Type stripping of TypeScript files is still enabled by default; compile
+TypeScript-only syntax such as `enum` and `namespace` with a TypeScript
+compiler or bundler instead.
 
 ### Behavior Changed: `--no-stdio-init` command-line switch is ignored
 
@@ -38,6 +207,21 @@ child had not exited. It now matches Node's `child_process.kill()`: it sends
 child that handles `SIGTERM` decides when, or whether, to exit. A child that
 ignores `SIGTERM` is no longer terminated by `kill()`; have it exit from its
 `SIGTERM` handler instead.
+
+### Behavior Changed: inspector commands that run JavaScript wait for a busy thread
+
+When debugging the main process, a utility process or a worker thread with
+`--inspect`, Chrome DevTools Protocol commands that can run JavaScript, such as
+`Runtime.evaluate`, `Runtime.callFunctionOn` and `Runtime.enable`, are no longer
+handled while that thread is busy running JavaScript. They now run once the
+thread returns to the event loop or pauses. Previously they ran in the middle of
+the busy code. To inspect a thread that does not return, pause it first, with
+`Debugger.pause` or the Pause button in DevTools, and evaluate in the pause.
+
+Commands that do not run JavaScript, such as `Debugger.enable`, `Debugger.pause`
+and the `Profiler` commands, still run while the thread is busy and may be
+answered before earlier commands that are waiting. This matches how Chromium
+handles renderer processes.
 
 ### Removed: `safeStorage.isEncryptionAvailable()`, `safeStorage.encryptString()` and `safeStorage.decryptString()`
 
@@ -427,7 +611,7 @@ must also set `Sec-Fetch-Mode` to `navigate`.
 
 ### Removed: Unity desktop environment support on Linux
 
-Unity has not been the default desktop environment in Ubuntu LTS since version 16.04, which is not supported by current versions of Electron. The deprecation does not
+Unity has not been the default desktop environment in Ubuntu LTS since version 16.04, which is not supported by current versions of Electron. The removal does not
 prevent Electron from running on Unity if it is installed in a newer distribution, but it will no longer offer unique functionality. In general, Electron supports
 modern [Freedesktop](https://specifications.freedesktop.org/) standards on Linux rather than APIs which only work in specific environments.
 
@@ -824,7 +1008,7 @@ npm install electron --save-dev --ignore-scripts
 # will download the binary on demand before starting electron process
 npx electron .
 
-# subsequent runs will used the binary downloaded from the first run
+# subsequent runs will use the binary downloaded from the first run
 npx electron .
 ```
 
@@ -1400,7 +1584,7 @@ See [crbug.com/332584706](https://issues.chromium.org/issues/332584706) for more
 
 ### Behavior Changed: `window.flashFrame(bool)` will flash dock icon continuously on macOS
 
-This brings the behavior to parity with Windows and Linux. Prior behavior: The first `flashFrame(true)` bounces the dock icon only once (using the [NSInformationalRequest](https://developer.apple.com/documentation/appkit/nsrequestuserattentiontype/nsinformationalrequest) level) and `flashFrame(false)` does nothing. New behavior: Flash continuously until `flashFrame(false)` is called. This uses the [NSCriticalRequest](https://developer.apple.com/documentation/appkit/nsrequestuserattentiontype/nscriticalrequest) level instead. To explicitly use `NSInformationalRequest` to cause a single dock icon bounce, it is still possible to use [`dock.bounce('informational')`](https://www.electronjs.org/docs/latest/api/dock#dockbouncetype-macos).
+This brings the behavior to parity with Windows and Linux. Prior behavior: The first `flashFrame(true)` bounces the dock icon only once (using the [NSInformationalRequest](https://developer.apple.com/documentation/appkit/nsapplication/requestuserattentiontype/informationalrequest?language=objc) level) and `flashFrame(false)` does nothing. New behavior: Flash continuously until `flashFrame(false)` is called. This uses the [NSCriticalRequest](https://developer.apple.com/documentation/appkit/nsapplication/requestuserattentiontype/criticalrequest?language=objc) level instead. To explicitly use `NSInformationalRequest` to cause a single dock icon bounce, it is still possible to use [`dock.bounce('informational')`](https://www.electronjs.org/docs/latest/api/dock#dockbouncetype-macos).
 
 ## Breaking API Changes (30.0)
 
@@ -1430,7 +1614,7 @@ If so, that logic will no longer be needed in Electron 30 as autoresizing behavi
 
 ### Deprecated: `BrowserView`
 
-The [`BrowserView`](./api/browser-view.md) class has been deprecated and
+The `BrowserView` class has been deprecated and
 replaced by the new [`WebContentsView`](./api/web-contents-view.md) class.
 
 `BrowserView` related methods in [`BrowserWindow`](./api/browser-window.md) have

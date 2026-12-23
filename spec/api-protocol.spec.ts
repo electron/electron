@@ -1222,6 +1222,25 @@ describe('protocol module', () => {
       expect(await get('http-like://x/dir1/file1')).toMatchObject({ status: 200, body: 'file1\n' });
     });
 
+    it('does not follow asar link entries out of the root', async () => {
+      protocol.registerSource('http-like', {
+        routes: [{ source: { type: 'directory', root: path.join(fixturesPath, 'asar', 'links.asar', 'public') } }]
+      });
+      expect(await get('http-like://x/evil.txt')).toMatch(/ERR_FILE_NOT_FOUND/);
+      expect(await get('http-like://x/dir/secret.txt')).toMatch(/ERR_FILE_NOT_FOUND/);
+      expect(await get('http-like://x/alias.html')).toMatchObject({ status: 200, body: 'public index\n' });
+      expect(await get('http-like://x/subdir/file.txt')).toMatchObject({ status: 200, body: 'inside\n' });
+    });
+
+    it('serves a root that is itself an asar link entry', async () => {
+      protocol.registerSource('http-like', {
+        routes: [{ source: { type: 'directory', root: path.join(fixturesPath, 'asar', 'links.asar', 'www') } }]
+      });
+      expect(await get('http-like://x/')).toMatchObject({ status: 200, body: 'public index\n' });
+      expect(await get('http-like://x/sub/file.txt')).toMatchObject({ status: 200, body: 'inside\n' });
+      expect(await get('http-like://x/evil.txt')).toMatch(/ERR_FILE_NOT_FOUND/);
+    });
+
     it('serves a page, and its fetches while the main process is busy', async () => {
       register();
       const w = new BrowserWindow({ show: false, webPreferences: { sandbox: true } });
@@ -2718,14 +2737,18 @@ describe('protocol module', () => {
         protocol.unhandle('cors');
       });
       await contents.loadURL('cors://foo/');
-      contents.executeJavaScript(`
+      contents
+        .executeJavaScript(
+          `
         const stream = new ReadableStream({
           async start(controller) {
             window.controller = controller // no GC
           },
         });
         fetch(location.href + '/fetch', {method: 'POST', body: stream, duplex: 'half'}).then(x => x.text()).catch(err => err)
-      `);
+      `
+        )
+        .catch(() => {});
       const req = await receivedRequest;
       contents.destroy();
       // Undo .destroy() for the next test

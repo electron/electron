@@ -187,8 +187,8 @@ bool ElectronHidDelegate::CanRequestDevicePermission(
   auto* permission_manager = static_cast<ElectronPermissionManager*>(
       browser_context->GetPermissionControllerDelegate());
   return permission_manager->CheckPermissionWithDetails(
-      blink::PermissionType::HID, render_frame_host, requesting_origin.GetURL(),
-      std::move(details));
+      ElectronPermissionType::kHid, render_frame_host,
+      requesting_origin.GetURL(), std::move(details));
 }
 
 bool ElectronHidDelegate::HasDevicePermission(

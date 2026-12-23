@@ -5,6 +5,7 @@
 #include "shell/browser/api/electron_api_auto_updater.h"
 
 #include "base/time/time.h"
+#include "gin/persistent.h"
 #include "shell/browser/javascript_environment.h"
 #include "shell/browser/native_window.h"
 #include "shell/browser/window_list.h"
@@ -103,7 +104,7 @@ void AutoUpdater::OnUpdateDownloaded(const std::string& release_notes,
   Emit("update-downloaded", release_notes, release_name, release_date, url,
        // Keep compatibility with old APIs.
        base::BindRepeating(&AutoUpdater::QuitAndInstall,
-                           base::Unretained(this)));
+                           gin::WrapWeakPersistent(this)));
 }
 
 void AutoUpdater::OnWindowAllClosed() {

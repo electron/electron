@@ -66,7 +66,7 @@ console.log(contents)
 
 > [!NOTE]
 > A renderer process is also created for [web embeds][web-embed] such as the
-> `BrowserView` module. The `webContents` object is also accessible for embedded
+> `WebContentsView` module. The `webContents` object is also accessible for embedded
 > web content.
 
 Because the `BrowserWindow` module is an [`EventEmitter`][event-emitter], you can also
@@ -132,13 +132,10 @@ or other Node.js APIs. In order to directly include NPM modules in the renderer,
 you must use the same bundler toolchains (for example, `webpack` or `parcel`) that you
 use on the web.
 
-:::warning
-
-Renderer processes can be spawned with a full Node.js environment for ease of
-development. Historically, this used to be the default, but this feature was disabled
-for security reasons.
-
-:::
+> [!WARNING]
+> Renderer processes can be spawned with a full Node.js environment for ease of
+> development. Historically, this used to be the default, but this feature was disabled
+> for security reasons.
 
 At this point, you might be wondering how your renderer process user interfaces
 can interact with Node.js and Electron's native desktop functionality if these

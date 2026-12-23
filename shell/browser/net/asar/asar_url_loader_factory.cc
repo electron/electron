@@ -10,6 +10,7 @@
 #include "base/memory/self_deleting.h"
 #include "content/public/browser/browser_task_traits.h"
 #include "content/public/browser/browser_thread.h"
+#include "net/http/http_response_headers.h"
 #include "shell/browser/net/asar/asar_url_loader.h"
 
 namespace electron {

@@ -47,6 +47,7 @@
 #include "content/public/common/content_switches.h"
 #include "crypto/crypto_buildflags.h"
 #include "electron/mas.h"
+#include "gin/persistent.h"
 #include "media/audio/audio_manager.h"
 #include "net/dns/public/dns_over_https_config.h"
 #include "net/dns/public/dns_over_https_server_config.h"
@@ -97,6 +98,7 @@
 #include "shell/common/options_switches.h"
 #include "shell/common/thread_restrictions.h"
 #include "shell/common/v8_util.h"
+#include "ui/base/mojom/window_open_disposition.mojom-shared.h"
 #include "ui/gfx/image/image.h"
 #include "v8/include/cppgc/allocation.h"
 #include "v8/include/v8-traced-handle.h"
@@ -729,7 +731,7 @@ bool App::CanCreateWindow(
     const GURL& target_url,
     const content::Referrer& referrer,
     const std::string& frame_name,
-    WindowOpenDisposition disposition,
+    ui::mojom::WindowOpenDisposition disposition,
     const blink::mojom::WindowFeatures& features,
     const std::string& raw_features,
     const scoped_refptr<network::ResourceRequestBody>& body,
@@ -1121,7 +1123,8 @@ bool App::RequestSingleInstanceLock(gin::Arguments* args) {
   // The user_dir may not have been created yet.
   base::CreateDirectoryAndGetError(user_dir, nullptr);
 
-  auto cb = base::BindRepeating(&App::OnSecondInstance, base::Unretained(this));
+  auto cb = base::BindRepeating(&App::OnSecondInstance,
+                                gin::WrapWeakPersistent(this));
 
   blink::CloneableMessage additional_data_message;
   args->GetNext(&additional_data_message);
@@ -1400,7 +1403,7 @@ void App::ImportCertificate(gin_helper::ErrorThrower thrower,
 
   if (!certificate_manager_model_) {
     CertificateManagerModel::Create(base::BindOnce(
-        &App::OnCertificateManagerModelCreated, base::Unretained(this),
+        &App::OnCertificateManagerModelCreated, gin::WrapWeakPersistent(this),
         std::move(options), std::move(callback)));
     return;
   }
@@ -1875,10 +1878,21 @@ v8::Local<v8::Value> App::GetDockAPI(v8::Isolate* isolate) {
                        base::BindRepeating(&Browser::DockShow, browser));
     dock_obj.SetMethod("isVisible",
                        base::BindRepeating(&Browser::DockIsVisible, browser));
-    dock_obj.SetMethod("setMenu", base::BindRepeating(&App::DockSetMenu,
-                                                      base::Unretained(this)));
-    dock_obj.SetMethod("getMenu", base::BindRepeating(&App::DockGetMenu,
-                                                      base::Unretained(this)));
+    dock_obj.SetMethod(
+        "setMenu",
+        base::BindRepeating(&App::DockSetMenu, gin::WrapWeakPersistent(this)));
+    // A weak receiver cannot be bound to a method with a return value, so
+    // check the persistent by hand and return null if the App has been
+    // collected.
+    dock_obj.SetMethod("getMenu",
+                       base::BindRepeating(
+                           [](const cppgc::WeakPersistent<App>& app,
+                              v8::Isolate* isolate) -> v8::Local<v8::Value> {
+                             if (!app)
+                               return v8::Null(isolate);
+                             return app->DockGetMenu(isolate);
+                           },
+                           gin::WrapWeakPersistent(this)));
     dock_obj.SetMethod("setIcon",
                        base::BindRepeating(&Browser::DockSetIcon, browser));
 
@@ -2094,9 +2108,7 @@ gin::ObjectTemplateBuilder App::GetObjectTemplateBuilder(v8::Isolate* isolate) {
 #else
       .SetMethod("setAppUserModelId",
                  base::BindRepeating(&Browser::SetAppUserModelID, browser))
-      .SetMethod("setToastActivatorCLSID",
-                 base::BindRepeating(&App::SetToastActivatorCLSID,
-                                     base::Unretained(this)))
+      .SetMethod("setToastActivatorCLSID", &App::SetToastActivatorCLSID)
       .SetProperty("toastActivatorCLSID", &App::GetToastActivatorCLSID)
 #endif
       .SetMethod(

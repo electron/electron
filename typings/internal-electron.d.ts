@@ -36,17 +36,11 @@ declare namespace Electron {
     _getAlwaysOnTopLevel: () => string;
     devToolsWebContents: WebContents;
     frameName: string;
-    _browserViews: BrowserView[];
     on(event: '-touch-bar-interaction', listener: (event: Event, itemID: string, details: any) => void): this;
     removeListener(
       event: '-touch-bar-interaction',
       listener: (event: Event, itemID: string, details: any) => void
     ): this;
-  }
-
-  interface BrowserView {
-    ownerWindow: BrowserWindow | null;
-    webContentsView: WebContentsView;
   }
 
   interface BrowserWindowConstructorOptions {
@@ -121,7 +115,6 @@ declare namespace Electron {
     detachFromOuterFrame(): void;
     setEmbedder(embedder: Electron.WebContents): void;
     viewInstanceId: number;
-    _setOwnerWindow(w: BaseWindow | null): void;
   }
 
   interface WebFrameMain {
@@ -138,11 +131,10 @@ declare namespace Electron {
   interface WebPreferences {
     disablePopups?: boolean;
     embedder?: Electron.WebContents;
-    type?: 'backgroundPage' | 'window' | 'browserView' | 'remote' | 'webview' | 'offscreen';
+    type?: 'backgroundPage' | 'window' | 'remote' | 'webview' | 'offscreen';
   }
 
   interface Session {
-    _setDisplayMediaRequestHandler: Electron.Session['setDisplayMediaRequestHandler'];
     _registerLocalAIHandler(handler: ElectronInternal.UtilityProcessWrapper | null): void;
   }
 

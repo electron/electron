@@ -496,7 +496,7 @@ v8::MaybeLocal<v8::Value> PassValueToOtherContext(
 
 void ProxyFunctionWrapper(const v8::FunctionCallbackInfo<v8::Value>& info) {
   TRACE_EVENT0("electron", "ContextBridge::ProxyFunctionWrapper");
-  v8::Local<v8::Value> data = info.DataV2().As<v8::Value>();
+  v8::Local<v8::Value> data = info.Data().As<v8::Value>();
   CHECK(data->IsArray());
   v8::Local<v8::Array> state = data.As<v8::Array>();
   gin::Arguments args{info};

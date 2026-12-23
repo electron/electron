@@ -14,10 +14,10 @@ Reviewed-By: Anna Henningsen <anna@addaleax.net>
 (cherry picked from commit 0401a2d083bbfa2a816cb2906597a3df7d69b20a)
 
 diff --git a/src/node_wasi.cc b/src/node_wasi.cc
-index f5aff2f65fe6b9f48cf970ab3e7c57cfe4885f85..3a5108db01568649089c08ee6e3a34d91f136e3f 100644
+index 326e449b391e20acab2d8bdebc2c3121e239141b..844221b88983b130cbf078c582c9cba47afd0ff0 100644
 --- a/src/node_wasi.cc
 +++ b/src/node_wasi.cc
-@@ -234,7 +234,7 @@ void WASI::New(const FunctionCallbackInfo<Value>& args) {
+@@ -235,7 +235,7 @@ void WASI::New(const FunctionCallbackInfo<Value>& args) {
  template <typename FT, FT F, typename R, typename... Args>
  void WASI::WasiFunction<FT, F, R, Args...>::SetFunction(
      Environment* env, const char* name, Local<FunctionTemplate> tmpl) {
