@@ -10,6 +10,7 @@
 
 #include "build/build_config.h"
 #include "content/public/browser/web_authentication_delegate.h"
+#include "electron/buildflags/buildflags.h"
 
 namespace electron {
 
@@ -56,6 +57,15 @@ class ElectronWebAuthenticationDelegate
   void IsUserVerifyingPlatformAuthenticatorAvailableOverride(
       content::RenderFrameHost* render_frame_host,
       base::OnceCallback<void(std::optional<bool>)> callback) override;
+#if BUILDFLAG(ENABLE_ELECTRON_EXTENSIONS)
+  // Allows enabled macOS extensions to use WebAuthn strictly for their own
+  // extension ID while keeping credential scoping on the serialized
+  // `chrome-extension://<id>` origin.
+  bool OverrideCallerOriginAndRelyingPartyIdValidation(
+      content::BrowserContext* browser_context,
+      const url::Origin& caller_origin,
+      const std::string& relying_party_id) override;
+#endif  // BUILDFLAG(ENABLE_ELECTRON_EXTENSIONS)
 #endif
 
  private:

@@ -16,6 +16,12 @@
 #include "shell/browser/electron_browser_context.h"
 #include "shell/browser/webauthn/electron_platform_passkeys_authenticator.h"
 #include "shell/common/electron_constants.h"
+#if BUILDFLAG(ENABLE_ELECTRON_EXTENSIONS)
+#include "extensions/browser/extension_registry.h"
+#include "extensions/common/constants.h"
+#include "extensions/common/extension.h"
+#include "url/origin.h"
+#endif  // BUILDFLAG(ENABLE_ELECTRON_EXTENSIONS)
 #endif
 
 namespace electron {
@@ -108,6 +114,36 @@ void ElectronWebAuthenticationDelegate::
   }
   std::move(callback).Run(std::nullopt);
 }
+
+#if BUILDFLAG(ENABLE_ELECTRON_EXTENSIONS)
+bool ElectronWebAuthenticationDelegate::
+    OverrideCallerOriginAndRelyingPartyIdValidation(
+        content::BrowserContext* browser_context,
+        const url::Origin& caller_origin,
+        const std::string& relying_party_id) {
+  if (!browser_context) {
+    return false;
+  }
+
+  if (caller_origin.scheme() != extensions::kExtensionScheme) {
+    return false;
+  }
+
+  extensions::ExtensionRegistry* registry =
+      extensions::ExtensionRegistry::Get(browser_context);
+  if (!registry) {
+    return false;
+  }
+
+  const extensions::Extension* extension =
+      registry->enabled_extensions().GetByID(caller_origin.host());
+  if (!extension) {
+    return false;
+  }
+
+  return relying_party_id == extension->id();
+}
+#endif  // BUILDFLAG(ENABLE_ELECTRON_EXTENSIONS)
 #endif  // BUILDFLAG(IS_MAC)
 
 }  // namespace electron
