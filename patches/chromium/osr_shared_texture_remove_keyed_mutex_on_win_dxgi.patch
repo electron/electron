@@ -11,7 +11,7 @@ For resolving complex conflict please pin @reitowo
 For more reason please see: https://crrev.com/c/5465148
 
 diff --git a/gpu/command_buffer/service/shared_image/d3d_image_backing_factory.cc b/gpu/command_buffer/service/shared_image/d3d_image_backing_factory.cc
-index 297e9495a0e68fe46439067c2127412f1f192b4c..c3f45671bbe5f8577980e2e6ca3060a11c8e4273 100644
+index 66d12325d79b7eb637c9ce79f76e68ee18047cda..c4b6ff45d9a4b282c539110e6aea8138d2e70160 100644
 --- a/gpu/command_buffer/service/shared_image/d3d_image_backing_factory.cc
 +++ b/gpu/command_buffer/service/shared_image/d3d_image_backing_factory.cc
 @@ -459,7 +459,8 @@ gfx::GpuMemoryBufferHandle D3DImageBackingFactory::CreateGpuMemoryBufferHandle(

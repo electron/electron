@@ -152,10 +152,10 @@ index b78f4ed032fb5f74065d6f045e20c8fbcb476633..8988483c063713f27729be75b3816465
    virtual void UnlockPointer(RenderWidgetHostImpl* render_widget_host) {}
  
 diff --git a/content/browser/renderer_host/render_widget_host_impl.cc b/content/browser/renderer_host/render_widget_host_impl.cc
-index 7dfa5885721e1c99c36bba8ad62f95d0526767f0..302d78249efb4e3f87bba585ec2a062682021551 100644
+index 43949b3283212232a0a5f579907fd86e572d42b6..6a104d160abf8678d917bf7c8fa7b3fd5b4fe7f7 100644
 --- a/content/browser/renderer_host/render_widget_host_impl.cc
 +++ b/content/browser/renderer_host/render_widget_host_impl.cc
-@@ -4266,6 +4266,7 @@ void RenderWidgetHostImpl::SetAutoscrollSelectionActiveInMainFrame(
+@@ -4289,6 +4289,7 @@ void RenderWidgetHostImpl::SetAutoscrollSelectionActiveInMainFrame(
  }
  
  void RenderWidgetHostImpl::RequestMouseLock(
@@ -163,7 +163,7 @@ index 7dfa5885721e1c99c36bba8ad62f95d0526767f0..302d78249efb4e3f87bba585ec2a0626
      bool from_user_gesture,
      bool unadjusted_movement,
      input::InputRouterImpl::RequestMouseLockCallback response) {
-@@ -4302,7 +4303,7 @@ void RenderWidgetHostImpl::RequestMouseLock(
+@@ -4325,7 +4326,7 @@ void RenderWidgetHostImpl::RequestMouseLock(
      return;
    }
  
@@ -185,10 +185,10 @@ index 3b9bd64a5a7d503a0c1dce2669e5bb8a83577c60..02898d44576ae3b5dd05825e48b8a88b
        bool unadjusted_movement,
        input::InputRouterImpl::RequestMouseLockCallback response) override;
 diff --git a/content/browser/web_contents/web_contents_impl.cc b/content/browser/web_contents/web_contents_impl.cc
-index 3c0f76d04402102ac0052eac6657a9cc6a189b8b..9cf0be8fe0a494609e96cee7aae05dc0aa9985c3 100644
+index 80df1546afae5935e884af42b644535fbd1caf7e..ddbd9f3f33463f66bcfad51033fdc3ef41a6c56d 100644
 --- a/content/browser/web_contents/web_contents_impl.cc
 +++ b/content/browser/web_contents/web_contents_impl.cc
-@@ -5717,6 +5717,7 @@ blink::mojom::ApplicationContext WebContentsImpl::GetApplicationContext()
+@@ -5724,6 +5724,7 @@ blink::mojom::ApplicationContext WebContentsImpl::GetApplicationContext()
  
  void WebContentsImpl::RequestToLockPointer(
      RenderWidgetHostImpl* render_widget_host,
@@ -196,7 +196,7 @@ index 3c0f76d04402102ac0052eac6657a9cc6a189b8b..9cf0be8fe0a494609e96cee7aae05dc0
      bool user_gesture,
      bool last_unlocked_by_target) {
    OPTIONAL_TRACE_EVENT1("content", "WebContentsImpl::RequestPointerLock",
-@@ -5736,9 +5737,19 @@ void WebContentsImpl::RequestToLockPointer(
+@@ -5743,9 +5744,19 @@ void WebContentsImpl::RequestToLockPointer(
      }
    }
  
@@ -216,7 +216,7 @@ index 3c0f76d04402102ac0052eac6657a9cc6a189b8b..9cf0be8fe0a494609e96cee7aae05dc0
      observers_.NotifyObservers(&WebContentsObserver::PointerLockRequested);
      delegate->RequestPointerLock(this, user_gesture, last_unlocked_by_target);
    } else {
-@@ -10769,9 +10780,22 @@ bool WebContentsImpl::HasPointerLockWidgetInParentChain() {
+@@ -10778,9 +10789,22 @@ bool WebContentsImpl::HasPointerLockWidgetInParentChain() {
    return false;
  }
  
@@ -240,7 +240,7 @@ index 3c0f76d04402102ac0052eac6657a9cc6a189b8b..9cf0be8fe0a494609e96cee7aae05dc0
      static_cast<SurfaceEmbedConnectorImpl*>(connector)
          ->SetPointerLockWidgetInParentChain(widget);
 diff --git a/content/browser/web_contents/web_contents_impl.h b/content/browser/web_contents/web_contents_impl.h
-index 9141be5c796c15df85ee3adfd1e3f19f2f5ca200..59aca5be99fc465dceeb9ef45373342aaf55cb8a 100644
+index 55e9d3850611fad862bee1b7b8c63c5fbdc81a63..fd1336f3e9809de68bbccc1de7ba16941c321727 100644
 --- a/content/browser/web_contents/web_contents_impl.h
 +++ b/content/browser/web_contents/web_contents_impl.h
 @@ -1261,6 +1261,7 @@ class CONTENT_EXPORT WebContentsImpl
@@ -263,7 +263,7 @@ index 9141be5c796c15df85ee3adfd1e3f19f2f5ca200..59aca5be99fc465dceeb9ef45373342a
    const std::set<raw_ptr<RenderFrameHostImpl>>& fullscreen_frames_for_testing()
        const {
      return fullscreen_frames_;
-@@ -2838,6 +2844,9 @@ class CONTENT_EXPORT WebContentsImpl
+@@ -2843,6 +2849,9 @@ class CONTENT_EXPORT WebContentsImpl
    raw_ptr<RenderWidgetHostImpl, DanglingUntriaged> pointer_lock_widget_ =
        nullptr;
  
@@ -306,10 +306,10 @@ index ea404c111af535a60ee9dd4fc9c50375fc12f98e..893ff8452340f7018ddd4d4941b01533
            pending_remote<blink.mojom.PointerLockContext>? context);
  };
 diff --git a/third_party/blink/renderer/core/frame/web_frame_widget_impl.cc b/third_party/blink/renderer/core/frame/web_frame_widget_impl.cc
-index 12a7052eb431e0fe48260042ddead74b7f373b71..22d1c105055a19864710a0cf40fb567a5ffc9103 100644
+index 4fbd31efa77863c1f665aa6fd1d2efc7c4a7400e..14c922a21ed0acc7f31945d331a826a6f7625aae 100644
 --- a/third_party/blink/renderer/core/frame/web_frame_widget_impl.cc
 +++ b/third_party/blink/renderer/core/frame/web_frame_widget_impl.cc
-@@ -4003,6 +4003,7 @@ void WebFrameWidgetImpl::CancelComposition() {
+@@ -4027,6 +4027,7 @@ void WebFrameWidgetImpl::CancelComposition() {
  }
  
  void WebFrameWidgetImpl::RequestMouseLock(
@@ -317,7 +317,7 @@ index 12a7052eb431e0fe48260042ddead74b7f373b71..22d1c105055a19864710a0cf40fb567a
      bool has_transient_user_activation,
      bool request_unadjusted_movement,
      mojom::blink::WidgetInputHandlerHost::RequestMouseLockCallback callback) {
-@@ -4016,7 +4017,7 @@ void WebFrameWidgetImpl::RequestMouseLock(
+@@ -4040,7 +4041,7 @@ void WebFrameWidgetImpl::RequestMouseLock(
    // callback. It does share the same signature as the mojo definition
    // for simplicity.
    if (host) {
@@ -327,7 +327,7 @@ index 12a7052eb431e0fe48260042ddead74b7f373b71..22d1c105055a19864710a0cf40fb567a
    }
  }
 diff --git a/third_party/blink/renderer/core/frame/web_frame_widget_impl.h b/third_party/blink/renderer/core/frame/web_frame_widget_impl.h
-index 2889bb6f0ad35aba04beb81be6b5c54841bb5d91..6ecb242f31cab9e388801e168ddf314d8ca2f374 100644
+index f2e605fd92d4f789faa2f4a0a8f2cb1294a86afa..4a7e51511bc49f698d03957f85e9a0c17c174581 100644
 --- a/third_party/blink/renderer/core/frame/web_frame_widget_impl.h
 +++ b/third_party/blink/renderer/core/frame/web_frame_widget_impl.h
 @@ -344,6 +344,7 @@ class CORE_EXPORT WebFrameWidgetImpl
@@ -359,7 +359,7 @@ index d70f35835e6499a6194b0af53595012a4bb74748..93cb80e8349241717f58ac90c68de78d
          unadjusted_movement_requested,
          blink::BindOnce(&PointerLockController::LockRequestCallback,
 diff --git a/third_party/blink/renderer/platform/widget/frame_widget.h b/third_party/blink/renderer/platform/widget/frame_widget.h
-index 59210b5cdc691048408ed52a2a4d7236a6bdcf0f..83ef7de95aded0f760abd61ee601204662a99e7b 100644
+index 0e841b9b10f83e81b7b34995b36e6bd2fdf50fa2..ae6f210edc41148cbd84e823ea6693a81a2ecd80 100644
 --- a/third_party/blink/renderer/platform/widget/frame_widget.h
 +++ b/third_party/blink/renderer/platform/widget/frame_widget.h
 @@ -17,6 +17,7 @@

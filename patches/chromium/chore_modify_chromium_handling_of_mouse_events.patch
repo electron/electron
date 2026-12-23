@@ -34,10 +34,10 @@ index 71369849b03df6af30ee2b0ee78a5d56f09a3b5a..cd2926fa0b4e6281970364eb32c193a5
  
  class ScrollEvent;
 diff --git a/ui/views/widget/desktop_aura/desktop_window_tree_host_win.cc b/ui/views/widget/desktop_aura/desktop_window_tree_host_win.cc
-index bd6e77204f2fa9ebffad71b0464755039b61cd68..06015841b4bd74d2938622d3f7cf840eda814d22 100644
+index 45b9f8ea256f6ac1178133437a069a89aa8f1a6e..bb6d5282e14e91b29c7758d7a72fa26f2c7ceee6 100644
 --- a/ui/views/widget/desktop_aura/desktop_window_tree_host_win.cc
 +++ b/ui/views/widget/desktop_aura/desktop_window_tree_host_win.cc
-@@ -1896,6 +1896,10 @@ HBRUSH DesktopWindowTreeHostWin::GetBackgroundPaintBrush() {
+@@ -1913,6 +1913,10 @@ HBRUSH DesktopWindowTreeHostWin::GetBackgroundPaintBrush() {
    return background_paint_brush_;
  }
  
@@ -49,10 +49,10 @@ index bd6e77204f2fa9ebffad71b0464755039b61cd68..06015841b4bd74d2938622d3f7cf840e
  DesktopWindowTreeHostWin::GetSingletonDesktopNativeCursorManager() {
    return new DesktopNativeCursorManagerWin();
 diff --git a/ui/views/widget/desktop_aura/desktop_window_tree_host_win.h b/ui/views/widget/desktop_aura/desktop_window_tree_host_win.h
-index 3ae7df144c8ff3a54fbadd5250d293cfd525ea28..a59b329b6b2691a2dddcb960885614201c15cebf 100644
+index 8fda9ff39cbc5860f0e5c17acabe5e93f4c040ba..d5f5488bf57d46cc59b63b3641c0f5bc2533ef08 100644
 --- a/ui/views/widget/desktop_aura/desktop_window_tree_host_win.h
 +++ b/ui/views/widget/desktop_aura/desktop_window_tree_host_win.h
-@@ -289,6 +289,7 @@ class VIEWS_EXPORT DesktopWindowTreeHostWin
+@@ -290,6 +290,7 @@ class VIEWS_EXPORT DesktopWindowTreeHostWin
    void HandleWindowScaleFactorChanged(float window_scale_factor) override;
    void HandleHeadlessWindowBoundsChanged(const gfx::Rect& bounds) override;
    HBRUSH GetBackgroundPaintBrush() override;
@@ -61,10 +61,10 @@ index 3ae7df144c8ff3a54fbadd5250d293cfd525ea28..a59b329b6b2691a2dddcb96088561420
    Widget* GetWidget();
    const Widget* GetWidget() const;
 diff --git a/ui/views/win/hwnd_message_handler.cc b/ui/views/win/hwnd_message_handler.cc
-index 3e5f4e3af6b4fada298a08b1ff803a817e9d754f..267f9f244353d103041d14702083da61ecebefab 100644
+index 72f6eb3f45a7d5e9632c2a1ddae8dd013d97b345..598b92f7105ce6a1b24c513d1eeecee463a5e3b9 100644
 --- a/ui/views/win/hwnd_message_handler.cc
 +++ b/ui/views/win/hwnd_message_handler.cc
-@@ -3693,15 +3693,19 @@ LRESULT HWNDMessageHandler::HandleMouseEventInternal(UINT message,
+@@ -3875,15 +3875,19 @@ LRESULT HWNDMessageHandler::HandleMouseEventInternal(UINT message,
      }
      // We must let Windows handle the caption buttons if it's drawing them, or
      // they won't work.
@@ -86,7 +86,7 @@ index 3e5f4e3af6b4fada298a08b1ff803a817e9d754f..267f9f244353d103041d14702083da61
        return 0;
      }
    }
-@@ -3724,6 +3728,7 @@ LRESULT HWNDMessageHandler::HandleMouseEventInternal(UINT message,
+@@ -3906,6 +3910,7 @@ LRESULT HWNDMessageHandler::HandleMouseEventInternal(UINT message,
      // handle alt-space, or in the frame itself.
      is_right_mouse_pressed_on_caption_ = false;
      ::ReleaseCapture();
@@ -94,7 +94,7 @@ index 3e5f4e3af6b4fada298a08b1ff803a817e9d754f..267f9f244353d103041d14702083da61
      // |point| is in window coordinates, but WM_NCHITTEST and TrackPopupMenu()
      // expect screen coordinates.
      POINT screen_point = CR_POINT_INITIALIZER_FROM_LPARAM(l_param);
-@@ -3732,7 +3737,17 @@ LRESULT HWNDMessageHandler::HandleMouseEventInternal(UINT message,
+@@ -3914,7 +3919,17 @@ LRESULT HWNDMessageHandler::HandleMouseEventInternal(UINT message,
          hwnd(), WM_NCHITTEST, 0, MAKELPARAM(screen_point.x, screen_point.y)));
      if (w_param == HTCAPTION || w_param == HTSYSMENU) {
        if (delegate_->UsesNativeSystemMenu()) {
@@ -114,10 +114,10 @@ index 3e5f4e3af6b4fada298a08b1ff803a817e9d754f..267f9f244353d103041d14702083da61
          delegate_->ShowCustomSystemMenu(gfx::Point(screen_point));
        }
 diff --git a/ui/views/win/hwnd_message_handler_delegate.h b/ui/views/win/hwnd_message_handler_delegate.h
-index be3ec89c4e0145d9c3c26e024a46be01f46465c4..5d30b432ab4358428afdd5f93826c7044dba1049 100644
+index 119808c00c270f78646d24a9b8519ea4d1b49b69..a03435fc3a80d9d2959a2b35d9dfe5eb76c4d833 100644
 --- a/ui/views/win/hwnd_message_handler_delegate.h
 +++ b/ui/views/win/hwnd_message_handler_delegate.h
-@@ -264,6 +264,10 @@ class VIEWS_EXPORT HWNDMessageHandlerDelegate {
+@@ -267,6 +267,10 @@ class VIEWS_EXPORT HWNDMessageHandlerDelegate {
    // if the default should be used.
    virtual HBRUSH GetBackgroundPaintBrush() = 0;
  

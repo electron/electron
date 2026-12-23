@@ -23,7 +23,7 @@ index 1074575bc56bd178918dc2d2b59225d230435d0e..40b746a6ed2fc59292c8a78837e2a7ff
      return receiver_.BindNewEndpointAndPassDedicatedRemote();
    }
 diff --git a/content/browser/renderer_host/render_view_host_impl.cc b/content/browser/renderer_host/render_view_host_impl.cc
-index fa22149c92a3447183ddafef8bafb9767a44f785..06b8907d2b0fc65ab11a012777cfd438527e8345 100644
+index 9f7f0ae6b886b7494809d87c8a2fe464fa2743a2..480d7cf26ae9e28554bd9562788936dfb94d8aad 100644
 --- a/content/browser/renderer_host/render_view_host_impl.cc
 +++ b/content/browser/renderer_host/render_view_host_impl.cc
 @@ -780,6 +780,11 @@ void RenderViewHostImpl::SetBackgroundOpaque(bool opaque) {
@@ -104,10 +104,10 @@ index ff782741a0b1939f770352e45c091cb79beaea5c..7993ed9ddc1468a38fe9ab326f012e6c
 +  SetSchedulerThrottling(bool allowed);
  };
 diff --git a/third_party/blink/public/web/web_view.h b/third_party/blink/public/web/web_view.h
-index a64f3ff6e46e7709527678638c7c2b488da03edb..4922113234419474626dac0a1347c9a884c13267 100644
+index bb49e619d3d1c5c8c26fda1c345781262bd132fc..26a00b201154d4f566a48164704c5bed061e1496 100644
 --- a/third_party/blink/public/web/web_view.h
 +++ b/third_party/blink/public/web/web_view.h
-@@ -360,6 +360,7 @@ class BLINK_EXPORT WebView {
+@@ -357,6 +357,7 @@ class BLINK_EXPORT WebView {
    // Scheduling -----------------------------------------------------------
  
    virtual PageScheduler* Scheduler() const = 0;
@@ -116,10 +116,10 @@ index a64f3ff6e46e7709527678638c7c2b488da03edb..4922113234419474626dac0a1347c9a8
    // Visibility -----------------------------------------------------------
  
 diff --git a/third_party/blink/renderer/core/exported/web_view_impl.cc b/third_party/blink/renderer/core/exported/web_view_impl.cc
-index e8e7ff7b89e7cb8a30f11ab2af298ccad1e68020..63fce7b9cebcc14eaf10904224d6f5ed5b51ce2f 100644
+index 592dfc51e0429c14e5eaec71468d58d69522a294..91e8a2f376e58437e0de4c1bb2c308b426f491b9 100644
 --- a/third_party/blink/renderer/core/exported/web_view_impl.cc
 +++ b/third_party/blink/renderer/core/exported/web_view_impl.cc
-@@ -579,6 +579,7 @@ WebViewImpl::WebViewImpl(
+@@ -576,6 +576,7 @@ WebViewImpl::WebViewImpl(
    CoreInitializer::GetInstance().ProvideModulesToPage(
        *page_, session_storage_namespace_id_);
  
@@ -127,7 +127,7 @@ index e8e7ff7b89e7cb8a30f11ab2af298ccad1e68020..63fce7b9cebcc14eaf10904224d6f5ed
    SetVisibilityState(visibility, /*is_initial_state=*/true);
    if (prerender_param) {
      page_->SetIsPrerendering(true);
-@@ -2660,6 +2661,13 @@ void WebViewImpl::SetPageLifecycleStateInternal(
+@@ -2652,6 +2653,13 @@ void WebViewImpl::SetPageLifecycleStateInternal(
    TRACE_EVENT2("navigation", "WebViewImpl::SetPageLifecycleStateInternal",
                 "old_state", old_state, "new_state", new_state);
  
@@ -141,7 +141,7 @@ index e8e7ff7b89e7cb8a30f11ab2af298ccad1e68020..63fce7b9cebcc14eaf10904224d6f5ed
    bool storing_in_bfcache = new_state->is_in_back_forward_cache &&
                              !old_state->is_in_back_forward_cache;
    bool restoring_from_bfcache = !new_state->is_in_back_forward_cache &&
-@@ -4418,10 +4426,26 @@ PageScheduler* WebViewImpl::Scheduler() const {
+@@ -4413,10 +4421,26 @@ PageScheduler* WebViewImpl::Scheduler() const {
    return GetPage()->GetPageScheduler();
  }
  
@@ -169,7 +169,7 @@ index e8e7ff7b89e7cb8a30f11ab2af298ccad1e68020..63fce7b9cebcc14eaf10904224d6f5ed
    // Do not throttle if the page should be painting.
    bool is_visible =
 diff --git a/third_party/blink/renderer/core/exported/web_view_impl.h b/third_party/blink/renderer/core/exported/web_view_impl.h
-index 677c9e399b7539e17c17ed76b0db8ec57e05191a..d12f832856ad56ece86ef91a43cb98d0acb0088c 100644
+index d5b59120fcc1b4df7e0289d5ab900aebadcc2587..b76101f778905b068b81876f83fde2d38194d3fb 100644
 --- a/third_party/blink/renderer/core/exported/web_view_impl.h
 +++ b/third_party/blink/renderer/core/exported/web_view_impl.h
 @@ -444,6 +444,7 @@ class CORE_EXPORT WebViewImpl final : public WebView,
@@ -180,7 +180,7 @@ index 677c9e399b7539e17c17ed76b0db8ec57e05191a..d12f832856ad56ece86ef91a43cb98d0
    void SetVisibilityState(mojom::blink::PageVisibilityState visibility_state,
                            bool is_initial_state) override;
    mojom::blink::PageVisibilityState GetVisibilityState() override;
-@@ -953,6 +954,12 @@ class CORE_EXPORT WebViewImpl final : public WebView,
+@@ -952,6 +953,12 @@ class CORE_EXPORT WebViewImpl final : public WebView,
    // If true, we send IPC messages when |preferred_size_| changes.
    bool send_preferred_size_changes_ = false;
  

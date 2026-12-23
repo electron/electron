@@ -26,10 +26,10 @@ hook called before the new RenderFrame is created so it can be picked up
 by RenderFrameCreated() on the same call stack.
 
 diff --git a/content/browser/renderer_host/render_frame_host_impl.cc b/content/browser/renderer_host/render_frame_host_impl.cc
-index 4a47eef70686df367ce79a036a4f15e73658f461..c6ae41c686f70975e53be85c2eff078c84e3ead6 100644
+index c95bc1c584a04c7efe7296bf771042f1ff83916b..633edb7cd50208c8e817b3ab80c15da9a25ab2b9 100644
 --- a/content/browser/renderer_host/render_frame_host_impl.cc
 +++ b/content/browser/renderer_host/render_frame_host_impl.cc
-@@ -11407,7 +11407,12 @@ void RenderFrameHostImpl::CreateNewWindow(
+@@ -11394,7 +11394,12 @@ void RenderFrameHostImpl::CreateNewWindow(
        new_main_rfh->GetSiteInstance()->browsing_instance_token(),
        delegate_->GetColorProviderColorMaps(),
        /*widget_screen_rect=*/std::nullopt,
@@ -44,7 +44,7 @@ index 4a47eef70686df367ce79a036a4f15e73658f461..c6ae41c686f70975e53be85c2eff078c
    new_main_rfh->render_view_host()->RenderViewCreated(new_main_rfh);
  
 diff --git a/content/common/frame.mojom b/content/common/frame.mojom
-index cc28813f565659ee1203fc5fb137a2744c4eb262..8564922ca0d325b98498c60ff5779ed599584c7e 100644
+index 1c383222e1d1d1dde6f02c6b6e494ac59efcde8b..7f170dca80c30e14ad82e19b4f6c6a6b75836810 100644
 --- a/content/common/frame.mojom
 +++ b/content/common/frame.mojom
 @@ -12,6 +12,7 @@ import "content/public/common/extra_mojo_js_features.mojom";
@@ -55,7 +55,7 @@ index cc28813f565659ee1203fc5fb137a2744c4eb262..8564922ca0d325b98498c60ff5779ed5
  import "mojo/public/mojom/base/unguessable_token.mojom";
  import "skia/public/mojom/skcolor.mojom";
  import "services/network/public/mojom/content_security_policy.mojom";
-@@ -653,6 +654,14 @@ struct CreateNewWindowReply {
+@@ -656,6 +657,14 @@ struct CreateNewWindowReply {
    // Initial window geometry.
    gfx.mojom.Rect? widget_screen_rect;
    gfx.mojom.Rect? window_screen_rect;
@@ -71,10 +71,10 @@ index cc28813f565659ee1203fc5fb137a2744c4eb262..8564922ca0d325b98498c60ff5779ed5
  
  // A per-navigation interface passed along with the BeginNavigation call, used
 diff --git a/content/public/browser/content_browser_client.cc b/content/public/browser/content_browser_client.cc
-index a98080b054c33851a379986f13419f94a10c72cc..bf8b72a95d94c9bddb7b74421161b7e8f24c1f27 100644
+index 2af11f0fd44c80d493d6bf73b670765c60f92605..bb5bcebb5b4bf0e57dfe122652cd09bee616d4f2 100644
 --- a/content/public/browser/content_browser_client.cc
 +++ b/content/public/browser/content_browser_client.cc
-@@ -848,6 +848,13 @@ bool ContentBrowserClient::CanCreateWindow(
+@@ -851,6 +851,13 @@ bool ContentBrowserClient::CanCreateWindow(
    return true;
  }
  
@@ -89,7 +89,7 @@ index a98080b054c33851a379986f13419f94a10c72cc..bf8b72a95d94c9bddb7b74421161b7e8
  ContentBrowserClient::CreateSpeechRecognitionManagerDelegate() {
    return nullptr;
 diff --git a/content/public/browser/content_browser_client.h b/content/public/browser/content_browser_client.h
-index d67a7c60921381f8a64c6d78c29b68593af2e85a..fff27490bf3f446036fa74759b3398395e17f6e6 100644
+index 463790730690b1d40b9d998c19a7a4ab4f12c95c..2fb06f215782531fdfd25fe548f09e1463d0b32b 100644
 --- a/content/public/browser/content_browser_client.h
 +++ b/content/public/browser/content_browser_client.h
 @@ -60,6 +60,7 @@
@@ -100,7 +100,7 @@ index d67a7c60921381f8a64c6d78c29b68593af2e85a..fff27490bf3f446036fa74759b339839
  #include "mojo/public/cpp/bindings/pending_remote.h"
  #include "mojo/public/cpp/bindings/remote.h"
  #include "mojo/public/cpp/system/message_pipe.h"
-@@ -1333,6 +1334,17 @@ class CONTENT_EXPORT ContentBrowserClient {
+@@ -1335,6 +1336,17 @@ class CONTENT_EXPORT ContentBrowserClient {
        bool opener_suppressed,
        bool* no_javascript_access);
  
@@ -148,10 +148,10 @@ index fa09fe97b16f45aadeb8c815b84535e91d1f4b6d..4179b6da5aaf7e289e58da082c5f6508
    // `outermost_origin` is only set if it is an extension scheme, otherwise
    // it will be null. It is null to avoid leaking unnecessary information into
 diff --git a/content/renderer/render_frame_impl.cc b/content/renderer/render_frame_impl.cc
-index 679af9d155c3ce0a1674fea953c9c52e50738e49..6d77c9af875c696bc13896da7dd7e02fe566fcb5 100644
+index 2651c0e86d25fa37b9c0964f17b344b4166a5881..bcbcf5f48c73ef3c86c2a6b75abac88877d18b92 100644
 --- a/content/renderer/render_frame_impl.cc
 +++ b/content/renderer/render_frame_impl.cc
-@@ -6510,6 +6510,14 @@ WebView* RenderFrameImpl::CreateNewWindow(
+@@ -6497,6 +6497,14 @@ WebView* RenderFrameImpl::CreateNewWindow(
      return nullptr;
    }
  

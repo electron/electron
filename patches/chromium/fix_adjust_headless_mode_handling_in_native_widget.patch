@@ -67,10 +67,10 @@ index d813e818d0b0a873b497de8756ef0f0a5d2bc2e8..1e8dd69481abcdf248ef6af8448526ff
    return _headless_info.get();
  }
 diff --git a/components/remote_cocoa/app_shim/native_widget_ns_window_bridge.mm b/components/remote_cocoa/app_shim/native_widget_ns_window_bridge.mm
-index e9a179f84306e5c66bcf51b046155e3bae48c5f6..d2c45f6a6a452e442ac94e5c461e44505fd1fcf2 100644
+index 38ce2db1fdca9343c5676f30b8e64d23a505c814..2b4401b480e7cdea946c21432afea3ae633c7963 100644
 --- a/components/remote_cocoa/app_shim/native_widget_ns_window_bridge.mm
 +++ b/components/remote_cocoa/app_shim/native_widget_ns_window_bridge.mm
-@@ -633,7 +633,7 @@ NSUInteger CountBridgedWindows(NSArray* child_windows) {
+@@ -636,7 +636,7 @@ NSUInteger CountBridgedWindows(NSArray* child_windows) {
    is_translucent_window_ = params->is_translucent;
    pending_restoration_data_ = params->state_restoration_data.Clone();
  
@@ -80,7 +80,7 @@ index e9a179f84306e5c66bcf51b046155e3bae48c5f6..d2c45f6a6a452e442ac94e5c461e4450
    }
  
 diff --git a/components/remote_cocoa/common/native_widget_ns_window.mojom b/components/remote_cocoa/common/native_widget_ns_window.mojom
-index 55a611854ad7fe43978b019eebc4a15ac6c03491..4243c00b5452c7dfae45d01d68b17313f9b04cec 100644
+index 3d7c980e689b0365cdd114f4b2b110cdfe36f852..a1ff3e78fe527cbcd77115300b898a2539f8e02b 100644
 --- a/components/remote_cocoa/common/native_widget_ns_window.mojom
 +++ b/components/remote_cocoa/common/native_widget_ns_window.mojom
 @@ -98,6 +98,9 @@ struct NativeWidgetNSWindowInitParams {
@@ -141,10 +141,10 @@ index abaca15f260b5c6b7f9d1788ab9a6af0556ee0f0..8d635956bf28b961b6e690cd0c924ca3
  
    // Register the CGWindowID (used to identify this window for video capture)
 diff --git a/ui/views/widget/widget.cc b/ui/views/widget/widget.cc
-index e25843c7a44fe5a5813d0fc9e3de35bf5a0e9607..045319a90feaf0148a6c7ba09fe3ae710e0de0cd 100644
+index 52b93bfd2556460817c70c04c4b02e525561d1de..414a659bd55a6a28fb36a23e06025566c7b16ebc 100644
 --- a/ui/views/widget/widget.cc
 +++ b/ui/views/widget/widget.cc
-@@ -300,6 +300,18 @@ ui::ZOrderLevel Widget::InitParams::EffectiveZOrderLevel() const {
+@@ -330,6 +330,18 @@ ui::ZOrderLevel Widget::InitParams::EffectiveZOrderLevel() const {
    }
  }
  
@@ -163,7 +163,7 @@ index e25843c7a44fe5a5813d0fc9e3de35bf5a0e9607..045319a90feaf0148a6c7ba09fe3ae71
  void Widget::InitParams::SetParent(Widget* parent_widget) {
    SetParent(parent_widget->GetNativeView());
  }
-@@ -574,6 +586,7 @@ void Widget::Init(InitParams params) {
+@@ -607,6 +619,7 @@ void Widget::Init(InitParams params) {
  
    params.child |= (params.type == InitParams::TYPE_CONTROL);
    is_top_level_ = !params.child;
@@ -172,10 +172,10 @@ index e25843c7a44fe5a5813d0fc9e3de35bf5a0e9607..045319a90feaf0148a6c7ba09fe3ae71
  
    if (params.opacity == views::Widget::InitParams::WindowOpacity::kInferred &&
 diff --git a/ui/views/widget/widget.h b/ui/views/widget/widget.h
-index 0b9c6f6422c538affe6d79b3163e0dc122a638d8..0ce21aa7baf54ecc05b79ceef66362ba96a1d378 100644
+index 947a1ee1b77cf63e0135af061e4843535c9bd0fb..a5c0f6a9c8a38c28c5f355ea024a6fdca29c6d99 100644
 --- a/ui/views/widget/widget.h
 +++ b/ui/views/widget/widget.h
-@@ -328,6 +328,11 @@ class VIEWS_EXPORT Widget : public internal::NativeWidgetDelegate,
+@@ -334,6 +334,11 @@ class VIEWS_EXPORT Widget : public internal::NativeWidgetDelegate,
      // case where |activatable| is |kDefault|.
      bool CanActivate() const;
  
@@ -187,7 +187,7 @@ index 0b9c6f6422c538affe6d79b3163e0dc122a638d8..0ce21aa7baf54ecc05b79ceef66362ba
      // Returns the z-order level, based on the overriding |z_order| but also
      // taking into account special levels due to |type|.
      ui::ZOrderLevel EffectiveZOrderLevel() const;
-@@ -510,6 +515,9 @@ class VIEWS_EXPORT Widget : public internal::NativeWidgetDelegate,
+@@ -516,6 +521,9 @@ class VIEWS_EXPORT Widget : public internal::NativeWidgetDelegate,
      std::string startup_id;
  #endif  // BUILDFLAG(IS_LINUX)
  
@@ -197,7 +197,7 @@ index 0b9c6f6422c538affe6d79b3163e0dc122a638d8..0ce21aa7baf54ecc05b79ceef66362ba
      // If set, the window size will follow the content preferred size.
      bool autosize = false;
  
-@@ -1321,6 +1329,11 @@ class VIEWS_EXPORT Widget : public internal::NativeWidgetDelegate,
+@@ -1331,6 +1339,11 @@ class VIEWS_EXPORT Widget : public internal::NativeWidgetDelegate,
    // with it. TYPE_CONTROL and TYPE_TOOLTIP is not considered top level.
    bool is_top_level() const { return is_top_level_; }
  
@@ -209,7 +209,7 @@ index 0b9c6f6422c538affe6d79b3163e0dc122a638d8..0ce21aa7baf54ecc05b79ceef66362ba
    // True if the window size will follow the content preferred size.
    bool is_autosized() const { return is_autosized_; }
  
-@@ -1862,6 +1875,9 @@ class VIEWS_EXPORT Widget : public internal::NativeWidgetDelegate,
+@@ -1872,6 +1885,9 @@ class VIEWS_EXPORT Widget : public internal::NativeWidgetDelegate,
    // If true, the mouse is currently down.
    bool is_mouse_button_pressed_ = false;
  

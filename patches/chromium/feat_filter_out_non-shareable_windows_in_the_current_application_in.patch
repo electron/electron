@@ -21,10 +21,10 @@ protecting a window during an active capture will not take effect until the
 next filter update or stream restart.
 
 diff --git a/content/browser/media/capture/native_screen_capture_picker_mac.mm b/content/browser/media/capture/native_screen_capture_picker_mac.mm
-index f65557d6c7e1ae13db8ed30dccb088cc3abe3c81..2cccdf24b68f6726195f1dbab04c73afff16d70f 100644
+index 236dcab14ed4e1e34b522e9e197cc6f0d9c48a0c..8f64782459bc4d223d7f81202feac35b144029ca 100644
 --- a/content/browser/media/capture/native_screen_capture_picker_mac.mm
 +++ b/content/browser/media/capture/native_screen_capture_picker_mac.mm
-@@ -730,7 +730,8 @@ void API_AVAILABLE(macos(14.0)) NativeScreenCapturePickerMac::
+@@ -735,7 +735,8 @@ void API_AVAILABLE(macos(14.0)) NativeScreenCapturePickerMac::
      }
      NSMutableArray<NSNumber*>* excluded_window_ids = [NSMutableArray array];
      for (NSWindow* window in [NSApp windows]) {
@@ -35,10 +35,10 @@ index f65557d6c7e1ae13db8ed30dccb088cc3abe3c81..2cccdf24b68f6726195f1dbab04c73af
          [excluded_window_ids addObject:@([window windowNumber])];
        }
 diff --git a/content/browser/media/capture/screen_capture_kit_device_mac.mm b/content/browser/media/capture/screen_capture_kit_device_mac.mm
-index 5459ea02c1f7fd119dc4ebfa4452c6b199036efc..4e4aeb2c831520041732f757f962793ada77d5a9 100644
+index 27a51bd6db7ecd5b1daa84c91aae198fbf4a3da0..ef9df64c4540b01ea4b711752fd71c84bc3bec02 100644
 --- a/content/browser/media/capture/screen_capture_kit_device_mac.mm
 +++ b/content/browser/media/capture/screen_capture_kit_device_mac.mm
-@@ -155,6 +155,32 @@ bool IsPresenterOverlayLargeActive(CFDictionaryRef attachment) {
+@@ -156,6 +156,32 @@ bool IsPresenterOverlayLargeActive(CFDictionaryRef attachment) {
    }
    return @[];
  }
@@ -71,7 +71,7 @@ index 5459ea02c1f7fd119dc4ebfa4452c6b199036efc..4e4aeb2c831520041732f757f962793a
  }  // namespace
  
  @interface ScreenCaptureKitDeviceHelper
-@@ -403,6 +429,9 @@ void OnShareableContentCreated(SCShareableContent* content) {
+@@ -406,6 +432,9 @@ void OnShareableContentCreated(SCShareableContent* content) {
                source_.id == webrtc::kFullDesktopScreenId) {
              NSArray<SCWindow*>* excluded_windows = GetWindowsToExclude(
                  content, pip_screen_capture_coordinator_proxy_.get(), source_);
@@ -81,7 +81,7 @@ index 5459ea02c1f7fd119dc4ebfa4452c6b199036efc..4e4aeb2c831520041732f757f962793a
              filter = [[SCContentFilter alloc] initWithDisplay:display
                                               excludingWindows:excluded_windows];
              stream_config_content_size_ =
-@@ -707,6 +736,8 @@ void OnShareableContentForFilterUpdate(SCShareableContent* content) {
+@@ -710,6 +739,8 @@ void OnShareableContentForFilterUpdate(SCShareableContent* content) {
  
      NSArray<SCWindow*>* excluded_windows = GetWindowsToExclude(
          content, pip_screen_capture_coordinator_proxy_.get(), source_);

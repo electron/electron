@@ -9,10 +9,10 @@ is needed for OSR.
 Originally landed in https://github.com/electron/libchromiumcontent/pull/226.
 
 diff --git a/content/browser/web_contents/web_contents_impl.cc b/content/browser/web_contents/web_contents_impl.cc
-index 0b8fb54def345214c1773ac761c9946344fb7383..015a7ef3ae9b5c6285cead384f1657ef17b922de 100644
+index f0a04303b477ed2843c0519c2ee4d20c63a273a5..5f4498d4b71ebed58ee06c4a665bae50e820b932 100644
 --- a/content/browser/web_contents/web_contents_impl.cc
 +++ b/content/browser/web_contents/web_contents_impl.cc
-@@ -4720,6 +4720,13 @@ void WebContentsImpl::Init(const WebContents::CreateParams& params,
+@@ -4727,6 +4727,13 @@ void WebContentsImpl::Init(const WebContents::CreateParams& params,
      }
    }
  
@@ -26,7 +26,7 @@ index 0b8fb54def345214c1773ac761c9946344fb7383..015a7ef3ae9b5c6285cead384f1657ef
    std::unique_ptr<WebContentsViewDelegate> delegate =
        GetContentClient()->browser()->GetWebContentsViewDelegate(this);
  
-@@ -4730,6 +4737,7 @@ void WebContentsImpl::Init(const WebContents::CreateParams& params,
+@@ -4737,6 +4744,7 @@ void WebContentsImpl::Init(const WebContents::CreateParams& params,
      view_ = CreateWebContentsView(this, std::move(delegate),
                                    &render_view_host_delegate_view_);
    }
@@ -35,7 +35,7 @@ index 0b8fb54def345214c1773ac761c9946344fb7383..015a7ef3ae9b5c6285cead384f1657ef
    CHECK(view_.get());
  
 diff --git a/content/public/browser/web_contents.h b/content/public/browser/web_contents.h
-index 5dfb9c40c37e1333f9938055054747ee0c9d9d1a..8037f00d45b7671b6ee5398e6fdecd910e489365 100644
+index 2b8a5d59f48f206ecf652a9582b9ecf872e00291..45a9d5e54cc6db556660cffa9050a7873591576a 100644
 --- a/content/public/browser/web_contents.h
 +++ b/content/public/browser/web_contents.h
 @@ -140,12 +140,14 @@ class PrerenderHandle;
@@ -53,7 +53,7 @@ index 5dfb9c40c37e1333f9938055054747ee0c9d9d1a..8037f00d45b7671b6ee5398e6fdecd91
  class WebUI;
  struct ContextMenuParams;
  struct DropData;
-@@ -331,6 +333,10 @@ class WebContents : public PageNavigator, public base::SupportsUserData {
+@@ -333,6 +335,10 @@ class WebContents : public PageNavigator, public base::SupportsUserData {
      network::mojom::WebSandboxFlags starting_sandbox_flags =
          network::mojom::WebSandboxFlags::kNone;
  
