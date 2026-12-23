@@ -495,9 +495,6 @@ void NativeWindow::SetMaximumSize(const gfx::Size& size) {
 int NativeWindow::GetMaxWindowDimension() const {
   // Most GPUs cap render targets at 16384 physical pixels per side.
   constexpr int kMaxSurfaceDimensionInPixels = 16384;
-  // Linux client-side decorations draw shadows outside the window's bounds
-  // that are still part of its root surface. They are sized in DIPs.
-  constexpr int kSurfaceInsetHeadroomInDIPs = 128;
 
   // The window can move between displays, so use the densest one. Some
   // platforms also scale individual windows, e.g. Wayland's UI scale.
@@ -611,6 +608,14 @@ double NativeWindow::GetSheetOffsetY() const {
 }
 
 bool NativeWindow::IsTabletMode() const {
+  return false;
+}
+
+bool NativeWindow::IsTiled() const {
+  return false;
+}
+
+bool NativeWindow::SetDecorationInsets(const gfx::Insets& insets) {
   return false;
 }
 
@@ -765,6 +770,10 @@ void NativeWindow::NotifyWindowMinimize() {
 
 void NativeWindow::NotifyWindowRestore() {
   observers_.Notify(&NativeWindowObserver::OnWindowRestore);
+}
+
+void NativeWindow::NotifyWindowTiledStateChanged(bool is_tiled) {
+  observers_.Notify(&NativeWindowObserver::OnWindowTiledStateChanged, is_tiled);
 }
 
 void NativeWindow::NotifyWindowWillResize(const gfx::Rect& new_bounds,

@@ -7425,6 +7425,66 @@ describe('BrowserWindow module', { retry: 0 }, () => {
     });
   });
 
+  describe('BrowserWindow.setDecorationInsets(insets)', () => {
+    afterEach(closeAllWindows);
+
+    const insets = { top: 10, left: 10, bottom: 10, right: 10 };
+
+    it('rejects insets that are not non-negative integers', () => {
+      const w = new BrowserWindow({ show: false, frame: false, transparent: true });
+      for (const value of [-1, 1.5, NaN, Infinity, 2 ** 31, '10', undefined]) {
+        expect(() => {
+          w.setDecorationInsets({ ...insets, left: value as any });
+        }).toThrow('insets.left must be a non-negative integer');
+      }
+    });
+
+    it('rejects insets larger than the maximum window size leaves room for', () => {
+      const w = new BrowserWindow({ show: false, frame: false, transparent: true });
+      const none = { top: 0, left: 0, bottom: 0, right: 0 };
+      const message = 'insets must not add more than 128 pixels';
+      expect(() => w.setDecorationInsets({ ...none, left: 64, right: 65 })).toThrow(message);
+      expect(() => w.setDecorationInsets({ ...none, top: 65, bottom: 64 })).toThrow(message);
+      expect(() => w.setDecorationInsets({ ...none, left: 2 ** 31 - 1, right: 2 ** 31 - 1 })).toThrow(message);
+      expect(() => w.setDecorationInsets({ top: 64, left: 64, bottom: 64, right: 64 })).not.toThrow();
+    });
+
+    it('returns false for a window that is not transparent', () => {
+      const w = new BrowserWindow({ show: false, frame: false });
+      expect(w.setDecorationInsets(insets)).toBe(false);
+    });
+
+    ifit(process.platform !== 'linux')('returns false on platforms other than Linux', () => {
+      const w = new BrowserWindow({ show: false, frame: false, transparent: true });
+      expect(w.setDecorationInsets(insets)).toBe(false);
+    });
+
+    ifit(process.platform === 'linux')('keeps the bounds of the visible window', () => {
+      const w = new BrowserWindow({ show: false, frame: false, transparent: true, width: 400, height: 300 });
+      const bounds = w.getBounds();
+      for (const next of [insets, { top: 5, left: 10, bottom: 15, right: 20 }, { top: 0, left: 0, bottom: 0, right: 0 }]) {
+        w.setDecorationInsets(next);
+        expect(w.getBounds()).toEqual(bounds);
+      }
+    });
+
+    ifit(process.platform === 'linux')('sizes the visible window, not the decorations', () => {
+      const w = new BrowserWindow({ show: false, frame: false, transparent: true, width: 400, height: 300 });
+      w.setDecorationInsets(insets);
+      w.setSize(500, 400);
+      expect(w.getSize()).toEqual([500, 400]);
+    });
+  });
+
+  describe('BrowserWindow.isTiled()', () => {
+    afterEach(closeAllWindows);
+
+    it('returns false for a new window', () => {
+      const w = new BrowserWindow({ show: false });
+      expect(w.isTiled()).toBe(false);
+    });
+  });
+
   ifdescribe(process.platform !== 'linux')('window states (excluding Linux)', () => {
     // Not implemented on Linux.
     afterEach(closeAllWindows);
