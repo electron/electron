@@ -1,0 +1,41 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Hunter Wittenborn <hunter@hunterwittenborn.com>
+Date: Tue, 22 Dec 2026 23:32:35 -0600
+Subject: fix: wait for the page when resizing on Wayland
+
+Electron calls SetShouldUseDefaultDeadlineOnResize(true) for top-level
+pages on Wayland, so that a resized window isn't shown with its page
+still drawn at the old size. The default deadline is only 4 frames
+though. When a page takes longer than that to draw, viz shows the
+window with the old drawing anyway, and page content at the right edge
+jitters while the window's left edge is dragged.
+
+GTK has no such limit: it only commits a new window size together with
+content drawn at that size, however long that takes. Use an infinite
+deadline to do the same here.
+
+viz stops waiting if the page's frame sink goes away, so a crashed page
+doesn't block the window. A page that hangs does keep the window at its
+last size until it responds again.
+
+Only the Aura view changes, and only when an embedder opts in. Nothing
+in Chromium opts in on Aura.
+
+This patch should be upstreamed. It can be removed once Chromium has a
+way to wait for the page without a limit during resizes.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/content/browser/renderer_host/delegated_frame_host_client_aura.cc b/content/browser/renderer_host/delegated_frame_host_client_aura.cc
+index 6aca7a66b4e26c425f956d7e5eb879d52ab0afb3..2a24c12c5af9dc952c955c9eed51a182c6f20eb0 100644
+--- a/content/browser/renderer_host/delegated_frame_host_client_aura.cc
++++ b/content/browser/renderer_host/delegated_frame_host_client_aura.cc
+@@ -99,7 +99,7 @@ bool DelegatedFrameHostClientAura::ShouldShowStaleContentOnEviction() {
+ cc::DeadlinePolicy DelegatedFrameHostClientAura::GetResizeDeadlinePolicy()
+     const {
+   if (render_widget_host_view_->ShouldUseDefaultDeadlineOnResize()) {
+-    return cc::DeadlinePolicy::UseDefaultDeadline();
++    return cc::DeadlinePolicy::UseInfiniteDeadline();
+   }
+   return DelegatedFrameHostClient::GetResizeDeadlinePolicy();
+ }

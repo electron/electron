@@ -211,6 +211,7 @@
 #endif
 
 #if BUILDFLAG(IS_LINUX)
+#include "shell/browser/linux/x11_util.h"
 #include "ui/linux/linux_ui.h"
 #endif
 
@@ -3048,6 +3049,15 @@ void WebContents::HandleNewRenderFrame(
   auto* web_preferences = WebContentsPreferences::From(web_contents());
   if (web_preferences)
     SetBackgroundColor(web_preferences->GetBackgroundColor());
+
+#if BUILDFLAG(IS_LINUX)
+  // On Wayland, show a resized window once its page has drawn at the new
+  // size, instead of with the page's old drawing. This waits without a limit,
+  // see fix_wait_for_the_page_when_resizing_on_wayland.patch.
+  if (x11_util::IsWayland() && !render_frame_host->GetParentOrOuterDocument() &&
+      !IsOffScreen())
+    rwhv->SetShouldUseDefaultDeadlineOnResize(true);
+#endif
 
   if (!background_throttling_)
     render_frame_host->GetRenderViewHost()->SetSchedulerThrottling(false);
