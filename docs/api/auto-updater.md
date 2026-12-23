@@ -97,6 +97,13 @@ The `autoUpdater` object emits the following events:
 
 ### Event: 'error'
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/162
+```
+-->
+
 Returns:
 
 * `error` Error
@@ -105,18 +112,46 @@ Emitted when there is an error while updating.
 
 ### Event: 'checking-for-update'
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/162
+```
+-->
+
 Emitted when checking for an available update has started.
 
 ### Event: 'update-available'
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/162
+```
+-->
 
 Emitted when there is an available update. The update is downloaded
 automatically.
 
 ### Event: 'update-not-available'
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/162
+```
+-->
+
 Emitted when there is no available update.
 
 ### Event: 'update-downloaded'
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/162
+```
+-->
 
 Returns:
 
@@ -174,6 +209,13 @@ changes:
 Sets the `url` and initialize the auto updater.
 
 ### `autoUpdater.getFeedURL()`
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/6486
+```
+-->
 
 Returns `string` - The current update feed URL.
 

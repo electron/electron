@@ -2,6 +2,9 @@
 // Use of this source code is governed by the MIT license that can be
 // found in the LICENSE file.
 
+#include <algorithm>
+#include <cmath>
+
 #include <dwmapi.h>
 #include <shellapi.h>
 #include <wrl/client.h>
@@ -25,12 +28,11 @@
 #include "shell/common/electron_constants.h"
 #include "skia/ext/skia_utils_win.h"
 #include "ui/aura/window.h"
-#include "ui/base/win/internal_constants.h"
 #include "ui/color/win/accent_color_observer.h"
 #include "ui/display/display.h"
 #include "ui/display/screen.h"
+#include "ui/display/win/screen_win.h"
 #include "ui/gfx/geometry/resize_utils.h"
-#include "ui/gfx/win/hwnd_util.h"
 
 // Must be included after other Windows headers.
 #include <UIAutomationClient.h>
@@ -41,10 +43,8 @@ namespace electron {
 namespace {
 
 // The OS's TME_LEAVE tracking is one-shot: after WM_MOUSELEAVE it stays off
-// until TrackMouseEvent() is called again. Chromium only updates its cached
-// tracking state (|active_mouse_tracking_flags_|, |mouse_tracking_enabled_|)
-// from the leave handler that mouse forwarding consumes, so re-arm on its
-// behalf to keep the two in sync.
+// until TrackMouseEvent() is called again, which Chromium only does on a real
+// mouse move.
 void RearmMouseLeaveTracking(HWND hwnd, DWORD flags) {
   if (!hwnd)
     return;
@@ -307,40 +307,6 @@ bool NativeWindowViews::PreHandleMSG(UINT message,
   }
 
   switch (message) {
-    // A click-through window (see SetForwardMouseMessages) is invisible to
-    // ::WindowFromPoint(), which Chromium uses to tell a genuine mouse leave
-    // from one it reports for a window the cursor never left. While forwarding,
-    // enter/leave comes from the low level mouse hook instead, so drop the OS
-    // reported leave -- but only while the cursor is still inside the window.
-    // Dropping it also strands Chromium's cached tracking state, which
-    // SetForwardMouseMessages() re-arms when it stops.
-    case WM_MOUSELEAVE:
-    case WM_NCMOUSELEAVE: {
-      if (!forwarding_mouse_messages_)
-        return false;
-
-      HWND hwnd = GetAcceleratedWidget();
-      if (!hwnd)
-        return false;
-
-      POINT cursor = {};
-      ::GetCursorPos(&cursor);
-      return PointToClientAndInRect(hwnd, &cursor);
-    }
-
-    case WM_PARENTNOTIFY: {
-      // Chromium creates a dummy window per web content container (see
-      // LegacyRenderWidgetHostHWND), so a window can have several of them; this
-      // is also how the replacements are discovered after a navigation or a
-      // renderer crash.
-      if (LOWORD(w_param) == WM_CREATE) {
-        RememberLegacyWindow(reinterpret_cast<HWND>(l_param));
-      } else if (LOWORD(w_param) == WM_DESTROY) {
-        legacy_windows_.erase(reinterpret_cast<HWND>(l_param));
-      }
-      return false;
-    }
-
     // Screen readers send WM_GETOBJECT in order to get the accessibility
     // object, so take this opportunity to push Chromium into accessible
     // mode if it isn't already, always say we didn't handle the message
@@ -537,6 +503,40 @@ bool NativeWindowViews::PreHandleMSG(UINT message,
   }
 }
 
+void NativeWindowViews::PostHandleMSG(UINT message,
+                                      WPARAM w_param,
+                                      LPARAM l_param) {
+  if (message != WM_GETMINMAXINFO)
+    return;
+
+  // Windows lets the user drag a window up to roughly the size of the virtual
+  // desktop, which can exceed what the GPU can render across several high
+  // resolution monitors (https://crbug.com/332366102). Cap the tracking size
+  // here, after HWNDMessageHandler::OnGetMinMaxInfo() has filled it in.
+  // External resize borders of frameless windows sit outside the logical
+  // bounds, so allow for them.
+  auto* const minmax_info = reinterpret_cast<MINMAXINFO*>(l_param);
+  const float scale_factor =
+      display::win::GetScreenWin()->GetScaleFactorForHWND(
+          GetAcceleratedWidget());
+  const gfx::Insets insets = GetRestoredFrameBorderInsets();
+  const int max_dimension = GetMaxWindowDimension();
+  const auto to_pixels = [scale_factor](int dips) {
+    return static_cast<LONG>(std::floor(dips * scale_factor));
+  };
+  minmax_info->ptMaxTrackSize.x = std::min(
+      minmax_info->ptMaxTrackSize.x, to_pixels(max_dimension + insets.width()));
+  minmax_info->ptMaxTrackSize.y =
+      std::min(minmax_info->ptMaxTrackSize.y,
+               to_pixels(max_dimension + insets.height()));
+  // A minimum set before the cap shrank, or enlarged for a menu bar, would
+  // otherwise override the maximum.
+  minmax_info->ptMinTrackSize.x =
+      std::min(minmax_info->ptMinTrackSize.x, minmax_info->ptMaxTrackSize.x);
+  minmax_info->ptMinTrackSize.y =
+      std::min(minmax_info->ptMinTrackSize.y, minmax_info->ptMaxTrackSize.y);
+}
+
 void NativeWindowViews::HandleSizeEvent(WPARAM w_param, LPARAM l_param) {
   // Here we handle the WM_SIZE event in order to figure out what is the current
   // window state and notify the user accordingly.
@@ -700,46 +700,6 @@ void NativeWindowViews::SetRoundedCorners(bool rounded) {
     LOG(WARNING) << "Failed to set rounded corners to " << rounded;
 }
 
-void NativeWindowViews::RememberLegacyWindow(HWND legacy_window) {
-  if (!legacy_window || legacy_windows_.contains(legacy_window))
-    return;
-
-  // Only the dummy windows Chromium creates for the web content containers arm
-  // mouse tracking for forwarded messages; see LegacyRenderWidgetHostHWND.
-  if (gfx::GetClassName(legacy_window) !=
-      std::wstring(ui::kLegacyRenderWidgetHostHwnd)) {
-    return;
-  }
-
-  legacy_windows_.insert(legacy_window);
-  if (forwarding_mouse_messages_) {
-    SetWindowSubclass(legacy_window, SubclassProc, 1,
-                      reinterpret_cast<DWORD_PTR>(this));
-  }
-}
-
-void NativeWindowViews::UpdateLegacyWindowSubclasses() {
-  for (auto it = legacy_windows_.begin(); it != legacy_windows_.end();) {
-    // Erasing only invalidates iterators to the erased element, and |it| has
-    // already moved past it.
-    HWND legacy_window = *(it++);
-
-    // A renderer crash takes its legacy windows with it; anything gone by now
-    // can be forgotten.
-    if (!::IsWindow(legacy_window)) {
-      legacy_windows_.erase(legacy_window);
-      continue;
-    }
-
-    if (forwarding_mouse_messages_) {
-      SetWindowSubclass(legacy_window, SubclassProc, 1,
-                        reinterpret_cast<DWORD_PTR>(this));
-    } else {
-      RemoveWindowSubclass(legacy_window, SubclassProc, 1);
-    }
-  }
-}
-
 void NativeWindowViews::OnForwardedMouseMove(const gfx::Point& screen_point) {
   HWND hwnd = GetAcceleratedWidget();
   if (!hwnd)
@@ -817,10 +777,6 @@ void NativeWindowViews::SetForwardMouseMessages(bool forward) {
     cursor_inside_window_ = hwnd && ::GetCursorPos(&cursor) &&
                             PointToClientAndInRect(hwnd, &cursor);
 
-    // The OS reports a mouse leave for a click-through window while the cursor
-    // is still inside it, which has to be filtered out; see |SubclassProc|.
-    UpdateLegacyWindowSubclasses();
-
     if (!mouse_hook_) {
       mouse_hook_ = SetWindowsHookEx(WH_MOUSE_LL, MouseHookProc, nullptr, 0);
     }
@@ -831,20 +787,17 @@ void NativeWindowViews::SetForwardMouseMessages(bool forward) {
     // Stop filtering mouse leave messages and forget where the cursor was, so
     // that the next time forwarding is enabled the state is rebuilt from
     // scratch.
-    UpdateLegacyWindowSubclasses();
+    mouse_forwarding_weak_factory_.InvalidateWeakPtrs();
+    forwarded_event_pending_ = false;
     pending_forwarded_point_.reset();
     cursor_inside_window_ = false;
 
-    // The leaves swallowed by the subclasses just removed, and by the filter in
-    // PreHandleMSG, ended the one-shot OS tracking (see
+    // The leaves swallowed above ended the one-shot OS tracking (see
     // |RearmMouseLeaveTracking|). Re-arm it now that nothing consumes the leave
     // anymore, otherwise a later genuine leave is never reported and elements
     // stay stuck in their hovered state after setIgnoreMouseEvents(false).
     // See https://github.com/electron/electron/issues/51521.
     RearmMouseLeaveTracking(GetAcceleratedWidget(), TME_LEAVE);
-    for (HWND legacy_window : legacy_windows_) {
-      RearmMouseLeaveTracking(legacy_window, TME_LEAVE);
-    }
 
     if (forwarding_windows_->empty()) {
       // If UnhookWindowsHookEx fails, the hook is still installed in the
@@ -866,28 +819,22 @@ void NativeWindowViews::SetForwardMouseMessages(bool forward) {
   }
 }
 
-LRESULT CALLBACK NativeWindowViews::SubclassProc(HWND hwnd,
-                                                 UINT msg,
-                                                 WPARAM w_param,
-                                                 LPARAM l_param,
-                                                 UINT_PTR subclass_id,
-                                                 DWORD_PTR ref_data) {
-  if (msg == WM_MOUSELEAVE) {
-    auto* window = reinterpret_cast<NativeWindowViews*>(ref_data);
-    // This window is the one that arms mouse tracking for forwarded messages,
-    // and LegacyRenderWidgetHostHWND relays its mouse leave to the parent
-    // without going through PreHandleMSG, so consuming it here is the only way
-    // to keep the renderer from seeing a leave for a window the cursor never
-    // left (see PreHandleMSG for why the OS reports one at all). Unfiltered, it
-    // makes apps that exit forwarding from a mouseleave handler flicker;
-    // enter/leave for the web contents comes from the low level mouse hook
-    // instead, see FlushForwardedMouseEvent.
-    if (window->forwarding_mouse_messages_) {
-      return 0;
-    }
-  }
+// A click-through window is invisible to ::WindowFromPoint(), so the leave the
+// OS reports, directly or relayed by a Chrome_RenderWidgetHostHWND, claims the
+// cursor left a window it never left. Genuine enter/leave comes from the low
+// level mouse hook instead, see FlushForwardedMouseEvent().
+bool NativeWindowViews::ShouldSwallowForwardedMouseLeave() const {
+  if (!forwarding_mouse_messages_)
+    return false;
 
-  return DefSubclassProc(hwnd, msg, w_param, l_param);
+  HWND hwnd = GetAcceleratedWidget();
+  if (!hwnd)
+    return false;
+
+  POINT cursor = {};
+  if (!::GetCursorPos(&cursor))
+    return false;  // Position unknown: leave the decision to Chromium.
+  return PointToClientAndInRect(hwnd, &cursor);
 }
 
 LRESULT CALLBACK NativeWindowViews::MouseHookProc(int n_code,

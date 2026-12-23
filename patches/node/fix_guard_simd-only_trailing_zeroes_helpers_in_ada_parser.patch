@@ -1,0 +1,47 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: "electron-claude[bot]"
+ <279139701+electron-claude[bot]@users.noreply.github.com>
+Date: Fri, 18 Dec 2026 13:23:49 +0000
+Subject: fix: guard SIMD-only trailing_zeroes helpers in ada parser
+
+ada 4.1.1's parser.cpp defines the trailing_zeroes32 and
+trailing_zeroes64 helpers unconditionally, but trailing_zeroes32 is only
+called from the SSSE3/SSE2 code paths and trailing_zeroes64 only from
+the ADA_NEON code paths. With -Werror and -Wunused-function, x64 builds
+reject the unused trailing_zeroes64 and arm64 builds reject the unused
+trailing_zeroes32 in the vendored deps/ada/ada.cpp amalgamation. Guard
+each definition to match its call sites.
+
+This patch can be removed once Node.js vendors an ada release that
+guards these helpers.
+
+diff --git a/deps/ada/ada.cpp b/deps/ada/ada.cpp
+index 31f7a35c4a60fdb20b97005aad7e4f6fb670cd04..1aabba77ab12a6f9e7c6a088e6e819c313a7e810 100644
+--- a/deps/ada/ada.cpp
++++ b/deps/ada/ada.cpp
+@@ -11360,6 +11360,7 @@ ada_really_inline void append_canonical_port(std::string& buffer,
+   buffer.append(port_buf, static_cast<size_t>(ptr - port_buf));
+ }
+ 
++#if ADA_PARSER_SSSE3 || ADA_SSE2
+ ada_really_inline int trailing_zeroes32(uint32_t input_num) noexcept {
+ #ifdef ADA_REGULAR_VISUAL_STUDIO
+   unsigned long ret;
+@@ -11369,7 +11370,9 @@ ada_really_inline int trailing_zeroes32(uint32_t input_num) noexcept {
+   return __builtin_ctz(input_num);
+ #endif
+ }
++#endif  // ADA_PARSER_SSSE3 || ADA_SSE2
+ 
++#if ADA_NEON
+ ada_really_inline int trailing_zeroes64(uint64_t input_num) noexcept {
+ #ifdef ADA_REGULAR_VISUAL_STUDIO
+   unsigned long ret;
+@@ -11379,6 +11382,7 @@ ada_really_inline int trailing_zeroes64(uint64_t input_num) noexcept {
+   return __builtin_ctzll(input_num);
+ #endif
+ }
++#endif  // ADA_NEON
+ 
+ #if ADA_PARSER_SSSE3
+ ADA_PARSER_SIMD __m128i nibble_load(const uint8_t* t) noexcept {

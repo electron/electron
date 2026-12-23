@@ -4,7 +4,6 @@ import {
   BrowserWindow,
   BaseWindow,
   type BrowserWindowConstructorOptions,
-  BrowserView,
   dialog,
   ipcMain,
   type OnBeforeSendHeadersListenerDetails,
@@ -36,6 +35,7 @@ import { setTimeout } from 'node:timers/promises';
 import * as nodeUrl from 'node:url';
 
 import { emittedUntil, emittedNTimes } from './lib/events-helpers.ts';
+import { collectGarbage } from './lib/heapsnapshot-helpers.js';
 import { randomString } from './lib/net-helpers.ts';
 import {
   type DisplayPixels,
@@ -48,6 +48,8 @@ import {
   ifit,
   ifdescribe,
   defer,
+  focusWebContents,
+  getSpecTimeout,
   listen,
   waitUntil,
   isWayland,
@@ -98,14 +100,14 @@ const expectCenteredBounds = (win: BrowserWindow, width: number, height: number)
   });
 };
 
-const isBeforeUnload = (event: Event, level: number, message: string) => {
+const isBeforeUnload = ({ message }: { message: string }) => {
   return message === 'beforeunload';
 };
 
 const getViewportSize = (w: BrowserWindow) =>
   w.webContents.executeJavaScript('[window.innerWidth, window.innerHeight]');
 
-describe('BrowserWindow module', () => {
+describe('BrowserWindow module', { retry: 0 }, () => {
   it('sets the correct class name on the prototype', () => {
     expect(BrowserWindow.prototype.constructor.name).toBe('BrowserWindow');
   });
@@ -182,19 +184,14 @@ describe('BrowserWindow module', () => {
   });
 
   describe('garbage collection', () => {
-    const v8Util = process._linkedBinding('electron_common_v8_util');
     afterEach(closeAllWindows);
 
     it('window does not get garbage collected when opened', async () => {
-      const w = new BrowserWindow({ show: false });
-      // Keep a weak reference to the window.
-      const wr = new WeakRef(w);
-      await setTimeout();
-      // Do garbage collection, since |w| is not referenced in this closure
-      // it would be gone after next call if there is no other reference.
-      v8Util.requestGarbageCollectionForTesting();
+      // Hold the window only weakly. A local in this async function would stay
+      // alive in its suspended frame across the await below.
+      const wr = (() => new WeakRef(new BrowserWindow({ show: false })))();
+      await collectGarbage();
 
-      await setTimeout();
       expect(wr.deref()).not.toBeUndefined();
     });
   });
@@ -379,8 +376,9 @@ describe('BrowserWindow module', () => {
 
     it('should emit beforeunload event', async () => {
       await w.loadFile(path.join(import.meta.dirname, 'fixtures', 'api', 'beforeunload-false.html'));
-      w.webContents.executeJavaScript('window.close()', true);
-      await once(w.webContents, '-before-unload-fired');
+      const beforeUnload = once(w.webContents, '-before-unload-fired');
+      w.webContents.executeJavaScript('window.close()', true).catch(() => {});
+      await beforeUnload;
     });
 
     it('is ignored when called from an iframe', async () => {
@@ -667,12 +665,14 @@ describe('BrowserWindow module', () => {
             resolve(details);
           });
         });
-        w.webContents.executeJavaScript(`
+        w.webContents
+          .executeJavaScript(`
           form = document.createElement('form')
           document.body.appendChild(form)
           form.method = 'POST'
           form.submit()
-        `);
+        `)
+          .catch(() => {});
         const details = await requestDetails;
         expect(details.requestHeaders['Content-Type']).toBe('application/x-www-form-urlencoded');
       });
@@ -683,7 +683,8 @@ describe('BrowserWindow module', () => {
             resolve(details);
           });
         });
-        w.webContents.executeJavaScript(`
+        w.webContents
+          .executeJavaScript(`
           form = document.createElement('form')
           document.body.appendChild(form)
           form.method = 'POST'
@@ -693,7 +694,8 @@ describe('BrowserWindow module', () => {
           file.name = 'file'
           form.appendChild(file)
           form.submit()
-        `);
+        `)
+          .catch(() => {});
         const details = await requestDetails;
         expect(
           details.requestHeaders['Content-Type'].startsWith('multipart/form-data; boundary=----WebKitFormBoundary')
@@ -830,42 +832,42 @@ describe('BrowserWindow module', () => {
 
         it('is triggered when navigating from file: to http:', async () => {
           await w.loadFile(path.join(fixtures, 'api', 'blank.html'));
-          w.webContents.executeJavaScript(`location.href = ${JSON.stringify(url)}`);
-          const navigatedTo = await new Promise((resolve) => {
+          const navigatedTo = new Promise((resolve) => {
             w.webContents.once('will-navigate', (e, url) => {
               e.preventDefault();
               resolve(url);
             });
           });
-          expect(navigatedTo).toBe(url + '/');
+          await w.webContents.executeJavaScript(`location.href = ${JSON.stringify(url)}`);
+          expect(await navigatedTo).toBe(url + '/');
           expect(w.webContents.getURL()).toMatch(/^file:/);
         });
 
         it('is triggered when navigating from about:blank to http:', async () => {
           await w.loadURL('about:blank');
-          w.webContents.executeJavaScript(`location.href = ${JSON.stringify(url)}`);
-          const navigatedTo = await new Promise((resolve) => {
+          const navigatedTo = new Promise((resolve) => {
             w.webContents.once('will-navigate', (e, url) => {
               e.preventDefault();
               resolve(url);
             });
           });
-          expect(navigatedTo).toBe(url + '/');
+          await w.webContents.executeJavaScript(`location.href = ${JSON.stringify(url)}`);
+          expect(await navigatedTo).toBe(url + '/');
           expect(w.webContents.getURL()).toBe('about:blank');
         });
 
         it('is triggered when a cross-origin iframe navigates _top', async () => {
-          w.loadURL(
+          await w.loadURL(
             `data:text/html,<iframe src="http://127.0.0.1:${(server.address() as AddressInfo).port}/navigate-top"></iframe>`
           );
-          await emittedUntil(w.webContents, 'did-frame-finish-load', (e: any, isMainFrame: boolean) => !isMainFrame);
           let initiator: WebFrameMain | null | undefined;
           w.webContents.on('will-navigate', (e) => {
             initiator = e.initiator;
           });
           const subframe = w.webContents.mainFrame.frames[0];
-          subframe.executeJavaScript('document.getElementsByTagName("a")[0].click()', true);
-          await once(w.webContents, 'did-navigate');
+          const didNavigate = once(w.webContents, 'did-navigate');
+          subframe.executeJavaScript('document.getElementsByTagName("a")[0].click()', true).catch(() => {});
+          await didNavigate;
           expect(initiator).not.toBeUndefined();
           expect(initiator).toBe(subframe);
         });
@@ -884,7 +886,7 @@ describe('BrowserWindow module', () => {
           // shouldn't emit for browser-initiated request via loadURL
           expect(hasEmittedWillNavigate).toBe(false);
 
-          w.webContents.executeJavaScript(`location.href = ${JSON.stringify(url)}`);
+          await w.webContents.executeJavaScript(`location.href = ${JSON.stringify(url)}`);
           const navigatedTo = await willNavigatePromise;
           expect(navigatedTo).toBe(url + '/');
           expect(w.webContents.getURL()).toBe('chrome://gpu/');
@@ -988,27 +990,27 @@ describe('BrowserWindow module', () => {
 
         it('is triggered when navigating from file: to http:', async () => {
           await w.loadFile(path.join(fixtures, 'api', 'blank.html'));
-          w.webContents.executeJavaScript(`location.href = ${JSON.stringify(url)}`);
-          const navigatedTo = await new Promise((resolve) => {
+          const navigatedTo = new Promise((resolve) => {
             w.webContents.once('will-frame-navigate', (e) => {
               e.preventDefault();
               resolve(e.url);
             });
           });
-          expect(navigatedTo).toBe(url + '/');
+          await w.webContents.executeJavaScript(`location.href = ${JSON.stringify(url)}`);
+          expect(await navigatedTo).toBe(url + '/');
           expect(w.webContents.getURL()).toMatch(/^file:/);
         });
 
         it('is triggered when navigating from about:blank to http:', async () => {
           await w.loadURL('about:blank');
-          w.webContents.executeJavaScript(`location.href = ${JSON.stringify(url)}`);
-          const navigatedTo = await new Promise((resolve) => {
+          const navigatedTo = new Promise((resolve) => {
             w.webContents.once('will-frame-navigate', (e) => {
               e.preventDefault();
               resolve(e.url);
             });
           });
-          expect(navigatedTo).toBe(url + '/');
+          await w.webContents.executeJavaScript(`location.href = ${JSON.stringify(url)}`);
+          expect(await navigatedTo).toBe(url + '/');
           expect(w.webContents.getURL()).toBe('about:blank');
         });
 
@@ -1279,7 +1281,7 @@ describe('BrowserWindow module', () => {
             'did-frame-navigate',
             (_event: Electron.Event, _url: string, _code: number, _status: string, isMainFrame: boolean) => !isMainFrame
           );
-          iframe.executeJavaScript(`location.href = 'http://localhost:${port}/navigated'`);
+          iframe.executeJavaScript(`location.href = 'http://localhost:${port}/navigated'`).catch(() => {});
           const [, , , , , processId, routingId] = await navigated;
           const navigatedIframe = webFrameMain.fromId(processId, routingId);
           expect(navigatedIframe).toBe(iframe);
@@ -1518,7 +1520,7 @@ describe('BrowserWindow module', () => {
         expect(w.isVisible(), 'parent is visible').toBe(true);
         expect(c.isVisible(), 'child is visible').toBe(true);
 
-        await closeWindow(c);
+        await closeWindow(c, { assertNotWindows: false });
       });
     });
 
@@ -1569,8 +1571,17 @@ describe('BrowserWindow module', () => {
           const refocused = once(w, 'focus');
           w.focus();
           await refocused;
-          expect(child.webContents.isFocused()).toBe(true);
-          expect(w.webContents.isFocused()).toBe(false);
+          // The window can report 'focus' before focus inside it has settled:
+          // on X11 the activation Electron reports and the views focus
+          // restore can land in separate tasks. Wait for the child to get
+          // focus back, then check where focus ended up, so a real failure
+          // still shows which webContents holds it.
+          const focusState = () => ({
+            child: child.webContents.isFocused(),
+            primary: w.webContents.isFocused()
+          });
+          await waitUntil(() => child.webContents.isFocused(), { timeout: 5000 }).catch(() => {});
+          expect(focusState()).toEqual({ child: true, primary: false });
           other.destroy();
         }
       );
@@ -1995,6 +2006,7 @@ describe('BrowserWindow module', () => {
           minWidth: 300,
           minHeight: 300
         });
+        defer(() => closeWindow(w1, { assertNotWindows: false }));
         const size = w1.getSize();
         expect(size[0]).toBe(300);
         expect(size[1]).toBe(300);
@@ -2008,6 +2020,7 @@ describe('BrowserWindow module', () => {
           maxWidth: 200,
           maxHeight: 200
         });
+        defer(() => closeWindow(w1, { assertNotWindows: false }));
         const size = w1.getSize();
         expect(size[0]).toBe(200);
         expect(size[1]).toBe(200);
@@ -2533,7 +2546,8 @@ describe('BrowserWindow module', () => {
 
       ifdescribe(process.platform === 'win32')('Fullscreen state', { tags: ['serial'] }, () => {
         describe('with properties', () => {
-          it('can be set with the fullscreen constructor option', () => {
+          it('can be set with the fullscreen constructor option', async () => {
+            await closeWindow(w);
             w = new BrowserWindow({ fullscreen: true });
             expect(w.fullScreen).toBe(true);
           });
@@ -2621,7 +2635,8 @@ describe('BrowserWindow module', () => {
         });
 
         describe('with functions', () => {
-          it('can be set with the fullscreen constructor option', () => {
+          it('can be set with the fullscreen constructor option', async () => {
+            await closeWindow(w);
             w = new BrowserWindow({ fullscreen: true });
             expect(w.isFullScreen()).toBe(true);
           });
@@ -3211,12 +3226,111 @@ describe('BrowserWindow module', () => {
 
     it('parses <link rel=preconnect>', async () => {
       w = new BrowserWindow({ show: true });
-      const p = once(w.webContents.session, 'preconnect');
+      const p = once(w.webContents.mainFrame, 'preconnect');
       w.loadURL(url + '/link');
-      const [, preconnectUrl, allowCredentials, frame] = await p;
+      const [, preconnectUrl, allowCredentials] = await p;
+      expect(preconnectUrl).toBe('http://example.com/');
+      expect(allowCredentials, 'allowCredentials').toBe(true);
+    });
+
+    it('forwards preconnect hints to the deprecated session event', async () => {
+      w = new BrowserWindow({ show: true });
+      const p = once(w.webContents.session, 'preconnect');
+      const framePreconnect = once(w.webContents.mainFrame, 'preconnect');
+      w.loadURL(url + '/link');
+      const [[, preconnectUrl, allowCredentials, frame], frameArgs] = await Promise.all([p, framePreconnect]);
       expect(preconnectUrl).toBe('http://example.com/');
       expect(allowCredentials, 'allowCredentials').toBe(true);
       expect(frame).toBe(w.webContents.mainFrame);
+      expect(frameArgs.slice(1)).toEqual([preconnectUrl, allowCredentials]);
+    });
+
+    it('keeps the deprecated session event independent of frame listeners', async () => {
+      w = new BrowserWindow({ show: false });
+      w.webContents.mainFrame.removeAllListeners('preconnect');
+      const preconnect = once(w.webContents.session, 'preconnect');
+      await w.loadURL(url + '/link');
+      const [, preconnectUrl, allowCredentials, frame] = await preconnect;
+      expect(preconnectUrl).toBe('http://example.com/');
+      expect(allowCredentials).toBe(true);
+      expect(frame).toBe(w.webContents.mainFrame);
+    });
+
+    for (const crossOrigin of [false, true]) {
+      it(`emits preconnect on the requesting ${crossOrigin ? 'cross-origin' : 'same-origin'} subframe only`, async () => {
+        w = new BrowserWindow({ show: false });
+        await w.loadURL(url);
+        let mainFramePreconnects = 0;
+        w.webContents.mainFrame.on('preconnect', () => mainFramePreconnects++);
+        const preconnect = new Promise<[string, boolean, WebFrameMain]>((resolve) => {
+          w.webContents.on('frame-created', (_event, { frame }) => {
+            if (!frame?.parent) return;
+            frame.once('preconnect', (_event, preconnectUrl, allowCredentials) => {
+              resolve([preconnectUrl, allowCredentials, frame]);
+            });
+          });
+        });
+        const frameUrl = `${crossOrigin ? url.replace('127.0.0.1', 'localhost') : url}/link`;
+        await w.webContents.executeJavaScript(`
+          const frame = document.createElement('iframe');
+          frame.src = ${JSON.stringify(frameUrl)};
+          document.body.appendChild(frame);
+          null; // don't return the iframe
+        `);
+        const [preconnectUrl, allowCredentials, frame] = await preconnect;
+        expect(preconnectUrl).toBe('http://example.com/');
+        expect(allowCredentials).toBe(true);
+        expect(frame.parent).toBe(w.webContents.mainFrame);
+        expect(mainFramePreconnects).toBe(0);
+      });
+    }
+
+    it('forwards preconnect when a frame listener requests window destruction', async () => {
+      w = new BrowserWindow({ show: false });
+      const frame = w.webContents.mainFrame;
+      const ses = w.webContents.session;
+      let sessionPreconnects = 0;
+      let frameDestroyedWhenForwarded: boolean | undefined;
+      const onSessionPreconnect = (
+        _event: Electron.Event,
+        _preconnectUrl: string,
+        _allowCredentials: boolean,
+        requestingFrame: WebFrameMain | null
+      ) => {
+        if (requestingFrame !== frame) return;
+        sessionPreconnects++;
+        frameDestroyedWhenForwarded = requestingFrame.isDestroyed();
+      };
+      ses.on('preconnect', onSessionPreconnect);
+      defer(() => ses.removeListener('preconnect', onSessionPreconnect));
+      const preconnect = new Promise<void>((resolve) => {
+        frame.prependOnceListener('preconnect', () => {
+          w.destroy();
+          resolve();
+        });
+      });
+      const load = w.loadURL(url + '/link').catch((error: Error) => {
+        expect(error.message).toMatch(/ERR_(ABORTED|FAILED)/);
+      });
+      await preconnect;
+      await load;
+      await waitUntil(() => frame.isDestroyed());
+      expect(sessionPreconnects).toBe(1);
+      expect(frameDestroyedWhenForwarded).toBe(false);
+    });
+
+    it('does not forward preconnect if the frame is destroyed by its listener', async () => {
+      const fixture = path.join(fixtures, 'api', 'quit-after-preconnect');
+      const { code, signal, stdout, stderr } = await spawnAndWait(
+        process.execPath,
+        [fixture, '--destroy-frame-on-preconnect'],
+        { timeout: 20_000 }
+      );
+      const message = `code=${code} signal=${signal}\nstdout:\n${stdout}\nstderr:\n${stderr}`;
+      expect(stdout, message).toContain('frame destroyed inside listener: true');
+      expect(stdout, message).toContain('session preconnects: 0, listeners: 1');
+      expect(signal, message).toBeNull();
+      expect(code, message).toBe(0);
     });
   });
 
@@ -3484,16 +3598,15 @@ describe('BrowserWindow module', () => {
       }
     });
 
-    it('returns the correct window for a BrowserView webcontents', async () => {
+    it('returns the correct window for a WebContentsView webcontents', async () => {
       const w = new BrowserWindow({ show: false });
-      const bv = new BrowserView();
-      w.setBrowserView(bv);
+      const view = new WebContentsView();
+      w.contentView.addChildView(view);
       defer(() => {
-        w.removeBrowserView(bv);
-        bv.webContents.destroy();
+        view.webContents.destroy();
       });
-      await bv.webContents.loadURL('about:blank');
-      expect(BrowserWindow.fromWebContents(bv.webContents)!.id).toBe(w.id);
+      await view.webContents.loadURL('about:blank');
+      expect(BrowserWindow.fromWebContents(view.webContents)!.id).toBe(w.id);
     });
 
     it('returns the correct window for a WebView webcontents', async () => {
@@ -3510,13 +3623,14 @@ describe('BrowserWindow module', () => {
 
     it('is usable immediately on browser-window-created', async () => {
       const w = new BrowserWindow({ show: false });
-      w.loadURL('about:blank');
-      w.webContents.executeJavaScript('window.open(""); null');
-      const [win, winFromWebContents] = await new Promise<any>((resolve) => {
+      await w.loadURL('about:blank');
+      const created = new Promise<any>((resolve) => {
         app.once('browser-window-created', (e, win) => {
           resolve([win, BrowserWindow.fromWebContents(win.webContents)]);
         });
       });
+      await w.webContents.executeJavaScript('window.open(""); null');
+      const [win, winFromWebContents] = await created;
       expect(winFromWebContents).toBe(win);
     });
   });
@@ -3526,45 +3640,6 @@ describe('BrowserWindow module', () => {
     it('does not crash for frameless window', () => {
       const w = new BrowserWindow({ show: false, frame: false });
       w.webContents.openDevTools();
-    });
-  });
-
-  describe('BrowserWindow.fromBrowserView(browserView)', () => {
-    afterEach(closeAllWindows);
-
-    it('returns the window with the BrowserView', () => {
-      const w = new BrowserWindow({ show: false });
-      const bv = new BrowserView();
-      w.setBrowserView(bv);
-      defer(() => {
-        w.removeBrowserView(bv);
-        bv.webContents.destroy();
-      });
-      expect(BrowserWindow.fromBrowserView(bv)!.id).toBe(w.id);
-    });
-
-    it('returns the window when there are multiple BrowserViews', () => {
-      const w = new BrowserWindow({ show: false });
-      const bv1 = new BrowserView();
-      w.addBrowserView(bv1);
-      const bv2 = new BrowserView();
-      w.addBrowserView(bv2);
-      defer(() => {
-        w.removeBrowserView(bv1);
-        w.removeBrowserView(bv2);
-        bv1.webContents.destroy();
-        bv2.webContents.destroy();
-      });
-      expect(BrowserWindow.fromBrowserView(bv1)!.id).toBe(w.id);
-      expect(BrowserWindow.fromBrowserView(bv2)!.id).toBe(w.id);
-    });
-
-    it('returns undefined if not attached', () => {
-      const bv = new BrowserView();
-      defer(() => {
-        bv.webContents.destroy();
-      });
-      expect(BrowserWindow.fromBrowserView(bv), 'BrowserWindow associated with bv').toBeNull();
     });
   });
 
@@ -4120,6 +4195,190 @@ describe('BrowserWindow module', () => {
     });
   });
 
+  describe('maximum window size', () => {
+    afterEach(closeAllWindows);
+
+    // Mirrors NativeWindow::GetMaxWindowDimension(), minus per-window scaling
+    // (e.g. Wayland's UI scale) that JS cannot see; that only lowers the cap.
+    const getMaxWindowDimension = (extraScaleFactor = 1) => {
+      const maxScaleFactor = Math.max(1, extraScaleFactor, ...screen.getAllDisplays().map((d) => d.scaleFactor));
+      return Math.floor(16384 / maxScaleFactor) - 128;
+    };
+
+    const nextFrame = (w: BrowserWindow) =>
+      w.webContents.executeJavaScript('new Promise((resolve) => requestAnimationFrame(() => resolve()))');
+
+    const expectSizeClampedWithoutCrash = async (
+      w: BrowserWindow,
+      resize: () => void,
+      getSize: () => number[] = () => w.getSize()
+    ) => {
+      const max = getMaxWindowDimension();
+      let gpuGone = false;
+      const onGone = (_event: unknown, details: { type: string }) => {
+        if (details.type === 'GPU') gpuGone = true;
+      };
+      app.on('child-process-gone', onGone);
+      const warned = emittedUntil(
+        process,
+        'warning',
+        (warning: Error) => warning.name === 'WindowSizeClamped'
+      ) as Promise<[Error]>;
+      try {
+        await w.loadURL('about:blank');
+        resize();
+        const [warning] = await warned;
+        expect(warning.name).toBe('WindowSizeClamped');
+        await nextFrame(w);
+        // The window manager may clamp further, so only check the upper bound.
+        const [width, height] = getSize();
+        expect(width).toBeLessThanOrEqual(max);
+        expect(height).toBeLessThanOrEqual(max);
+        expect(gpuGone).toBe(false);
+      } finally {
+        app.off('child-process-gone', onGone);
+      }
+    };
+
+    it('clamps setSize() to the maximum window size', async () => {
+      const w = new BrowserWindow({ show: true });
+      await expectSizeClampedWithoutCrash(w, () => w.setSize(46369, 46369));
+    });
+
+    it('clamps setSize() to the maximum window size with enableLargerThanScreen', async () => {
+      const w = new BrowserWindow({ show: true, enableLargerThanScreen: true });
+      await expectSizeClampedWithoutCrash(w, () => w.setSize(46369, 46369));
+    });
+
+    it('clamps setContentSize() to the maximum window size', async () => {
+      const w = new BrowserWindow({ show: true, enableLargerThanScreen: true });
+      // The outer window, frame included, is what gets clamped.
+      await expectSizeClampedWithoutCrash(w, () => w.setContentSize(46369, 46369));
+    });
+
+    it('clamps setContentSize() on a frameless window', async () => {
+      // A frameless window adds no frame, so the content size itself is clamped.
+      const w = new BrowserWindow({ show: true, frame: false, enableLargerThanScreen: true });
+      await expectSizeClampedWithoutCrash(w, () => w.setContentSize(46369, 600));
+    });
+
+    it('clamps setBounds() to the maximum window size', async () => {
+      const w = new BrowserWindow({ show: true, enableLargerThanScreen: true });
+      await expectSizeClampedWithoutCrash(w, () => w.setBounds({ width: 46369, height: 46369 }));
+    });
+
+    it('clamps setMaximumSize() to the maximum window size', () => {
+      const w = new BrowserWindow({ show: false });
+      const max = getMaxWindowDimension();
+      w.setMaximumSize(46369, 46369);
+      const [width, height] = w.getMaximumSize();
+      expect(width).toBeLessThanOrEqual(max);
+      expect(height).toBeLessThanOrEqual(max);
+    });
+
+    it('clamps the width and height constructor options to the maximum window size', async () => {
+      const max = getMaxWindowDimension();
+      const warned = emittedUntil(
+        process,
+        'warning',
+        (warning: Error) => warning.name === 'WindowSizeClamped'
+      ) as Promise<[Error]>;
+      const w = new BrowserWindow({ show: true, enableLargerThanScreen: true, width: 46369, height: 46369 });
+      const [warning] = await warned;
+      expect(warning.name).toBe('WindowSizeClamped');
+      await w.loadURL('about:blank');
+      await nextFrame(w);
+      const [width, height] = w.getSize();
+      expect(width).toBeLessThanOrEqual(max);
+      expect(height).toBeLessThanOrEqual(max);
+    });
+
+    it('clamps the maxWidth and maxHeight constructor options to the maximum window size', async () => {
+      const max = getMaxWindowDimension();
+      const warned = emittedUntil(
+        process,
+        'warning',
+        (warning: Error) => warning.name === 'WindowSizeClamped'
+      ) as Promise<[Error]>;
+      const w = new BrowserWindow({ show: false, maxWidth: 46369, maxHeight: 46369 });
+      const [warning] = await warned;
+      expect(warning.name).toBe('WindowSizeClamped');
+      const [width, height] = w.getMaximumSize();
+      expect(width).toBeLessThanOrEqual(max);
+      expect(height).toBeLessThanOrEqual(max);
+    });
+
+    it('clamps the minWidth and minHeight constructor options to the maximum window size', async () => {
+      const max = getMaxWindowDimension();
+      const warned = emittedUntil(process, 'warning', (warning: Error) => warning.name === 'WindowSizeClamped');
+      const w = new BrowserWindow({ show: false, enableLargerThanScreen: true, minWidth: 50000, minHeight: 50000 });
+      await warned;
+      for (const [width, height] of [w.getMinimumSize(), w.getMaximumSize(), w.getSize()]) {
+        expect(width).toBeLessThanOrEqual(max);
+        expect(height).toBeLessThanOrEqual(max);
+      }
+    });
+
+    it('caps the outer size of useContentSize constraints at the maximum window size', async () => {
+      const max = getMaxWindowDimension();
+      const warned = emittedUntil(process, 'warning', (warning: Error) => warning.name === 'WindowSizeClamped');
+      const w = new BrowserWindow({
+        show: false,
+        useContentSize: true,
+        enableLargerThanScreen: true,
+        minWidth: 50000,
+        minHeight: 50000,
+        maxWidth: 50000,
+        maxHeight: 50000
+      });
+      await warned;
+      // The frame is added on top of content constraints, so check the outer size.
+      for (const [width, height] of [w.getMinimumSize(), w.getMaximumSize(), w.getSize()]) {
+        expect(width).toBeLessThanOrEqual(max);
+        expect(height).toBeLessThanOrEqual(max);
+      }
+    });
+
+    it('clamps setMinimumSize() to the maximum window size', () => {
+      const w = new BrowserWindow({ show: false });
+      const max = getMaxWindowDimension();
+      w.setMinimumSize(50000, 50000);
+      const [width, height] = w.getMinimumSize();
+      expect(width).toBeLessThanOrEqual(max);
+      expect(height).toBeLessThanOrEqual(max);
+    });
+
+    it('caps the unset axis when only maxWidth is passed', () => {
+      const w = new BrowserWindow({ show: false, maxWidth: 900 });
+      const [width, height] = w.getMaximumSize();
+      expect(width).toBe(900);
+      expect(height).toBeLessThanOrEqual(getMaxWindowDimension());
+    });
+
+    it("uses an offscreen window's own scale factor", async () => {
+      const max = getMaxWindowDimension(2);
+      const w = new BrowserWindow({
+        show: false,
+        enableLargerThanScreen: true,
+        webPreferences: { offscreen: { deviceScaleFactor: 2 } }
+      });
+      // Resize after construction: on Linux the initial bounds are fitted to
+      // the screen's work area, which would leave nothing to clamp.
+      const warned = emittedUntil(process, 'warning', (warning: Error) => warning.name === 'WindowSizeClamped');
+      w.setSize(10000, 10000);
+      await warned;
+      const [width, height] = w.getSize();
+      expect(width).toBeLessThanOrEqual(max);
+      expect(height).toBeLessThanOrEqual(max);
+    });
+
+    it('leaves sizes below the maximum alone', () => {
+      const w = new BrowserWindow({ show: false });
+      w.setMaximumSize(900, 600);
+      expectBoundsEqual(w.getMaximumSize(), [900, 600]);
+    });
+  });
+
   ifdescribe(process.platform === 'darwin')('"enableLargerThanScreen" option', () => {
     afterEach(closeAllWindows);
     it('can move the window out of screen', () => {
@@ -4437,11 +4696,16 @@ describe('BrowserWindow module', () => {
             // already reported from that document if it ran there.
             const preloadA = path.join(fixtures, 'module', 'preload-window-open-a.js');
             const preloadB = path.join(fixtures, 'module', 'preload-window-open-b.js');
+            // Partitions are in-memory sessions that outlive the test, so each
+            // attempt (including a retry) gets fresh ones.
+            const attempt = crypto.randomUUID();
             let partitions = 0;
             const collectFilteredPreloads = async (filters: Partial<Electron.PreloadScriptRegistration>) => {
-              const ses = session.fromPartition(`preload-origin-fallback-${sandbox}-${partitions++}`);
-              ses.registerPreloadScript({ type: 'frame', filePath: preloadA, ...filters });
-              ses.registerPreloadScript({ type: 'frame', filePath: preloadB });
+              const ses = session.fromPartition(`preload-origin-fallback-${sandbox}-${attempt}-${partitions++}`);
+              const ids = [
+                ses.registerPreloadScript({ type: 'frame', filePath: preloadA, ...filters }),
+                ses.registerPreloadScript({ type: 'frame', filePath: preloadB })
+              ];
               const reports: Array<{ which: string; href: string }> = [];
               const handler = (_e: any, which: string, href: string) => reports.push({ which, href });
               ipcMain.on('preload-ran', handler);
@@ -4452,6 +4716,7 @@ describe('BrowserWindow module', () => {
                 await waitUntil(() => reports.some((r) => r.which === 'b' && r.href === 'about:blank'));
               } finally {
                 ipcMain.removeListener('preload-ran', handler);
+                ids.forEach((id) => ses.unregisterPreloadScript(id));
               }
               return reports.filter((r) => r.which === 'a').map((r) => r.href);
             };
@@ -5759,7 +6024,7 @@ describe('BrowserWindow module', () => {
         await w.loadURL('about:blank');
         const size = w.getSize();
         const enterHtmlFullScreen = once(w.webContents, 'enter-html-full-screen');
-        w.webContents.executeJavaScript('document.body.webkitRequestFullscreen()', true);
+        await w.webContents.executeJavaScript('document.body.webkitRequestFullscreen()', true);
         await enterHtmlFullScreen;
         expect(w.getSize()).toEqual(size);
       });
@@ -5821,11 +6086,12 @@ describe('BrowserWindow module', () => {
       };
       w.webContents.once('destroyed', destroyListener);
 
-      w.webContents.executeJavaScript('installBeforeUnload(2)', true);
+      const installed = once(w.webContents, 'console-message');
+      await w.webContents.executeJavaScript('installBeforeUnload(2)', true);
       // The renderer needs to report the status of beforeunload handler
       // back to main process, so wait for next console message, which means
       // the SuddenTerminationStatus message have been flushed.
-      await once(w.webContents, 'console-message');
+      await installed;
       w.close();
       await once(w.webContents, '-before-unload-fired');
       w.close();
@@ -5845,11 +6111,12 @@ describe('BrowserWindow module', () => {
       };
       w.webContents.once('did-start-navigation', navigationListener);
 
-      w.webContents.executeJavaScript('installBeforeUnload(2)', true);
+      const installed = once(w.webContents, 'console-message');
+      await w.webContents.executeJavaScript('installBeforeUnload(2)', true);
       // The renderer needs to report the status of beforeunload handler
       // back to main process, so wait for next console message, which means
       // the SuddenTerminationStatus message have been flushed.
-      await once(w.webContents, 'console-message');
+      await installed;
       w.reload();
       // Chromium does not emit '-before-unload-fired' on WebContents for
       // navigations, so we have to use other ways to know if beforeunload
@@ -5871,17 +6138,18 @@ describe('BrowserWindow module', () => {
       };
       w.webContents.once('did-start-navigation', navigationListener);
 
-      w.webContents.executeJavaScript('installBeforeUnload(2)', true);
+      const installed = once(w.webContents, 'console-message');
+      await w.webContents.executeJavaScript('installBeforeUnload(2)', true);
       // The renderer needs to report the status of beforeunload handler
       // back to main process, so wait for next console message, which means
       // the SuddenTerminationStatus message have been flushed.
-      await once(w.webContents, 'console-message');
-      w.loadURL('about:blank');
+      await installed;
+      w.loadURL('about:blank').catch(() => {});
       // Chromium does not emit '-before-unload-fired' on WebContents for
       // navigations, so we have to use other ways to know if beforeunload
       // is fired.
       await emittedUntil(w.webContents, 'console-message', isBeforeUnload);
-      w.loadURL('about:blank');
+      w.loadURL('about:blank').catch(() => {});
       await emittedUntil(w.webContents, 'console-message', isBeforeUnload);
 
       w.webContents.removeListener('did-start-navigation', navigationListener);
@@ -6120,66 +6388,57 @@ describe('BrowserWindow module', () => {
   });
 
   describe('beginFrameSubscription method', () => {
-    it('does not crash when callback returns nothing', () =>
-      new Promise<void>((resolve) => {
-        const w = new BrowserWindow({ show: false });
+    it('does not crash when callback returns nothing', async () => {
+      const w = new BrowserWindow({ show: false });
+      await w.loadFile(path.join(fixtures, 'api', 'frame-subscriber.html'));
+      await showWindowForWayland(w);
+
+      await new Promise<void>((resolve) => {
         let called = false;
-        w.loadFile(path.join(fixtures, 'api', 'frame-subscriber.html'));
-        w.webContents.on('dom-ready', async () => {
-          await showWindowForWayland(w);
+        w.webContents.beginFrameSubscription(function () {
+          // This callback might be called twice.
+          if (called) return;
+          called = true;
 
-          w.webContents.beginFrameSubscription(function () {
-            // This callback might be called twice.
-            if (called) return;
-            called = true;
-
-            // Pending endFrameSubscription to next tick can reliably reproduce
-            // a crash which happens when nothing is returned in the callback.
-            setTimeout().then(() => {
-              w.webContents.endFrameSubscription();
-              resolve();
-            });
+          // Pending endFrameSubscription to next tick can reliably reproduce
+          // a crash which happens when nothing is returned in the callback.
+          setTimeout().then(() => {
+            w.webContents.endFrameSubscription();
+            resolve();
           });
         });
-      }));
+      });
+    });
 
-    it('subscribes to frame updates', () =>
-      new Promise<void>((resolve, reject) => {
-        const done = (error?: unknown) => (error ? reject(error) : resolve());
-        const w = new BrowserWindow({ show: false });
+    it('subscribes to frame updates', async () => {
+      const w = new BrowserWindow({ show: false });
+      await w.loadFile(path.join(fixtures, 'api', 'frame-subscriber.html'));
+      await showWindowForWayland(w);
+
+      const data = await new Promise<Electron.NativeImage>((resolve) => {
         let called = false;
-        w.loadFile(path.join(fixtures, 'api', 'frame-subscriber.html'));
-        w.webContents.on('dom-ready', async () => {
-          await showWindowForWayland(w);
-
-          w.webContents.beginFrameSubscription(function (data) {
-            // This callback might be called twice.
-            if (called) return;
-            called = true;
-
-            try {
-              expect(data.constructor.name).toBe('NativeImage');
-              expect(data.isEmpty(), 'data is empty').toBe(false);
-              done();
-            } catch (e) {
-              done(e);
-            } finally {
-              w.webContents.endFrameSubscription();
-            }
-          });
+        w.webContents.beginFrameSubscription(function (frame) {
+          // This callback might be called twice.
+          if (called) return;
+          called = true;
+          w.webContents.endFrameSubscription();
+          resolve(frame);
         });
-      }));
+      });
+      expect(data.constructor.name).toBe('NativeImage');
+      expect(data.isEmpty(), 'data is empty').toBe(false);
+    });
 
-    it('subscribes to frame updates (only dirty rectangle)', () =>
-      new Promise<void>((resolve, reject) => {
-        const done = (error?: unknown) => (error ? reject(error) : resolve());
-        const w = new BrowserWindow({ show: false });
-        let called = false;
-        let gotInitialFullSizeFrame = false;
-        const [contentWidth, contentHeight] = w.getContentSize();
-        w.webContents.on('did-finish-load', async () => {
-          await showWindowForWayland(w);
+    it('subscribes to frame updates (only dirty rectangle)', async () => {
+      const w = new BrowserWindow({ show: false });
+      const [contentWidth, contentHeight] = w.getContentSize();
+      await w.loadFile(path.join(fixtures, 'api', 'frame-subscriber.html'));
+      await showWindowForWayland(w);
 
+      const { image, rect } = await new Promise<{ image: Electron.NativeImage; rect: Electron.Rectangle }>(
+        (resolve) => {
+          let called = false;
+          let gotInitialFullSizeFrame = false;
           w.webContents.beginFrameSubscription(true, (image, rect) => {
             if (image.isEmpty()) {
               // Chromium sometimes sends a 0x0 frame at the beginning of the
@@ -6200,21 +6459,16 @@ describe('BrowserWindow module', () => {
             // TODO(jeremy): this is failing on windows currently; investigate.
             // assert(rect.width < contentWidth || rect.height < contentHeight)
             called = true;
-
-            try {
-              const expectedSize = rect.width * rect.height * 4;
-              expect(image.toBitmap()).toBeInstanceOf(Buffer);
-              expect(image.toBitmap()).toHaveLength(expectedSize);
-              done();
-            } catch (e) {
-              done(e);
-            } finally {
-              w.webContents.endFrameSubscription();
-            }
+            w.webContents.endFrameSubscription();
+            resolve({ image, rect });
           });
-        });
-        w.loadFile(path.join(fixtures, 'api', 'frame-subscriber.html'));
-      }));
+        }
+      );
+
+      const expectedSize = rect.width * rect.height * 4;
+      expect(image.toBitmap()).toBeInstanceOf(Buffer);
+      expect(image.toBitmap()).toHaveLength(expectedSize);
+    });
 
     it('throws error when subscriber is not well defined', () => {
       const w = new BrowserWindow({ show: false });
@@ -6655,10 +6909,11 @@ describe('BrowserWindow module', () => {
       it('closes a grandchild window when a middle child window is destroyed', async () => {
         const w = new BrowserWindow();
 
-        w.loadFile(path.join(fixtures, 'pages', 'base-page.html'));
-        w.webContents.executeJavaScript('window.open("")');
+        await w.loadFile(path.join(fixtures, 'pages', 'base-page.html'));
+        const created = once(w.webContents, 'did-create-window') as Promise<[BrowserWindow]>;
+        await w.webContents.executeJavaScript('window.open(""); null');
 
-        const [window] = (await once(w.webContents, 'did-create-window')) as [BrowserWindow];
+        const [window] = await created;
         const childWindow = new BrowserWindow({ parent: window });
 
         await setTimeout();
@@ -7023,46 +7278,48 @@ describe('BrowserWindow module', () => {
         const w = new BrowserWindow({ show: false });
 
         const didStartLoading = once(w.webContents, 'did-start-loading');
-        w.webContents.loadURL(serverUrl);
+        const loaded = w.webContents.loadURL(serverUrl);
         await didStartLoading;
 
         expect(w.webContents.isLoadingMainFrame(), 'isLoadingMainFrame').toBe(true);
+        await loaded;
       });
 
       it('is false when only a subframe is loading', async () => {
         const w = new BrowserWindow({ show: false });
 
         const didStopLoading = once(w.webContents, 'did-stop-loading');
-        w.webContents.loadURL(serverUrl);
-        await didStopLoading;
+        await Promise.all([w.webContents.loadURL(serverUrl), didStopLoading]);
 
         expect(w.webContents.isLoadingMainFrame(), 'isLoadingMainFrame').toBe(false);
 
         const didStartLoading = once(w.webContents, 'did-start-loading');
-        w.webContents.executeJavaScript(`
+        const appended = w.webContents.executeJavaScript(`
           var iframe = document.createElement('iframe')
           iframe.src = '${serverUrl}/page2'
           document.body.appendChild(iframe)
+          null
         `);
         await didStartLoading;
 
         expect(w.webContents.isLoadingMainFrame(), 'isLoadingMainFrame').toBe(false);
+        await appended;
       });
 
       it('is true when navigating to pages from the same origin', async () => {
         const w = new BrowserWindow({ show: false });
 
         const didStopLoading = once(w.webContents, 'did-stop-loading');
-        w.webContents.loadURL(serverUrl);
-        await didStopLoading;
+        await Promise.all([w.webContents.loadURL(serverUrl), didStopLoading]);
 
         expect(w.webContents.isLoadingMainFrame(), 'isLoadingMainFrame').toBe(false);
 
         const didStartLoading = once(w.webContents, 'did-start-loading');
-        w.webContents.loadURL(`${serverUrl}/page2`);
+        const loaded = w.webContents.loadURL(`${serverUrl}/page2`);
         await didStartLoading;
 
         expect(w.webContents.isLoadingMainFrame(), 'isLoadingMainFrame').toBe(true);
+        await loaded;
       });
     });
 
@@ -7511,6 +7768,13 @@ describe('BrowserWindow module', () => {
       it('correctly remembers state prior to HTML fullscreen transition', async () => {
         const w = new BrowserWindow();
         await w.loadFile(path.join(fixtures, 'pages', 'a.html'));
+        // On the Windows CI hosts a foreign window can cover this one, and
+        // Chromium's native occlusion tracker then hides the page. A hidden
+        // page doesn't draw, and requestFullscreen() and exitFullscreen() only
+        // settle once the page has drawn at the window's new size. Keep it
+        // drawing while covered; unlike the constructor option, this also
+        // un-hides a hidden page.
+        w.webContents.setBackgroundThrottling(false);
 
         // This should do nothing.
         w.setFullScreen(false);
@@ -7524,6 +7788,9 @@ describe('BrowserWindow module', () => {
             menuBarVisible
           );
 
+          // Shortly after leaving fullscreen, Chromium refuses requestFullscreen()
+          // from an unfocused page, and a foreign window can take focus.
+          await focusWebContents(w.webContents);
           const enterFullScreen = once(w, 'enter-full-screen');
           await w.webContents.executeJavaScript('document.getElementById("div").requestFullscreen()', true);
           await enterFullScreen;
@@ -7789,16 +8056,47 @@ describe('BrowserWindow module', () => {
         const leaveFullScreen = once(child, 'leave-full-screen');
         child.setFullScreen(false);
         await leaveFullScreen;
+
+        // Leave the parent's fullscreen Space too. Otherwise closing it after
+        // the test runs the exit animation while the next test asks a new
+        // window to enter fullscreen, and AppKit can refuse that request.
+        await setTimeout();
+        const parentLeaveFS = once(parent, 'leave-full-screen');
+        parent.setFullScreen(false);
+        await parentLeaveFS;
       });
 
       it('should be able to load a URL while transitioning to fullscreen', async () => {
+        // The window asks AppKit for fullscreen from its constructor. If
+        // AppKit drops that request (no will-enter or did-fail callback),
+        // 'enter-full-screen' never comes, so fail with what did arrive
+        // instead of a bare timeout. Budget the wait from this test's
+        // timeout, which sanitizer builds raise, keeping some of it for
+        // leaving fullscreen at the end.
+        const deadline = Date.now() + getSpecTimeout() - 5000;
+
+        // On CI the borderless child test above finishes in about 900ms,
+        // while one window entering and leaving fullscreen takes about
+        // 1300ms, so its fullscreen Space can still be going away after its
+        // windows have left fullscreen and closed. Our best guess is that
+        // AppKit then drops this window's fullscreen request, so let the
+        // Space settle first. 1500ms is a guess: Space teardown isn't
+        // observable from the API.
+        await setTimeout(1500);
+
         const w = new BrowserWindow({ fullscreen: true });
+        const fired: string[] = [];
+        const load = once(w.webContents, 'did-finish-load').then(() => fired.push('did-finish-load'));
+        const enterFS = once(w, 'enter-full-screen').then(() => fired.push('enter-full-screen'));
         w.loadFile(path.join(fixtures, 'pages', 'c.html'));
 
-        const load = once(w.webContents, 'did-finish-load');
-        const enterFS = once(w, 'enter-full-screen');
-
-        await Promise.all([enterFS, load]);
+        const settled = await Promise.race([
+          Promise.all([enterFS, load]).then(() => true),
+          setTimeout(Math.max(0, deadline - Date.now()), false)
+        ]);
+        expect({ settled, fired, isFullScreen: w.isFullScreen(), appActive: app.isActive() }).toMatchObject({
+          settled: true
+        });
         expect(w.fullScreen).toBe(true);
 
         await setTimeout();
@@ -7933,14 +8231,16 @@ describe('BrowserWindow module', () => {
             if (enterCount === 2 && exitCount === 2) resolve();
           };
 
-          w.webContents.on('enter-html-full-screen', async () => {
+          w.webContents.on('enter-html-full-screen', () => {
             enterCount++;
-            if (w.isFullScreen()) reject(new Error('w.isFullScreen should be false'));
-            await waitUntil(async () => {
+            if (w.isFullScreen()) {
+              reject(new Error('w.isFullScreen should be false'));
+              return;
+            }
+            waitUntil(async () => {
               const isFS = await w.webContents.executeJavaScript('!!document.fullscreenElement');
               return isFS === true;
-            });
-            checkDone();
+            }).then(checkDone, reject);
           });
 
           w.webContents.on('leave-html-full-screen', () => {
@@ -8268,8 +8568,8 @@ describe('BrowserWindow module', () => {
           }
         });
         const p = once(ipcMain, 'isolated-world');
-        iw.loadURL('about:blank');
-        iw.webContents.executeJavaScript(`
+        await iw.loadURL('about:blank');
+        await iw.webContents.executeJavaScript(`
         const opened = window.open()
         openedLocation = opened.location.href
         opened.close()
@@ -8459,8 +8759,6 @@ describe('BrowserWindow module', () => {
     });
 
     describe('shared texture', () => {
-      const v8Util = process._linkedBinding('electron_common_v8_util');
-
       it('does not crash when release() is called after the texture is garbage collected', async () => {
         const sw = new BrowserWindow({
           width: 100,
@@ -8490,14 +8788,10 @@ describe('BrowserWindow module', () => {
         const weakTexture = new WeakRef(event.texture);
         event.texture = undefined;
 
-        // Force GC until the texture object is collected.
-        let collected = false;
-        for (let i = 0; i < 30 && !collected; ++i) {
-          await setTimeout();
-          v8Util.requestGarbageCollectionForTesting();
-          collected = weakTexture.deref() === undefined;
-        }
-        expect(collected, 'texture should be garbage collected').toBe(true);
+        expect(
+          await collectGarbage(() => weakTexture.deref() === undefined),
+          'texture should be garbage collected'
+        ).toBe(true);
 
         // This should return safely and not crash the main process.
         expect(() => staleRelease()).not.toThrow();
@@ -8708,8 +9002,20 @@ describe('BrowserWindow module', () => {
         w.maximize();
         await maximize;
 
+        // On macOS a minimize() can be dropped: when an earlier test left
+        // several windows fullscreen, macOS is still switching Spaces back to
+        // the desktop for a while after they all report 'leave-full-screen',
+        // and ignores window requests until it is done. Nothing reports the
+        // end of that, so ask again until the window is minimized.
         const minimize = once(w, 'minimize');
-        w.minimize();
+        await waitUntil(
+          () => {
+            if (w.isMinimized()) return true;
+            w.minimize();
+            return false;
+          },
+          { rate: 250 }
+        );
         await minimize;
 
         expect(w.isMaximized()).toBe(false);

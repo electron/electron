@@ -1,5 +1,12 @@
 ## Class: ClientRequest
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/7577
+```
+-->
+
 > Make HTTP/HTTPS requests.
 
 Process: [Main](../glossary.md#main-process), [Utility](../glossary.md#utility-process)<br />
@@ -90,11 +97,25 @@ const request = net.request({
 
 #### Event: 'response'
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/7577
+```
+-->
+
 Returns:
 
 * `response` [IncomingMessage](incoming-message.md) - An object representing the HTTP response message.
 
 #### Event: 'login'
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/7577
+```
+-->
 
 Returns:
 
@@ -138,15 +159,36 @@ request.on('login', (authInfo, callback) => {
 
 #### Event: 'finish'
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/7577
+```
+-->
+
 Emitted just after the last chunk of the `request`'s data has been written into
 the `request` object.
 
 #### Event: 'abort'
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/7577
+```
+-->
+
 Emitted when the `request` is aborted. The `abort` event will not be fired if
 the `request` is already closed.
 
 #### Event: 'error'
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/7577
+```
+-->
 
 Returns:
 
@@ -158,11 +200,25 @@ follow and no response object will be provided.
 
 #### Event: 'close'
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/7577
+```
+-->
+
 Emitted as the last event in the HTTP request-response transaction. The `close`
 event indicates that no more events will be emitted on either the `request` or
 `response` objects.
 
 #### Event: 'redirect'
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/9007
+```
+-->
 
 Returns:
 
@@ -181,6 +237,13 @@ continue with the redirection.  If this event is handled,
 
 #### `request.chunkedEncoding`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/7577
+```
+-->
+
 A `boolean` specifying whether the request will use HTTP chunked transfer encoding
 or not. Defaults to false. The property is readable and writable, however it can
 be set only before the first write operation as the HTTP headers are not yet put
@@ -194,6 +257,13 @@ internally buffered inside Electron process memory.
 ### Instance Methods
 
 #### `request.setHeader(name, value)`
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/7577
+```
+-->
 
 * `name` string - An extra HTTP header name.
 * `value` string - An extra HTTP header value.
@@ -219,11 +289,25 @@ Additionally, setting the `Connection` header to the value `upgrade` is also dis
 
 #### `request.getHeader(name)`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/7577
+```
+-->
+
 * `name` string - Specify an extra header name.
 
 Returns `string` - The value of a previously set extra header name.
 
 #### `request.removeHeader(name)`
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/7577
+```
+-->
 
 * `name` string - Specify an extra header name.
 
@@ -231,6 +315,13 @@ Removes a previously set extra header name. This method can be called only
 before first write. Trying to call it after the first write will throw an error.
 
 #### `request.write(chunk[, encoding][, callback])`
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/7577
+```
+-->
 
 * `chunk` (string | Buffer) - A chunk of the request body's data. If it is a
 string, it is converted into a Buffer using the specified encoding.
@@ -250,6 +341,13 @@ it is not allowed to add or remove a custom header.
 
 #### `request.end([chunk][, encoding][, callback])`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/7577
+```
+-->
+
 * `chunk` (string | Buffer) (optional)
 * `encoding` string (optional)
 * `callback` Function (optional)
@@ -261,6 +359,13 @@ will not be allowed. The `finish` event is emitted just after the end operation.
 
 #### `request.abort()`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/7577
+```
+-->
+
 Cancels an ongoing HTTP transaction. If the request has already emitted the
 `close` event, the abort operation will have no effect. Otherwise an ongoing
 event will emit `abort` and `close` events. Additionally, if there is an ongoing
@@ -268,10 +373,24 @@ response object, it will emit the `aborted` event.
 
 #### `request.followRedirect()`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/9007
+```
+-->
+
 Continues any pending redirection. Can only be called during a `'redirect'`
 event.
 
 #### `request.getUploadProgress()`
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/13783
+```
+-->
 
 Returns `Object`:
 

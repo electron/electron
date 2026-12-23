@@ -191,7 +191,7 @@ bool ElectronUsbDelegate::CanRequestDevicePermission(
   auto* permission_manager = static_cast<ElectronPermissionManager*>(
       browser_context->GetPermissionControllerDelegate());
   return permission_manager->CheckPermissionWithDetails(
-      blink::PermissionType::USB, frame, requesting_origin.GetURL(),
+      ElectronPermissionType::kUsb, frame, requesting_origin.GetURL(),
       std::move(details));
 }
 

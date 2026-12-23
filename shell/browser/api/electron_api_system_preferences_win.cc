@@ -174,7 +174,7 @@ void SystemPreferences::InitializeWindow() {
   if (Browser::Get()->is_ready()) {
     hwnd_subscription_ =
         gfx::SingletonHwnd::GetInstance()->RegisterCallback(base::BindRepeating(
-            &SystemPreferences::OnWndProc, base::Unretained(this)));
+            &SystemPreferences::OnWndProc, gin::WrapWeakPersistent(this)));
   } else {
     Browser::Get()->AddObserver(this);
   }
@@ -182,7 +182,7 @@ void SystemPreferences::InitializeWindow() {
   current_color_ = GetAccentColor();
   accent_color_subscription_ = ui::AccentColorObserver::Get()->Subscribe(
       base::BindRepeating(&SystemPreferences::OnSystemAccentColorChanged,
-                          base::Unretained(this)));
+                          gin::WrapWeakPersistent(this)));
 }
 
 void SystemPreferences::OnWndProc(HWND hwnd,
@@ -199,7 +199,7 @@ void SystemPreferences::OnWndProc(HWND hwnd,
 void SystemPreferences::OnFinishLaunching(base::DictValue launch_info) {
   hwnd_subscription_ =
       gfx::SingletonHwnd::GetInstance()->RegisterCallback(base::BindRepeating(
-          &SystemPreferences::OnWndProc, base::Unretained(this)));
+          &SystemPreferences::OnWndProc, gin::WrapWeakPersistent(this)));
   Browser::Get()->RemoveObserver(this);
 }
 

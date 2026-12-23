@@ -197,6 +197,7 @@
 #include "ui/base/cursor/cursor.h"
 #include "ui/base/cursor/mojom/cursor_type.mojom-shared.h"
 #include "ui/base/mojom/menu_source_type.mojom.h"
+#include "ui/base/mojom/window_open_disposition.mojom-shared.h"
 #include "ui/events/base_event_utils.h"
 #include "ui/gfx/image/image_skia.h"
 #include "ui/views/widget/widget.h"
@@ -289,25 +290,25 @@ struct Converter<printing::mojom::DuplexMode> {
 #endif
 
 template <>
-struct Converter<WindowOpenDisposition> {
+struct Converter<ui::mojom::WindowOpenDisposition> {
   static v8::Local<v8::Value> ToV8(v8::Isolate* isolate,
-                                   WindowOpenDisposition val) {
+                                   ui::mojom::WindowOpenDisposition val) {
     std::string_view disposition = "other";
     switch (val) {
-      case WindowOpenDisposition::kCurrentTab:
+      case ui::mojom::WindowOpenDisposition::kCurrentTab:
         disposition = "default";
         break;
-      case WindowOpenDisposition::kNewForegroundTab:
+      case ui::mojom::WindowOpenDisposition::kNewForegroundTab:
         disposition = "foreground-tab";
         break;
-      case WindowOpenDisposition::kNewBackgroundTab:
+      case ui::mojom::WindowOpenDisposition::kNewBackgroundTab:
         disposition = "background-tab";
         break;
-      case WindowOpenDisposition::kNewPopup:
-      case WindowOpenDisposition::kNewWindow:
+      case ui::mojom::WindowOpenDisposition::kNewPopup:
+      case ui::mojom::WindowOpenDisposition::kNewWindow:
         disposition = "new-window";
         break;
-      case WindowOpenDisposition::kSaveToDisk:
+      case ui::mojom::WindowOpenDisposition::kSaveToDisk:
         disposition = "save-to-disk";
         break;
       default:
@@ -361,9 +362,6 @@ struct Converter<electron::api::WebContents::Type> {
       case Type::kBrowserWindow:
         type = "window";
         break;
-      case Type::kBrowserView:
-        type = "browserView";
-        break;
       case Type::kRemote:
         type = "remote";
         break;
@@ -386,7 +384,6 @@ struct Converter<electron::api::WebContents::Type> {
     static constexpr auto Lookup =
         base::MakeFixedFlatMap<std::string_view, Val>({
             {"backgroundPage", Val::kBackgroundPage},
-            {"browserView", Val::kBrowserView},
             {"offscreen", Val::kOffScreen},
             {"webview", Val::kWebView},
         });
@@ -1007,7 +1004,7 @@ class WebContents::NativeLifecycle final
       content::WebContents* source,
       std::unique_ptr<content::WebContents> new_contents,
       const GURL& url,
-      WindowOpenDisposition disposition,
+      ui::mojom::WindowOpenDisposition disposition,
       const blink::mojom::WindowFeatures& features,
       bool user_gesture,
       bool* was_blocked) override {
@@ -1745,6 +1742,14 @@ WebContents::WebContents(v8::Isolate* isolate,
   // Get type
   options.Get("type", &type_);
 
+  // Set by BrowserWindow on the contents it creates; see
+  // electron_api_browser_window.cc. Consume it here, before
+  // 'web-contents-created' hands these contents to any listener: the
+  // preferences object belongs to the caller and may be reused for other
+  // contents, which must not inherit the mark.
+  if (options.GetHidden(options::kOwnedByWindow, &owned_by_window_))
+    gin_helper::Dictionary(options).DeleteHidden(options::kOwnedByWindow);
+
   // Get transparent for guest view
   options.Get("transparent", &guest_transparent_);
 
@@ -2109,6 +2114,14 @@ void WebContents::Dispose() {
   if (disposing_)
     return;
   disposing_ = true;
+  // An attached <webview> guest is owned by its embedder's frame tree, so the
+  // teardown below only releases it. Remove the outer frame once teardown is
+  // done, so no observer or JS listener runs inside Chromium's RemoveChild().
+  base::WeakPtr<content::WebContents> attached_guest;
+  if (is_guest() && native_lifecycle_->externally_owned_ && web_contents() &&
+      !web_contents()->IsBeingDestroyed()) {
+    attached_guest = web_contents()->GetWeakPtr();
+  }
   weak_factory_.Invalidate();
   DetachNativeCallbacks();
   // Stop observing the inspectable contents' views before destroying them.
@@ -2126,6 +2139,9 @@ void WebContents::Dispose() {
   embedder_ = nullptr;
   devtools_web_contents_.Reset();
   pending_child_web_preferences_.Reset();
+
+  if (attached_guest)
+    RemoveFromOuterFrame(attached_guest.get());
 }
 
 void WebContents::Destroy() {
@@ -2186,9 +2202,7 @@ void WebContents::OnDidAddMessageToConsole(
   dict.Set("lineNumber", line_no);
   dict.Set("sourceId", source_id);
 
-  // TODO(samuelmaddock): remove the deprecated positional arguments.
-  EmitWithoutEvent("console-message", event_object, static_cast<int32_t>(level),
-                   message, line_no, source_id);
+  EmitWithoutEvent("console-message", event_object);
 }
 
 void WebContents::WebContentsCreatedWithFullParams(
@@ -2237,7 +2251,7 @@ bool WebContents::OnWillCreateWindow(
     const GURL& target_url,
     const std::string& frame_name,
     const std::string& raw_features,
-    WindowOpenDisposition disposition,
+    ui::mojom::WindowOpenDisposition disposition,
     const content::Referrer& referrer,
     const scoped_refptr<network::ResourceRequestBody>& body,
     bool opener_suppressed,
@@ -2337,7 +2351,7 @@ content::WebContents* WebContents::AddNewContents(
     content::WebContents* source,
     std::unique_ptr<content::WebContents> new_contents,
     const GURL& target_url,
-    WindowOpenDisposition disposition,
+    ui::mojom::WindowOpenDisposition disposition,
     const blink::mojom::WindowFeatures& window_features,
     bool user_gesture,
     bool* was_blocked) {
@@ -2352,8 +2366,10 @@ content::WebContents* WebContents::AddNewContents(
     type = Type::kOffScreen;
 
   v8::HandleScope handle_scope(isolate);
-  auto* api_web_contents =
-      CreateAndTake(isolate, std::move(new_contents), type);
+  // The '-add-new-contents' handlers below give the child its BrowserWindow,
+  // but 'web-contents-created' fires first, so tell it an owner is coming.
+  auto* api_web_contents = CreateAndTake(isolate, std::move(new_contents), type,
+                                         /*expects_owner_window=*/true);
 
   // Rebind the paint callback to the child WebContents. The
   // OffScreenWebContentsView was initially created with the parent's OnPaint
@@ -2380,6 +2396,7 @@ content::WebContents* WebContents::AddNewContents(
     api_web_contents->Destroy();
     return nullptr;
   }
+  auto weak_child = api_web_contents->WeakRef();
   if (Emit("-add-new-contents", wrapper, disposition, user_gesture,
            window_features.bounds.x(), window_features.bounds.y(),
            window_features.bounds.width(), window_features.bounds.height(),
@@ -2388,6 +2405,14 @@ content::WebContents* WebContents::AddNewContents(
     if (was_blocked)
       *was_blocked = true;
     api_web_contents->Destroy();
+  } else if (auto* child = weak_child->Get(); child && !child->IsDestroyed()) {
+    // The span in which an owner was promised ends here. If the handlers gave
+    // the child a window, a deferred openDevTools() has already run. If not —
+    // say a createWindow handler kept the contents out of any widget — don't
+    // leave that request, or later ones, waiting for an owner that may never
+    // come: the child now decides like any other unowned contents.
+    child->owned_by_window_ = false;
+    child->FlushPendingDevToolsOpen();
   }
 
   return nullptr;
@@ -2399,7 +2424,7 @@ content::WebContents* WebContents::OpenURLFromTab(
     base::OnceCallback<void(content::NavigationHandle&)>
         navigation_handle_callback) {
   auto weak_this = WeakRef();
-  if (params.disposition != WindowOpenDisposition::kCurrentTab) {
+  if (params.disposition != ui::mojom::WindowOpenDisposition::kCurrentTab) {
     // A link opened into a new window (modifier-click, middle-click,
     // target=_blank form post routed here, ...) is a popup like window.open()
     // and is subject to the same embedder policy; see
@@ -2531,9 +2556,8 @@ void WebContents::BeforeUnloadFired(content::WebContents* tab,
   // Only the types a user may be looking at get to veto the unload; every
   // other type unloads regardless of |proceed|. The event is internal (specs
   // watch it); preventing it vetoes too.
-  const bool interactive = type_ == Type::kBrowserWindow ||
-                           type_ == Type::kOffScreen ||
-                           type_ == Type::kBrowserView;
+  const bool interactive =
+      type_ == Type::kBrowserWindow || type_ == Type::kOffScreen;
   const bool prevented = Emit("-before-unload-fired", proceed);
   *proceed_to_fire_unload = !prevented && (proceed || !interactive);
 }
@@ -2837,7 +2861,20 @@ void WebContents::OnReadAvailableTypes(
       render_frame_host,
       !types.empty(),
   };
+  auto weak_this = WeakRef();
   Emit("context-menu", event_data);
+
+  if (!weak_this->Get() || !web_contents())
+    return;
+
+  // Apps show their own menu, or none, in response to the event above, so
+  // nothing reports the renderer's context menu closed the way Chrome's
+  // RenderViewContextMenu does. Until it is, Blink's ContextMenuController
+  // keeps the right-clicked node and its ancestors alive, even after the page
+  // removes them. Report no followed link, as no menu item was chosen here.
+  content::ContextMenuParams closed_params = params;
+  closed_params.link_followed = GURL();
+  web_contents()->NotifyContextMenuClosed(closed_params);
 }
 
 void WebContents::DidReceiveFindReply(int request_id,
@@ -3768,19 +3805,20 @@ void WebContents::SetOwnerWindow(NativeWindow* owner_window) {
   SetOwnerWindow(GetWebContents(), owner_window);
 }
 
-void WebContents::SetOwnerBaseWindow(std::optional<BaseWindow*> owner_window) {
-  SetOwnerWindow(GetWebContents(),
-                 owner_window ? (*owner_window)->window() : nullptr);
-}
-
 void WebContents::SetOwnerWindow(content::WebContents* web_contents,
                                  NativeWindow* owner_window) {
   native_lifecycle_->background_throttling_registration_.RunAndReset();
 
   if (owner_window) {
     native_lifecycle_->owner_window_ = owner_window->GetWeakPtr();
-    NativeWindowRelay::CreateForWebContents(web_contents,
-                                            owner_window->GetWeakPtr());
+    // A WebContentsView can move to another window, so point an existing relay
+    // at the new window rather than keeping the first one.
+    if (auto* relay = NativeWindowRelay::FromWebContents(web_contents)) {
+      relay->SetNativeWindow(owner_window->GetWeakPtr());
+    } else {
+      NativeWindowRelay::CreateForWebContents(web_contents,
+                                              owner_window->GetWeakPtr());
+    }
     native_lifecycle_->background_throttling_registration_ =
         owner_window->RegisterBackgroundThrottlingSource(
             native_lifecycle_.get());
@@ -3791,6 +3829,59 @@ void WebContents::SetOwnerWindow(content::WebContents* web_contents,
   auto* osr_wcv = GetOffScreenWebContentsView();
   if (osr_wcv)
     osr_wcv->SetNativeWindow(owner_window);
+
+  // Attached <webview> guests and the built-in DevTools frontend took their
+  // window from this WebContents, so they follow it to its new one. An
+  // undocked frontend stays open after this view is detached, so it keeps its
+  // owner when there is no new window. An app frontend from
+  // setDevToolsWebContents() may live in its own window, so it is left alone.
+  // Collect the guests first so a re-entrant attach or detach can't
+  // invalidate the WebViewManager iteration.
+  std::vector<base::WeakPtr<content::WebContents>> guests;
+  if (auto* manager = WebViewManager::GetWebViewManager(web_contents)) {
+    manager->ForEachGuest(web_contents, [&](content::WebContents* guest) {
+      guests.push_back(guest->GetWeakPtr());
+      return false;
+    });
+  }
+  for (const auto& guest : guests) {
+    if (auto* api_guest = WebContents::From(guest.get()))
+      api_guest->SetOwnerWindow(owner_window);
+  }
+  if (auto* iwc = inspectable_web_contents(); iwc && owner_window) {
+    if (auto* devtools = iwc->managed_devtools_web_contents()) {
+      if (auto* api_devtools = WebContents::From(devtools))
+        api_devtools->SetOwnerWindow(devtools, owner_window);
+    }
+  }
+
+  // Replay an openDevTools() that was waiting for this owner.
+  if (owner_window)
+    FlushPendingDevToolsOpen();
+}
+
+void WebContents::FlushPendingDevToolsOpen() {
+  if (!pending_devtools_open_)
+    return;
+  // Clear the request before showing, in case anything re-enters.
+  PendingDevToolsOpen pending =
+      std::exchange(pending_devtools_open_, std::nullopt).value();
+  ShowDevToolsNow(pending.mode, pending.activate, pending.title);
+
+  // ShowDevTools() has attached the page's agent synchronously, so an inspect
+  // target recorded while the open was pending can be applied right away.
+  auto* inspectable = native_lifecycle_->inspectable_web_contents_.get();
+  if (!inspectable)
+    return;
+  if (pending.attach_agent_id) {
+    // The worker may have gone away meanwhile; the page stays attached then.
+    if (auto host =
+            content::DevToolsAgentHost::GetForId(*pending.attach_agent_id))
+      inspectable->AttachTo(std::move(host));
+  } else if (pending.inspect_point) {
+    inspectable->InspectElement(pending.inspect_point->x(),
+                                pending.inspect_point->y());
+  }
 }
 
 content::WebContents* WebContents::GetWebContents() const {
@@ -3925,6 +4016,40 @@ void WebContents::SetBackgroundThrottling(bool allowed) {
       rfh_impl->SetVisibilityForChildViews(false);
     }
   }
+}
+
+std::string WebContents::GetColorScheme() const {
+  if (!preferred_color_scheme_)
+    return "inherit";
+
+  return *preferred_color_scheme_ == blink::mojom::PreferredColorScheme::kDark
+             ? "dark"
+             : "light";
+}
+
+void WebContents::SetColorScheme(gin::Arguments* args) {
+  std::string color_scheme = "inherit";
+  if (args->Length() > 0 && !args->PeekNext()->IsUndefined()) {
+    if (!args->GetNext(&color_scheme))
+      color_scheme.clear();
+  }
+
+  std::optional<blink::mojom::PreferredColorScheme> preferred_color_scheme;
+  if (color_scheme == "light") {
+    preferred_color_scheme = blink::mojom::PreferredColorScheme::kLight;
+  } else if (color_scheme == "dark") {
+    preferred_color_scheme = blink::mojom::PreferredColorScheme::kDark;
+  } else if (color_scheme != "inherit") {
+    args->ThrowTypeError(
+        "colorScheme must be one of 'inherit', 'light', or 'dark'");
+    return;
+  }
+
+  if (preferred_color_scheme_ == preferred_color_scheme)
+    return;
+
+  preferred_color_scheme_ = preferred_color_scheme;
+  web_contents()->NotifyPreferencesChanged();
 }
 
 int32_t WebContents::GetProcessID() const {
@@ -4498,22 +4623,60 @@ void WebContents::OpenDevTools(gin::Arguments* args) {
   if (!enable_devtools_)
     return;
 
-  std::string state;
-  if (type_ == Type::kWebView || type_ == Type::kBackgroundPage ||
-      !owner_window()) {
-    state = "detach";
-  }
-
+  std::optional<std::string> mode;
   bool activate = true;
   std::string title;
   if (args && args->Length() == 1) {
     gin_helper::Dictionary options;
     if (args->GetNext(&options)) {
-      options.Get("mode", &state);
+      options.GetOptional("mode", &mode);
       options.Get("activate", &activate);
       options.Get("title", &title);
     }
   }
+
+  // A BrowserWindow only wires up owner_window() part-way through its
+  // constructor, and a window.open() child only once AddNewContents() has
+  // handed it to one — in both cases after the contents (and any
+  // 'web-contents-created' listener) already exist. Deciding now would depend
+  // on how early openDevTools() was called, and policies that need the window
+  // — the Window Controls Overlay check in ShowDevTools(), for one — would be
+  // skipped. So wait for the owner: SetOwnerWindow() replays this, and
+  // AddNewContents() runs it without one if the child never got a window.
+  //
+  // A further call while one is pending merges into it the way a further call
+  // behaves once DevTools are open: the first dock mode stays, since an open
+  // DevTools is not re-docked, but the later title applies and the later call
+  // can still activate them.
+  if (owned_by_window_ && !owner_window()) {
+    if (!pending_devtools_open_) {
+      pending_devtools_open_.emplace();
+      pending_devtools_open_->mode = std::move(mode);
+      pending_devtools_open_->activate = activate;
+    } else {
+      pending_devtools_open_->activate =
+          pending_devtools_open_->activate || activate;
+    }
+    pending_devtools_open_->title = std::move(title);
+    return;
+  }
+
+  ShowDevToolsNow(mode, activate, title);
+}
+
+void WebContents::ShowDevToolsNow(const std::optional<std::string>& mode,
+                                  bool activate,
+                                  const std::string& title) {
+  if (type_ == Type::kRemote || !enable_devtools_)
+    return;
+
+  std::string state;
+  if (type_ == Type::kWebView || type_ == Type::kBackgroundPage ||
+      !owner_window()) {
+    state = "detach";
+  }
+  if (mode)
+    state = *mode;
 
   DCHECK(native_lifecycle_->inspectable_web_contents_);
   native_lifecycle_->inspectable_web_contents_->SetDockState(state);
@@ -4525,6 +4688,10 @@ void WebContents::OpenDevTools(gin::Arguments* args) {
 void WebContents::CloseDevTools() {
   if (type_ == Type::kRemote)
     return;
+
+  // Closing before the owner arrived cancels the deferred open; there are no
+  // DevTools yet for InspectableWebContents to close.
+  pending_devtools_open_.reset();
 
   if (native_lifecycle_->inspectable_web_contents_)
     native_lifecycle_->inspectable_web_contents_->CloseDevTools();
@@ -4551,6 +4718,10 @@ std::u16string WebContents::GetDevToolsTitle() {
 }
 
 void WebContents::SetDevToolsTitle(const std::u16string& title) {
+  // A pending open applies its title when it runs; keep that in step, or it
+  // would overwrite a title set after openDevTools() was called.
+  if (pending_devtools_open_)
+    pending_devtools_open_->title = base::UTF16ToUTF8(title);
   if (native_lifecycle_->inspectable_web_contents_)
     native_lifecycle_->inspectable_web_contents_->SetDevToolsTitle(title);
 }
@@ -4601,7 +4772,7 @@ void WebContents::DisableDeviceEmulation() {
 }
 
 void WebContents::ToggleDevTools() {
-  if (IsDevToolsOpened())
+  if (IsDevToolsOpened() || pending_devtools_open_)
     CloseDevTools();
   else
     OpenDevTools(nullptr);
@@ -4614,9 +4785,28 @@ void WebContents::InspectElement(int x, int y) {
   if (!enable_devtools_ || !native_lifecycle_->inspectable_web_contents_)
     return;
 
+  // With an open pending, inspect once it runs, with the caller's options and
+  // owner window, rather than opening differently now.
+  if (pending_devtools_open_) {
+    pending_devtools_open_->inspect_point = gfx::Point(x, y);
+    return;
+  }
+
+  // Not OpenDevTools(): that may defer, and InspectElement() below needs the
+  // DevTools agent to exist now or it silently does nothing.
   if (!GetDevToolsWebContents())
-    OpenDevTools(nullptr);
+    ShowDevToolsNow(std::nullopt, true, std::string());
   native_lifecycle_->inspectable_web_contents_->InspectElement(x, y);
+}
+
+void WebContents::AttachDevToolsTo(
+    const scoped_refptr<content::DevToolsAgentHost>& host) {
+  if (pending_devtools_open_) {
+    pending_devtools_open_->attach_agent_id = host->GetId();
+    return;
+  }
+  ShowDevToolsNow(std::nullopt, true, std::string());
+  native_lifecycle_->inspectable_web_contents_->AttachTo(host);
 }
 
 void WebContents::InspectSharedWorkerById(const std::string& workerId) {
@@ -4630,8 +4820,7 @@ void WebContents::InspectSharedWorkerById(const std::string& workerId) {
     if (agent_host->GetType() ==
         content::DevToolsAgentHost::kTypeSharedWorker) {
       if (agent_host->GetId() == workerId) {
-        OpenDevTools(nullptr);
-        native_lifecycle_->inspectable_web_contents_->AttachTo(agent_host);
+        AttachDevToolsTo(agent_host);
         break;
       }
     }
@@ -4667,8 +4856,7 @@ void WebContents::InspectSharedWorker() {
   for (const auto& agent_host : content::DevToolsAgentHost::GetOrCreateAll()) {
     if (agent_host->GetType() ==
         content::DevToolsAgentHost::kTypeSharedWorker) {
-      OpenDevTools(nullptr);
-      native_lifecycle_->inspectable_web_contents_->AttachTo(agent_host);
+      AttachDevToolsTo(agent_host);
       break;
     }
   }
@@ -4684,8 +4872,7 @@ void WebContents::InspectServiceWorker() {
   for (const auto& agent_host : content::DevToolsAgentHost::GetOrCreateAll()) {
     if (agent_host->GetType() ==
         content::DevToolsAgentHost::kTypeServiceWorker) {
-      OpenDevTools(nullptr);
-      native_lifecycle_->inspectable_web_contents_->AttachTo(agent_host);
+      AttachDevToolsTo(agent_host);
       break;
     }
   }
@@ -5117,7 +5304,7 @@ void WebContents::AdjustSelectionByCharacterOffset(gin::Arguments* args) {
   gin_helper::Dictionary dict;
   if (args->GetNext(&dict)) {
     dict.Get("start", &start_adjust);
-    dict.Get("matchCase", &end_adjust);
+    dict.Get("end", &end_adjust);
   }
 
   // The selection menu is a Chrome-specific piece of UI.
@@ -5662,10 +5849,8 @@ void WebContents::SetImageAnimationPolicy(const std::string& new_policy) {
 }
 
 void WebContents::SetBackgroundColor(std::optional<SkColor> maybe_color) {
-  SkColor color = maybe_color.value_or((is_guest() && guest_transparent_) ||
-                                               type_ == Type::kBrowserView
-                                           ? SK_ColorTRANSPARENT
-                                           : SK_ColorWHITE);
+  SkColor color = maybe_color.value_or(
+      (is_guest() && guest_transparent_) ? SK_ColorTRANSPARENT : SK_ColorWHITE);
   bool is_opaque = SkColorGetA(color) == SK_AlphaOPAQUE;
   web_contents()->SetPageBaseBackgroundColor(color);
 
@@ -6152,7 +6337,7 @@ void WebContents::DevToolsSaveToFile(const std::string& url,
   const base::FilePath* path = nullptr;
 
   if (!save_as)
-    base::FindOrNull(saved_files_, url);
+    path = base::FindOrNull(saved_files_, url);
 
   if (path == nullptr) {
     file_dialog::DialogSettings settings;
@@ -6160,8 +6345,11 @@ void WebContents::DevToolsSaveToFile(const std::string& url,
     settings.force_detached = offscreen_;
     settings.title = url;
     settings.default_path = base::FilePath::FromUTF8Unsafe(url);
-    if (auto new_path = file_dialog::ShowSaveDialogSync(settings)) {
-      auto [iter, _] = saved_files_.try_emplace(url, std::move(*new_path));
+    // On Linux a cancelled dialog yields an empty path rather than nullopt.
+    if (auto new_path = file_dialog::ShowSaveDialogSync(settings);
+        new_path && !new_path->empty()) {
+      // A fresh pick (e.g. "Save as") replaces any path stored for |url|.
+      auto [iter, _] = saved_files_.insert_or_assign(url, std::move(*new_path));
       path = &iter->second;
     }
   }
@@ -6492,6 +6680,8 @@ void WebContents::FillObjectTemplate(v8::Isolate* isolate,
       .SetProperty<&WebContents::GetBackgroundThrottling,
                    &WebContents::SetBackgroundThrottling>(
           "backgroundThrottling")
+      .SetMethod<&WebContents::GetColorScheme>("getColorScheme")
+      .SetMethod<&WebContents::SetColorScheme>("setColorScheme")
       .SetMethod<&WebContents::GetProcessID>("getProcessId")
       .SetMethod<&WebContents::GetOSProcessID>("getOSProcessId")
       .SetMethod<&WebContents::Clone>("clone")
@@ -6653,7 +6843,6 @@ void WebContents::FillObjectTemplate(v8::Isolate* isolate,
       .SetMethod<&WebContents::Send>("send")
       .SetMethod<&WebContents::SendInternal>("_sendInternal")
       .SetMethod<&WebContents::PostMessage>("postMessage")
-      .SetMethod<&WebContents::SetOwnerBaseWindow>("_setOwnerWindow")
       .Build();
 }
 
@@ -6734,10 +6923,13 @@ void WebContents::InitializeJS(v8::Isolate* const isolate) {
 WebContents* WebContents::CreateAndTake(
     v8::Isolate* isolate,
     std::unique_ptr<content::WebContents> web_contents,
-    Type type) {
+    Type type,
+    bool expects_owner_window) {
   auto* contents = cppgc::MakeGarbageCollected<WebContents>(
       isolate->GetCppHeap()->GetAllocationHandle(), isolate,
       std::move(web_contents), type);
+  // Before InitializeJS(), which emits 'web-contents-created'.
+  contents->owned_by_window_ = expects_owner_window;
   contents->InitializeJS(isolate);
   return contents;
 }

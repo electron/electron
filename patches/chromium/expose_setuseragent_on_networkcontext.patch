@@ -33,11 +33,11 @@ index 0ab8187b0db8ae6db46d81738f653a2bc4c566f6..de3d55e85c22317f7f9375eb94d0d5d4
  
  }  // namespace net
 diff --git a/services/network/network_context.cc b/services/network/network_context.cc
-index 559f8dad7946398798048cf32fae46556c787f3a..145a44dcdadf0ca3e8386da75d50cbc87534cbcb 100644
+index 394a1ebb3d9e60cddab3fe0febd0864c332623da..68e70abbcf209f41294a45c08262226af5c414f8 100644
 --- a/services/network/network_context.cc
 +++ b/services/network/network_context.cc
-@@ -2139,6 +2139,13 @@ void NetworkContext::SetNetworkConditions(
-                                       std::move(network_conditions));
+@@ -2664,6 +2664,13 @@ NetworkContext::GetIsolatedTransactionFactory(
+   return session ? session->factory_handle : nullptr;
  }
  
 +void NetworkContext::SetUserAgent(const std::string& new_user_agent) {
@@ -51,24 +51,24 @@ index 559f8dad7946398798048cf32fae46556c787f3a..145a44dcdadf0ca3e8386da75d50cbc8
    // This may only be called on NetworkContexts created with the constructor
    // that calls MakeURLRequestContext().
 diff --git a/services/network/network_context.h b/services/network/network_context.h
-index d16e27762fd27d9ffbdc0bf94369f4c9b1e042fd..41f6f0dacf5e0a73d575e30a528bbcd781d81500 100644
+index c64cba0aa9c563b26acc0a71b9e109ea337cdd27..35deed1e8bbcbf4ef7a795427cf418e88c70723c 100644
 --- a/services/network/network_context.h
 +++ b/services/network/network_context.h
-@@ -362,6 +362,7 @@ class COMPONENT_EXPORT(NETWORK_SERVICE) NetworkContext
+@@ -402,6 +402,7 @@ class COMPONENT_EXPORT(NETWORK_SERVICE) NetworkContext
+   GetIsolatedTransactionFactory(
        const base::UnguessableToken& throttling_profile_id,
-       const base::UnguessableToken& throttling_client_id,
-       std::vector<mojom::MatchedNetworkConditionsPtr> conditions) override;
+       const GURL& url);
 +  void SetUserAgent(const std::string& new_user_agent) override;
    void SetAcceptLanguage(const std::string& new_accept_language) override;
    void SetEnableReferrers(bool enable_referrers) override;
  #if BUILDFLAG(IS_CT_SUPPORTED)
 diff --git a/services/network/public/mojom/network_context.mojom b/services/network/public/mojom/network_context.mojom
-index 896917429ed60bfe6bc94f92587613d3f9f55d2b..a406168808b0719ca22109b3a3363ba2db06e24d 100644
+index 259a3f60e4aadc9a559272cf91e92a804d45da4c..2b84d69cd7b479d3a1dbffa7447751a2f0fdc416 100644
 --- a/services/network/public/mojom/network_context.mojom
 +++ b/services/network/public/mojom/network_context.mojom
-@@ -1464,6 +1464,9 @@ interface NetworkContext {
-                        mojo_base.mojom.UnguessableToken throttling_client_id,
-                        array<MatchedNetworkConditions> conditions);
+@@ -1569,6 +1569,9 @@ interface NetworkContext {
+       mojo_base.mojom.UnguessableToken throttling_profile_id,
+       mojo_base.mojom.UnguessableToken throttling_client_id);
  
 +  // Updates the user agent to be used for requests.
 +  SetUserAgent(string new_user_agent);
@@ -77,13 +77,13 @@ index 896917429ed60bfe6bc94f92587613d3f9f55d2b..a406168808b0719ca22109b3a3363ba2
    SetAcceptLanguage(string new_accept_language);
  
 diff --git a/services/network/test/test_network_context.h b/services/network/test/test_network_context.h
-index d2ac1758f2990d2fa675b2e6780f0cc12b9992ed..9388281e5093e8a608c249b6889d953f949a5a3d 100644
+index ae1f032d6779317548d06489c3b23499518ae951..d69bf1cd8df128e1e3a43a8804323eea2e99576a 100644
 --- a/services/network/test/test_network_context.h
 +++ b/services/network/test/test_network_context.h
-@@ -175,6 +175,7 @@ class TestNetworkContext : public mojom::NetworkContext {
+@@ -189,6 +189,7 @@ class TestNetworkContext : public mojom::NetworkContext {
+   void ClearSocketLayerNetworkConditions(
        const base::UnguessableToken& throttling_profile_id,
-       const base::UnguessableToken& throttling_client_id,
-       std::vector<mojom::MatchedNetworkConditionsPtr>) override {}
+       const base::UnguessableToken& throttling_client_id) override {}
 +  void SetUserAgent(const std::string& new_user_agent) override {}
    void SetAcceptLanguage(const std::string& new_accept_language) override {}
    void SetEnableReferrers(bool enable_referrers) override {}

@@ -101,8 +101,8 @@ class FileSystemAccessPermissionContext
                         const content::PathInfo& new_path) override;
   void NotifyEntryModified(const url::Origin& origin,
                            const content::PathInfo& path) override;
-  void NotifyEntryRemoved(const url::Origin& origin,
-                          const content::PathInfo& path) override;
+  void NotifyEntryRemovalAttempted(const url::Origin& origin,
+                                   const content::PathInfo& path) override;
 
   void OnFileCreatedFromShowSaveFilePicker(
       const GURL& file_picker_binding_context,
@@ -138,6 +138,7 @@ class FileSystemAccessPermissionContext
   void CheckShouldBlockAccessToPathAndReply(
       base::FilePath path,
       HandleType handle_type,
+      AccessTrigger access_trigger,
       std::vector<ChromeFileSystemAccessPermissionContext::BlockPathRule>
           extra_rules,
       base::OnceCallback<void(bool)> callback,
@@ -145,6 +146,7 @@ class FileSystemAccessPermissionContext
 
   void CheckPathAgainstBlocklist(const content::PathInfo& path,
                                  HandleType handle_type,
+                                 AccessTrigger access_trigger,
                                  base::OnceCallback<void(bool)> callback);
   void DidCheckPathAgainstBlocklist(int request_id,
                                     const url::Origin& origin,

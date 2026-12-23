@@ -145,8 +145,8 @@ v8::Local<v8::Promise> NetLog::StartLogging(base::FilePath log_path,
 
   network_context->CreateNetLogExporter(
       net_log_exporter_.BindNewPipeAndPassReceiver());
-  net_log_exporter_.set_disconnect_handler(
-      base::BindOnce(&NetLog::OnConnectionError, base::Unretained(this)));
+  net_log_exporter_.set_disconnect_handler(base::BindOnce(
+      &NetLog::OnConnectionError, gin::WrapWeakPersistent(this)));
 
   file_task_runner_->PostTaskAndReplyWithResult(
       FROM_HERE, base::BindOnce(OpenFileForWriting, log_path),
@@ -180,7 +180,7 @@ void NetLog::StartNetLogAfterCreateFile(net::NetLogCaptureMode capture_mode,
   net_log_exporter_->Start(
       std::move(output_file), std::move(custom_constants), capture_mode,
       net::NetLogFileFormat::kJson, max_file_size,
-      base::BindOnce(&NetLog::NetLogStarted, base::Unretained(this)));
+      base::BindOnce(&NetLog::NetLogStarted, gin::WrapWeakPersistent(this)));
 }
 
 void NetLog::NetLogStarted(int32_t error) {

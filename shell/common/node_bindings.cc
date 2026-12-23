@@ -429,7 +429,6 @@ bool IsAllowedOption(const std::string_view option) {
           "--inspect-publish-uid",
           "--experimental-network-inspection",
           "--experimental-inspector-network-resource",
-          "--experimental-transform-types",
       });
 
   // This should be aligned with what's possible to set via the process object.
@@ -597,6 +596,7 @@ void NodeBindings::StopPolling() {
   // Allow PrepareEmbedThread + StartPolling to restart.
   embed_closed_ = false;
   initialized_ = false;
+  ++polling_generation_;
 }
 
 void NodeBindings::RegisterBuiltinBindings() {
@@ -670,15 +670,17 @@ std::vector<std::string> NodeBindings::ParseNodeCliFlags() {
       args.push_back(option);
   }
 
-  // Node's setupEventsource() in lib/internal/process/pre_execution.js
-  // deletes globalThis.EventSource when --experimental-eventsource is not
-  // set, and unlike its sibling setup functions it does not check
-  // noBrowserGlobals. Pass the flag so Blink's EventSource is left alone;
-  // Node's own undici EventSource is never installed under
-  // kNoBrowserGlobals so there is no conflict.
+  // Node's setupEventsource() and removeWebWorkersIfDisabled() in
+  // lib/internal/process/pre_execution.js delete globalThis.EventSource and
+  // globalThis.Worker when --experimental-eventsource and
+  // --experimental-web-worker are not set, and unlike their sibling setup
+  // functions they do not check noBrowserGlobals. Pass the flags so Blink's
+  // EventSource and Worker are left alone; Node's own EventSource and Worker
+  // are never installed under kNoBrowserGlobals so there is no conflict.
   if (browser_env_ == BrowserEnvironment::kRenderer ||
       browser_env_ == BrowserEnvironment::kWorker) {
     args.push_back("--experimental-eventsource");
+    args.push_back("--experimental-web-worker");
   }
 
   return args;
@@ -849,9 +851,9 @@ std::shared_ptr<node::Environment> NodeBindings::CreateEnvironment(
   std::unique_ptr<gin::ContextHolder> gin_context_holder;
   auto set_up_context = [&](v8::Local<v8::Context> ctx,
                             node::IsolateData* iso_data) {
-    ctx->SetAlignedPointerInEmbedderData(kElectronContextEmbedderDataIndex,
-                                         static_cast<void*>(iso_data),
-                                         v8::kEmbedderDataTypeTagDefault);
+    ctx->SetAlignedPointerInEmbedderDataV2(kElectronContextEmbedderDataIndex,
+                                           static_cast<void*>(iso_data),
+                                           v8::kEmbedderDataTypeTagDefault);
     if (!gin::PerContextData::From(ctx)) {
       gin_context_holder = std::make_unique<gin::ContextHolder>(isolate);
       gin_context_holder->SetContext(ctx);
@@ -872,10 +874,14 @@ std::shared_ptr<node::Environment> NodeBindings::CreateEnvironment(
     set_up_context(context, isolate_data);
   }
 
-  uint64_t env_flags = node::EnvironmentFlags::kDefaultFlags |
-                       node::EnvironmentFlags::kHideConsoleWindows |
-                       node::EnvironmentFlags::kNoGlobalSearchPaths |
-                       node::EnvironmentFlags::kNoRegisterESMLoader;
+  // Electron exposes its own built-in modules through process._linkedBinding(),
+  // so exempt linked bindings from the permission model's --allow-addons gate.
+  uint64_t env_flags =
+      node::EnvironmentFlags::kDefaultFlags |
+      node::EnvironmentFlags::kHideConsoleWindows |
+      node::EnvironmentFlags::kNoGlobalSearchPaths |
+      node::EnvironmentFlags::kNoRegisterESMLoader |
+      node::EnvironmentFlags::kNoAddonPermissionForLinkedBindings;
 
   if (browser_env_ == BrowserEnvironment::kRenderer ||
       browser_env_ == BrowserEnvironment::kWorker) {
@@ -946,7 +952,7 @@ std::shared_ptr<node::Environment> NodeBindings::CreateEnvironment(
     // Since we're about to free `isolate_data`, clear that entry
     v8::HandleScope handle_scope{isolate};
     gin_context_holder.reset();
-    context.Get(isolate)->SetAlignedPointerInEmbedderData(
+    context.Get(isolate)->SetAlignedPointerInEmbedderDataV2(
         kElectronContextEmbedderDataIndex, nullptr,
         v8::kEmbedderDataTypeTagDefault);
     context.Reset();
@@ -1095,7 +1101,7 @@ void NodeBindings::StartPolling() {
   task_runner_ = base::SingleThreadTaskRunner::GetCurrentDefault();
 
   // Run uv loop for once to give the uv__io_poll a chance to add all events.
-  UvRunOnce();
+  UvRunOnce(polling_generation_);
 }
 
 void NodeBindings::SetAppCodeLoaded() {
@@ -1129,7 +1135,10 @@ void NodeBindings::JoinAppCode() {
   }
 }
 
-void NodeBindings::UvRunOnce() {
+void NodeBindings::UvRunOnce(uint64_t polling_generation) {
+  if (polling_generation != polling_generation_)
+    return;
+
   node::Environment* env = uv_env();
 
   // When doing navigation without restarting renderer process, it may happen
@@ -1163,14 +1172,18 @@ void NodeBindings::UvRunOnce() {
       base::RunLoop().QuitWhenIdle();  // Quit from uv.
   }
 
+  if (polling_generation != polling_generation_)
+    return;
+
   // Tell the worker thread to continue polling.
   uv_sem_post(&embed_sem_);
 }
 
-void NodeBindings::WakeupMainThread() {
+void NodeBindings::WakeupMainThread(uint64_t polling_generation) {
   DCHECK(task_runner_);
   task_runner_->PostTask(FROM_HERE, base::BindOnce(&NodeBindings::UvRunOnce,
-                                                   weak_factory_.GetWeakPtr()));
+                                                   weak_factory_.GetWeakPtr(),
+                                                   polling_generation));
 }
 
 void NodeBindings::WakeupEmbedThread() {
@@ -1180,6 +1193,7 @@ void NodeBindings::WakeupEmbedThread() {
 // static
 void NodeBindings::EmbedThreadRunner(void* arg) {
   auto* self = static_cast<NodeBindings*>(arg);
+  const uint64_t polling_generation = self->polling_generation_;
 
   while (true) {
     // Wait for the main loop to deal with events.
@@ -1197,7 +1211,7 @@ void NodeBindings::EmbedThreadRunner(void* arg) {
       break;
 
     // Deal with event in main thread.
-    self->WakeupMainThread();
+    self->WakeupMainThread(polling_generation);
   }
 }
 

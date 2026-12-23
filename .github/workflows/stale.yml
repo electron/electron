@@ -53,3 +53,72 @@ jobs:
           operations-per-run: 1750
           close-issue-message: >
             Unfortunately, without a way to reproduce this issue, we're unable to continue investigation. This issue has been closed and will not be monitored further. If you're able to provide a minimal test case that reproduces this issue on a [supported version of Electron](https://www.electronjs.org/docs/latest/tutorial/electron-timelines#timeline) please open a new issue and include instructions for reproducing the issue.
+  pending-need-info:
+    runs-on: ubuntu-latest
+    permissions: {}
+    if: ${{ always() && github.repository == 'electron/electron' }}
+    needs: pending-repro
+    steps:
+      - name: Generate GitHub App token
+        uses: electron/github-app-auth-action@5f70a3726af01b612f29aac96d05aa524389c9e9 # v2.1.0
+        id: generate-token
+        with:
+          creds: ${{ secrets.ISSUE_TRIAGE_GH_APP_CREDS }}
+      # actions/stale treats any human comment after the label as activity and
+      # never closes the issue, even when a maintainer wrote it. The author
+      # clearing the label is handled by issue-commented.yml and
+      # issue-edited.yml, so here close any issue that has had the label, and
+      # no other activity, for 10 days.
+      - name: Close stale blocked/need-info issues
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          github-token: ${{ steps.generate-token.outputs.token }}
+          script: |
+            const LABEL = 'blocked/need-info ❌';
+            const DAYS_BEFORE_CLOSE = 10;
+            const CLOSE_MESSAGE =
+              "Unfortunately, without the information we asked for, we're unable to continue investigation. This issue has been closed and will not be monitored further. If you're still experiencing this issue on a [supported version of Electron](https://www.electronjs.org/docs/latest/tutorial/electron-timelines#timeline), please open a new issue and include the requested information.";
+
+            const cutoff = Date.now() - DAYS_BEFORE_CLOSE * 24 * 60 * 60 * 1000;
+            const { owner, repo } = context.repo;
+
+            const issues = await github.paginate(github.rest.issues.listForRepo, {
+              owner,
+              repo,
+              state: 'open',
+              labels: LABEL,
+              per_page: 100,
+            });
+
+            for (const issue of issues) {
+              if (issue.pull_request || issue.locked) continue;
+
+              const events = await github.paginate(github.rest.issues.listEvents, {
+                owner,
+                repo,
+                issue_number: issue.number,
+                per_page: 100,
+              });
+              const labeledEvent = [...events]
+                .reverse()
+                .find((e) => e.event === 'labeled' && e.label?.name === LABEL);
+
+              const labeledAt = Date.parse(labeledEvent?.created_at ?? issue.updated_at);
+              const updatedAt = Date.parse(issue.updated_at);
+              if (!(Math.max(labeledAt, updatedAt) <= cutoff)) continue;
+
+              core.info(`Closing #${issue.number} (labeled ${labeledEvent?.created_at}, updated ${issue.updated_at})`);
+              await github.rest.issues.createComment({
+                owner,
+                repo,
+                issue_number: issue.number,
+                body: CLOSE_MESSAGE,
+              });
+              await github.rest.issues.update({
+                owner,
+                repo,
+                issue_number: issue.number,
+                state: 'closed',
+                state_reason: 'not_planned',
+              });
+            }

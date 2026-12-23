@@ -227,7 +227,6 @@ void WebContentsPreferences::Clear() {
       blink::mojom::ImageAnimationPolicy::kImageAnimationPolicyAllowed;
   preload_path_ = std::nullopt;
   v8_cache_options_ = blink::mojom::V8CacheOptions::kDefault;
-  deprecated_paste_enabled_ = false;
   focus_on_navigation_ = true;
   disable_wake_locks_ = false;
   default_minimum_page_scale_factor_ = std::nullopt;
@@ -309,9 +308,6 @@ void WebContentsPreferences::SetFromDictionary(
   }
 
   web_preferences.Get("v8CacheOptions", &v8_cache_options_);
-
-  web_preferences.Get(options::kEnableDeprecatedPaste,
-                      &deprecated_paste_enabled_);
 
   web_preferences.Get(options::kFocusOnNavigation, &focus_on_navigation_);
 
@@ -528,8 +524,6 @@ void WebContentsPreferences::OverrideWebkitPrefs(
   prefs->webview_tag = webview_tag_;
 
   prefs->v8_cache_options = v8_cache_options_;
-
-  prefs->dom_paste_enabled = deprecated_paste_enabled_;
 
   if (default_minimum_page_scale_factor_)
     prefs->default_minimum_page_scale_factor =

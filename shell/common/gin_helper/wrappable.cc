@@ -20,7 +20,7 @@ WrappableBase::~WrappableBase() {
   v8::HandleScope scope(isolate());
   GetWrapper()->SetAlignedPointerInInternalField(
       0, nullptr, v8::kEmbedderDataTypeTagDefault);
-  wrapper_.ClearWeak();
+  wrapper_.ClearWeak<void>();
   wrapper_.Reset();
 }
 

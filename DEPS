@@ -2,9 +2,9 @@ gclient_gn_args_from = 'src'
 
 vars = {
   'chromium_version':
-    '158.0.8120.0',
+    '162.0.8224.0',
   'node_version':
-    'v24.22.1',
+    'v26.15.1',
   'nan_version':
     'a1b4ba8f4bf2f46d2f270dbbb7bc0af482dc3e32',
   'squirrel.mac_version':
@@ -118,6 +118,16 @@ pre_deps_hooks = [
 ]
 
 hooks = [
+  {
+    'name': 'update_git_excludes',
+    'condition': 'checkout_chromium and process_deps',
+    'pattern': 'src/electron',
+    'action': [
+      'python3',
+      'src/electron/script/update-git-excludes.py',
+      'src',
+    ],
+  },
   {
     'name': 'patch_chromium',
     'condition': '(checkout_chromium and apply_patches) and process_deps',

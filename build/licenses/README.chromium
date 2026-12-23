@@ -1,0 +1,41 @@
+Metadata for shipped Electron DEPS checkouts that have no README.chromium of
+their own. script/generate-credits.py passes this directory to
+//tools/licenses/licenses.py with --extra-third-party-dirs.
+
+Name: Node.js
+URL: https://github.com/nodejs/node
+License: MIT
+License File: //third_party/electron_node/LICENSE
+Shipped: yes
+
+-------------------- DEPENDENCY DIVIDER --------------------
+
+Name: Squirrel
+URL: https://github.com/Squirrel/Squirrel.Mac
+License: MIT
+License File: //third_party/squirrel.mac/LICENSE
+Shipped: yes
+
+-------------------- DEPENDENCY DIVIDER --------------------
+
+Name: Mantle
+URL: https://github.com/Mantle/Mantle
+License: MIT
+License File: //third_party/squirrel.mac/vendor/Mantle/LICENSE.md
+Shipped: yes
+
+-------------------- DEPENDENCY DIVIDER --------------------
+
+Name: ReactiveObjC
+URL: https://github.com/ReactiveCocoa/ReactiveObjC
+License: MIT
+License File: //third_party/squirrel.mac/vendor/ReactiveObjC/LICENSE.md
+Shipped: yes
+
+-------------------- DEPENDENCY DIVIDER --------------------
+
+Name: Sparkle
+URL: https://github.com/sparkle-project/Sparkle
+License: MIT
+License File: //third_party/squirrel.mac/vendor/Sparkle/LICENSE
+Shipped: yes

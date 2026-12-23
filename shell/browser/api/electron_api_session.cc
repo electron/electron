@@ -876,18 +876,18 @@ void Session::EnableNetworkEmulation(const gin_helper::Dictionary& options) {
 
   auto* network_context =
       browser_context_->GetDefaultStoragePartition()->GetNetworkContext();
-  network_context->SetNetworkConditions(network_emulation_token_,
-                                        network_emulation_client_id_,
-                                        std::move(matched_conditions));
+  network_context->SetNetworkConditions(
+      network_emulation_token_, network_emulation_client_id_,
+      std::move(matched_conditions), /*block_p2p=*/false);
 }
 
 void Session::DisableNetworkEmulation() {
   auto* network_context =
       browser_context_->GetDefaultStoragePartition()->GetNetworkContext();
   std::vector<network::mojom::MatchedNetworkConditionsPtr> network_conditions;
-  network_context->SetNetworkConditions(network_emulation_token_,
-                                        network_emulation_client_id_,
-                                        std::move(network_conditions));
+  network_context->SetNetworkConditions(
+      network_emulation_token_, network_emulation_client_id_,
+      std::move(network_conditions), /*block_p2p=*/false);
 }
 
 void Session::SetCertVerifyProc(v8::Local<v8::Value> val,
@@ -926,12 +926,12 @@ void Session::SetPermissionRequestHandler(v8::Local<v8::Value> val,
   }
   permission_manager->SetPermissionRequestHandler(base::BindRepeating(
       [](ElectronPermissionManager::RequestHandler* handler,
-         content::WebContents* web_contents,
-         blink::PermissionType permission_type,
+         content::WebContents* web_contents, PermissionType permission_type,
          ElectronPermissionManager::StatusCallback callback,
          const base::Value& details) {
 #if (BUILDFLAG(IS_MAC))
-        if (permission_type == blink::PermissionType::GEOLOCATION) {
+        if (permission_type ==
+            PermissionType{blink::PermissionType::GEOLOCATION}) {
           if (ElectronPermissionManager::
                   IsGeolocationDisabledViaCommandLine()) {
             auto original_callback = std::move(callback);
@@ -967,10 +967,17 @@ void Session::SetPermissionCheckHandler(v8::Local<v8::Value> val,
 }
 
 void Session::SetDisplayMediaRequestHandler(v8::Isolate* isolate,
-                                            v8::Local<v8::Value> val) {
+                                            v8::Local<v8::Value> val,
+                                            gin::Arguments* args) {
+  bool use_system_picker = false;
+  gin_helper::Dictionary opts;
+  if (args->GetNext(&opts)) {
+    opts.Get("useSystemPicker", &use_system_picker);
+  }
+
   if (val->IsNull()) {
     browser_context_->SetDisplayMediaRequestHandler(
-        DisplayMediaRequestHandler());
+        DisplayMediaRequestHandler(), /*use_system_picker=*/false);
     return;
   }
   DisplayMediaRequestHandler handler;
@@ -979,7 +986,7 @@ void Session::SetDisplayMediaRequestHandler(v8::Isolate* isolate,
         "Display media request handler must be null or a function");
     return;
   }
-  browser_context_->SetDisplayMediaRequestHandler(handler);
+  browser_context_->SetDisplayMediaRequestHandler(handler, use_system_picker);
 }
 
 void Session::SetDevicePermissionHandler(v8::Local<v8::Value> val,
@@ -1880,7 +1887,7 @@ void Session::FillObjectTemplate(v8::Isolate* isolate,
       .SetMethod<&Session::SetPermissionCheckHandler>(
           "setPermissionCheckHandler")
       .SetMethod<&Session::SetDisplayMediaRequestHandler>(
-          "_setDisplayMediaRequestHandler")
+          "setDisplayMediaRequestHandler")
       .SetMethod<&Session::SetDevicePermissionHandler>(
           "setDevicePermissionHandler")
       .SetMethod<&Session::SetUSBProtectedClassesHandler>(

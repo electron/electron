@@ -12,6 +12,7 @@
 
 #include "base/containers/flat_map.h"
 #include "base/containers/flat_set.h"
+#include "base/i18n/language_tag.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
 #include "content/public/browser/content_browser_client.h"
@@ -22,6 +23,7 @@
 #include "electron/buildflags/buildflags.h"
 #include "net/ssl/client_cert_identity.h"
 #include "services/metrics/public/cpp/ukm_source_id.h"
+#include "ui/base/mojom/window_open_disposition.mojom-forward.h"
 
 namespace base {
 class FilePath;
@@ -83,7 +85,7 @@ class ElectronBrowserClient : public content::ContentBrowserClient,
       content::NavigationThrottleRegistry& registry) override;
 
   // content::ContentBrowserClient:
-  std::string GetApplicationLocale() override;
+  base::i18n::LanguageTag GetApplicationLocale() override;
   bool* spare_renderer_compatible() { return &spare_renderer_compatible_; }
 
   // Ids handed out as webRequest details.id, shared by every proxy and gate.
@@ -212,7 +214,7 @@ class ElectronBrowserClient : public content::ContentBrowserClient,
                        const GURL& target_url,
                        const content::Referrer& referrer,
                        const std::string& frame_name,
-                       WindowOpenDisposition disposition,
+                       ui::mojom::WindowOpenDisposition disposition,
                        const blink::mojom::WindowFeatures& features,
                        const std::string& raw_features,
                        const scoped_refptr<network::ResourceRequestBody>& body,
@@ -283,7 +285,9 @@ class ElectronBrowserClient : public content::ContentBrowserClient,
       mojo::PendingRemote<network::mojom::WebSocketHandshakeClient>
           handshake_client,
       WebSocketOptions options) override;
-  bool WillInterceptWebSocket(content::RenderFrameHost*) override;
+  bool WillInterceptWebSocket(
+      content::RenderFrameHost* frame,
+      content::BrowserContext* browser_context) override;
   bool HasWebRequestAPIProxy(content::BrowserContext* browser_context) override;
   void WillCreateURLLoaderFactory(
       content::BrowserContext* browser_context,
@@ -394,6 +398,8 @@ class ElectronBrowserClient : public content::ContentBrowserClient,
   bool ShouldTryToUpdateServiceWorkerRegistration(
       const GURL& scope,
       content::BrowserContext* browser_context) override;
+  bool ShouldServiceWorkerRequireForegroundPriorityDuringStartup(
+      const GURL& script_url) override;
   bool IsClipboardAllowedForServiceWorker(const url::Origin& origin) override;
   bool AllowWorkerWriteToClipboard(
       const url::Origin& origin,

@@ -84,9 +84,8 @@ The above `handleSetTitle` callback has two parameters: an [IpcMainEvent][] stru
 find the BrowserWindow instance attached to the message sender and use the `win.setTitle`
 API on it.
 
-:::info
-Make sure you're loading the `index.html` and `preload.js` entry points for the following steps!
-:::
+> [!NOTE]
+> Make sure you're loading the `index.html` and `preload.js` entry points for the following steps!
 
 ### 2. Expose `ipcRenderer.send` via preload
 
@@ -108,10 +107,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
 At this point, you'll be able to use the `window.electronAPI.setTitle()` function in the renderer
 process.
 
-:::caution Security warning
-We don't directly expose the whole `ipcRenderer.send` API for [security reasons][]. Make sure to
-limit the renderer's access to Electron APIs as much as possible.
-:::
+> [!WARNING]
+> We don't directly expose the whole `ipcRenderer.send` API for [security reasons][]. Make sure to
+> limit the renderer's access to Electron APIs as much as possible.
 
 ### 3. Build the renderer process UI
 
@@ -175,12 +173,11 @@ is used as a callback whenever an `ipcRenderer.invoke` message is sent through t
 channel from the renderer process. The return value is then returned as a Promise to the original
 `invoke` call.
 
-:::caution A word on error handling
-Errors thrown through `handle` in the main process are not transparent as they
-are serialized and only the `message` property from the original error is
-provided to the renderer process. Please refer to
-[#24427](https://github.com/electron/electron/issues/24427) for details.
-:::
+> [!WARNING]
+> Errors thrown through `handle` in the main process are not transparent as they
+> are serialized and only the `message` property from the original error is
+> provided to the renderer process. Please refer to
+> [#24427](https://github.com/electron/electron/issues/24427) for details.
 
 ```js {7-12,24} title='main.js (Main Process)'
 const { app, BrowserWindow, dialog, ipcMain } = require('electron')
@@ -212,14 +209,12 @@ app.whenReady().then(() => {
 // ...
 ```
 
-:::tip on channel names
-The `dialog:` prefix on the IPC channel name has no effect on the code. It only serves
-as a namespace that helps with code readability.
-:::
+> [!TIP]
+> The `dialog:` prefix on the IPC channel name has no effect on the code. It only serves
+> as a namespace that helps with code readability.
 
-:::info
-Make sure you're loading the `index.html` and `preload.js` entry points for the following steps!
-:::
+> [!NOTE]
+> Make sure you're loading the `index.html` and `preload.js` entry points for the following steps!
 
 ### 2. Expose `ipcRenderer.invoke` via preload
 
@@ -235,10 +230,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
 })
 ```
 
-:::caution Security warning
-We don't directly expose the whole `ipcRenderer.invoke` API for [security reasons][]. Make sure to
-limit the renderer's access to Electron APIs as much as possible.
-:::
+> [!WARNING]
+> We don't directly expose the whole `ipcRenderer.invoke` API for [security reasons][]. Make sure to
+> limit the renderer's access to Electron APIs as much as possible.
 
 ### 3. Build the renderer process UI
 
@@ -285,15 +279,13 @@ The `ipcRenderer.invoke` API was added in Electron 7 as a developer-friendly way
 IPC from the renderer process. However, a couple of alternative approaches to this IPC pattern
 exist.
 
-:::warning Avoid legacy approaches if possible
-We recommend using `ipcRenderer.invoke` whenever possible. The following two-way renderer-to-main
-patterns are documented for historical purposes.
-:::
+> [!WARNING]
+> We recommend using `ipcRenderer.invoke` whenever possible. The following two-way renderer-to-main
+> patterns are documented for historical purposes.
 
-:::info
-For the following examples, we're calling `ipcRenderer` directly from the preload script to keep
-the code samples small.
-:::
+> [!NOTE]
+> For the following examples, we're calling `ipcRenderer` directly from the preload script to keep
+> the code samples small.
 
 #### Using `ipcRenderer.send`
 
@@ -420,9 +412,8 @@ sends a message (either `1` or `-1`) to the renderer process through the `update
 click: () => mainWindow.webContents.send('update-counter', -1)
 ```
 
-:::info
-Make sure you're loading the `index.html` and `preload.js` entry points for the following steps!
-:::
+> [!NOTE]
+> Make sure you're loading the `index.html` and `preload.js` entry points for the following steps!
 
 ### 2. Expose `ipcRenderer.on` via preload
 
@@ -440,33 +431,31 @@ contextBridge.exposeInMainWorld('electronAPI', {
 After loading the preload script, your renderer process should have access to the
 `window.electronAPI.onUpdateCounter()` listener function.
 
-:::caution Security warning
-We don't directly expose the whole `ipcRenderer.on` API for [security reasons][]. Make sure to
-limit the renderer's access to Electron APIs as much as possible.
-Also don't just pass the callback to `ipcRenderer.on` as this will leak `ipcRenderer` via `event.sender`.
-Use a custom handler that invokes the `callback` only with the desired arguments.
-:::
+> [!WARNING]
+> We don't directly expose the whole `ipcRenderer.on` API for [security reasons][]. Make sure to
+> limit the renderer's access to Electron APIs as much as possible.
+> Also don't just pass the callback to `ipcRenderer.on` as this will leak `ipcRenderer` via `event.sender`.
+> Use a custom handler that invokes the `callback` only with the desired arguments.
 
-:::info
-In the case of this minimal example, you can call `ipcRenderer.on` directly in the preload script
-rather than exposing it over the context bridge.
-
-```js title='preload.js (Preload Script)'
-const { ipcRenderer } = require('electron')
-
-window.addEventListener('DOMContentLoaded', () => {
-  const counter = document.getElementById('counter')
-  ipcRenderer.on('update-counter', (_event, value) => {
-    const oldValue = Number(counter.innerText)
-    const newValue = oldValue + value
-    counter.innerText = newValue
-  })
-})
-```
-
-However, this approach has limited flexibility compared to exposing your preload APIs
-over the context bridge, since your listener can't directly interact with your renderer code.
-:::
+> [!NOTE]
+> In the case of this minimal example, you can call `ipcRenderer.on` directly in the preload script
+> rather than exposing it over the context bridge.
+>
+> ```js title='preload.js (Preload Script)'
+> const { ipcRenderer } = require('electron')
+>
+> window.addEventListener('DOMContentLoaded', () => {
+>   const counter = document.getElementById('counter')
+>   ipcRenderer.on('update-counter', (_event, value) => {
+>     const oldValue = Number(counter.innerText)
+>     const newValue = oldValue + value
+>     counter.innerText = newValue
+>   })
+> })
+> ```
+>
+> However, this approach has limited flexibility compared to exposing your preload APIs
+> over the context bridge, since your listener can't directly interact with your renderer code.
 
 ### 3. Build the renderer process UI
 

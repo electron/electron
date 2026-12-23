@@ -265,7 +265,7 @@ void UsbChooserContext::RevokeObjectPermissionInternal(
     auto* permission_manager = static_cast<ElectronPermissionManager*>(
         browser_context_->GetPermissionControllerDelegate());
     permission_manager->RevokeDevicePermission(
-        blink::PermissionType::USB, origin, object, browser_context_);
+        ElectronPermissionType::kUsb, origin, object, browser_context_);
   } else {
     const std::string* guid = object_dict->FindString(kDeviceIdKey);
     auto it = ephemeral_devices_.find(origin);
@@ -295,7 +295,7 @@ void UsbChooserContext::GrantDevicePermission(
     auto* permission_manager = static_cast<ElectronPermissionManager*>(
         browser_context_->GetPermissionControllerDelegate());
     permission_manager->GrantDevicePermission(
-        blink::PermissionType::USB, origin, DeviceInfoToValue(device_info),
+        ElectronPermissionType::kUsb, origin, DeviceInfoToValue(device_info),
         browser_context_);
   } else {
     ephemeral_devices_[origin].insert(device_info.guid);
@@ -320,7 +320,7 @@ bool UsbChooserContext::HasDevicePermission(
       browser_context_->GetPermissionControllerDelegate());
 
   return permission_manager->CheckDevicePermission(
-      blink::PermissionType::USB, origin, DeviceInfoToValue(device_info),
+      ElectronPermissionType::kUsb, origin, DeviceInfoToValue(device_info),
       browser_context_);
 }
 

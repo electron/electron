@@ -36,6 +36,13 @@ The `shareMenu` object has the following instance methods:
 
 #### `shareMenu.popup([options])`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/25629
+```
+-->
+
 * `options` PopupOptions (optional)
   * `browserWindow` [BrowserWindow](browser-window.md) (optional) - Default is the focused window.
   * `x` number (optional) - Default is the current mouse cursor position.
@@ -50,6 +57,13 @@ The `shareMenu` object has the following instance methods:
 Pops up this menu as a context menu in the [`BrowserWindow`](browser-window.md).
 
 #### `shareMenu.closePopup([browserWindow])`
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/25629
+```
+-->
 
 * `browserWindow` [BrowserWindow](browser-window.md) (optional) - Default is the focused window.
 

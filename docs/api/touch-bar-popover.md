@@ -1,5 +1,12 @@
 ## Class: TouchBarPopover
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/8095
+```
+-->
+
 > Create a popover in the touch bar for native macOS applications
 
 Process: [Main](../glossary.md#main-process)<br />
@@ -20,10 +27,24 @@ The following properties are available on instances of `TouchBarPopover`:
 
 #### `touchBarPopover.label`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/8095
+```
+-->
+
 A `string` representing the popover's current button text. Changing this value immediately updates the
 popover in the touch bar.
 
 #### `touchBarPopover.icon`
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/8095
+```
+-->
 
 A `NativeImage` representing the popover's current button icon. Changing this value immediately updates the
 popover in the touch bar.

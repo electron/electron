@@ -11,6 +11,7 @@
 #include "gin/data_object_builder.h"
 #include "gin/object_template_builder.h"
 #include "gin/per_isolate_data.h"
+#include "gin/persistent.h"
 #include "shell/browser/api/message_port.h"
 #include "shell/browser/javascript_environment.h"
 #include "shell/common/gin_helper/dictionary.h"
@@ -53,7 +54,7 @@ void ParentPort::Initialize(blink::MessagePortDescriptor port) {
   connector_->PauseIncomingMethodCallProcessing();
   connector_->set_incoming_receiver(this);
   connector_->set_connection_error_handler(
-      base::BindOnce(&ParentPort::Close, base::Unretained(this)));
+      base::BindOnce(&ParentPort::Close, gin::WrapWeakPersistent(this)));
 }
 
 void ParentPort::PostMessage(gin::Arguments* args) {

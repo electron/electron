@@ -1,6 +1,9 @@
 is_electron_build = true
 root_extra_deps = [ "//electron" ]
 
+# The location of the Node.js source tree.
+node_path = "//third_party/electron_node"
+
 # Registry of NMVs --> https://github.com/nodejs/node/blob/main/doc/abi_version_registry.json
 node_module_version = 154
 
@@ -14,6 +17,14 @@ node_v8_path = "//v8"
 node_use_v8_platform = false
 
 v8_promise_internal_field_count = 1
+
+# v8::Context embedder data lives in a fixed-size array: the non-deprecated
+# setters (SetEmbedderDataV3, SetAlignedPointerInEmbedderDataV2) refuse to
+# grow it. Size it to cover every index in use, the largest being Node.js's
+# ContextEmbedderIndex::kContextTag (NODE_CONTEXT_TAG, 39) in
+# //third_party/electron_node/src/node_context_data.h. Electron's own
+# kElectronContextEmbedderDataIndex (5) and gin/Blink's indices are smaller.
+v8_embedder_data_array_size = 40
 
 # Args are evaluated before GN installs its script interpreter. Invoke the
 # hermetic Python executable directly to generate the ordinary V8 argument.
@@ -94,6 +105,24 @@ enable_linux_installer = false
 
 # Disable "Save to Drive" feature in PDF viewer
 enable_pdf_save_to_drive = false
+
+# Only Chrome-layer code (the Optimization Guide, chrome://on-device-internals)
+# launches the on-device model service, so don't build the parts this arg
+# gates, e.g. its llguidance constraint engine. Electron's Prompt API
+# (session.localAIHandler) doesn't use the service.
+use_on_device_model_service = false
+
+# Electron has no chrome://credits page and builds LICENSES.chromium.html
+# itself (//electron:chromium_licenses), so skip the duplicate license scan
+# in //components/resources:about_credits.
+generate_about_credits = false
+
+# Only WebNN uses LiteRT's ML Drift WebGPU accelerator, and WebNN is disabled
+# by default (Electron runs no field trials). Don't build it, as on Android
+# and iOS. Apps that pass --enable-features=WebMachineLearningNeuralNetwork
+# still get WebNN; requests that Core ML or ONNX Runtime doesn't take now run
+# on LiteRT's CPU path instead of WebGPU.
+build_litert_with_ml_drift = false
 
 # Blink's crowdsourced V8 compile hints producer randomly selects 0.5% of
 # renderer processes (Windows only) to compile every http(s) script from

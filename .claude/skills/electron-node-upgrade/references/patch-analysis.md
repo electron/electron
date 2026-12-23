@@ -34,6 +34,13 @@ When resolving a patch conflict, do NOT blindly preserve the patch's old code. I
    purpose is "add BoringSSL compatibility", add only the compatibility
    layer — don't also restore old code that upstream separately removed.
 
+4. **Minimize patch shear while adapting.** When re-anchoring or adapting a
+   conflicting patch, follow the patch-hygiene rules in
+   `docs/development/patches.md#minimizing-patch-shear`: prefer fewer hunks,
+   pure insertions over editing existing upstream lines, new files for
+   substantial new logic, and upstream context anchors rather than coupling to
+   adjacent Electron patches.
+
 ### Lesson: Upstream Removals Break Patch References
 
 - **Trigger:** Patch conflict involves an upstream refactor (not just context drift)

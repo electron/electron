@@ -219,20 +219,26 @@ ifdescribe(hasRealInput && !process.env.ELECTRON_SKIP_NATIVE_MODULE_TESTS)(
       return w;
     };
 
-    // The first moves after showing a window, or after its web contents were
-    // replaced, do not always arrive (seen on windows-11-arm), so nudge the
-    // cursor in the MARGIN until one reaches |page|, then leave it in the
-    // MARGIN with the page's event log cleared.
-    const warmUp = async (page: Page) => {
+    // Nudges the cursor around |point| (window client coordinates) until
+    // |condition| holds: the first moves after showing a window, or after its
+    // web contents were replaced, do not always arrive (seen on
+    // windows-11-arm).
+    const nudgeUntil = async (point: Electron.Point, condition: () => Promise<boolean>) => {
       let offset = 0;
       await waitUntil(
         async () => {
           offset = offset === 0 ? 2 : 0;
-          await moveTo(inWindow({ x: MARGIN.x + offset, y: MARGIN.y + offset }));
-          return (await count(page, 'mousemove')) > 0;
+          await moveTo(inWindow({ x: point.x + offset, y: point.y + offset }));
+          return condition();
         },
         { rate: 100 }
       );
+    };
+
+    // Nudges the cursor in the MARGIN until a move reaches |page|, then leaves
+    // it in the MARGIN with the page's event log cleared.
+    const warmUp = async (page: Page) => {
+      await nudgeUntil(MARGIN, async () => (await count(page, 'mousemove')) > 0);
       await moveInWindow(page, MARGIN);
       await clearEvents(page);
     };
@@ -370,21 +376,6 @@ ifdescribe(hasRealInput && !process.env.ELECTRON_SKIP_NATIVE_MODULE_TESTS)(
       // Waits until nothing more arrives, so that "exactly one" counts also
       // catch a late duplicate.
       const settle = () => setTimeout(300);
-
-      // Nudges the cursor around |point| (window client coordinates) until
-      // |condition| holds: the first moves after showing a window do not
-      // always arrive.
-      const nudgeUntil = async (point: Electron.Point, condition: () => Promise<boolean>) => {
-        let offset = 0;
-        await waitUntil(
-          async () => {
-            offset = offset === 0 ? 2 : 0;
-            await moveTo(inWindow({ x: point.x + offset, y: point.y + offset }));
-            return condition();
-          },
-          { rate: 100 }
-        );
-      };
 
       // Shows a window below the one under test to catch the clicks that go
       // through it, so that they never land on the desktop. Not focusable, so
@@ -643,6 +634,63 @@ ifdescribe(hasRealInput && !process.env.ELECTRON_SKIP_NATIVE_MODULE_TESTS)(
           expect(await count(view, 'mouseenter')).toBe(1);
           expect(await count(view, 'mouseleave')).toBe(1);
         }
+      });
+
+      // Chromium moves a live Chrome_RenderWidgetHostHWND between windows with
+      // ::SetParent, which sends no WM_PARENTNOTIFY, so a window that gains a
+      // view never learns about the HWND it now hosts.
+      it('keeps forwarding for a WebContentsView moved to another window', { timeout: 60000 }, async () => {
+        await moveTo(OUTSIDE);
+        const from = new BaseWindow({ ...BOUNDS, frame: false, show: false });
+        const to = new BaseWindow({ ...BOUNDS, frame: false, show: false });
+        defer(() => {
+          if (!to.isDestroyed()) to.destroy();
+          if (!from.isDestroyed()) from.destroy();
+        });
+        const view = new WebContentsView();
+        defer(() => {
+          if (!view.webContents.isDestroyed()) view.webContents.destroy();
+        });
+        view.setBounds({ x: 0, y: 0, width: BOUNDS.width, height: BOUNDS.height });
+        from.contentView.addChildView(view);
+        await view.webContents.loadURL(PAGE);
+
+        // Show |from| so the view's legacy window is created under it, then
+        // move the view, still loaded, into the window that forwards.
+        from.setAlwaysOnTop(true);
+        from.showInactive();
+        await setTimeout(500);
+        from.contentView.removeChildView(view);
+        to.contentView.addChildView(view);
+        from.hide();
+
+        // Show |to| solid first, so the moved view's legacy window is armed by
+        // real mouse input. Enabling forwarding while an element is hovered is
+        // what makes that window report a leave the cursor never made, and this
+        // window has never seen that HWND, so it cannot filter it by identity.
+        to.setAlwaysOnTop(true);
+        to.showInactive();
+        await nudgeUntil(TARGET_CENTER, () => isHovered(view));
+        await clearEvents(view);
+
+        to.setIgnoreMouseEvents(true, { forward: true });
+        await settle();
+        expect(await count(view, 'mouseleave')).toBe(0);
+
+        // Moves inside keep being forwarded, and hover is never interrupted:
+        // with forwarding on, the moved view's legacy window reports a leave at
+        // the first move even though the cursor never left, and nothing in this
+        // window knows that HWND well enough to filter it by identity.
+        await moveInWindow(view, { x: TARGET_CENTER.x + 10, y: TARGET_CENTER.y + 10 });
+        await settle();
+        expect(await count(view, 'mouseenter')).toBe(0);
+        expect(await count(view, 'mouseleave')).toBe(0);
+        expect(await isHovered(view)).toBe(true);
+
+        await moveTo(OUTSIDE);
+        await waitUntil(async () => !(await isHovered(view)));
+        await settle();
+        expect(await count(view, 'mouseleave')).toBe(1);
       });
     });
   }

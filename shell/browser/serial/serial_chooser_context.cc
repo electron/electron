@@ -91,7 +91,7 @@ void SerialChooserContext::GrantPortPermission(
   if (CanStorePersistentEntry(port)) {
     auto* permission_manager = static_cast<ElectronPermissionManager*>(
         browser_context_->GetPermissionControllerDelegate());
-    permission_manager->GrantDevicePermission(blink::PermissionType::SERIAL,
+    permission_manager->GrantDevicePermission(ElectronPermissionType::kSerial,
                                               origin, PortInfoToValue(port),
                                               browser_context_);
     return;
@@ -123,7 +123,7 @@ bool SerialChooserContext::HasPortPermission(
   auto* permission_manager = static_cast<ElectronPermissionManager*>(
       browser_context_->GetPermissionControllerDelegate());
   return permission_manager->CheckDevicePermission(
-      blink::PermissionType::SERIAL, origin, PortInfoToValue(port),
+      ElectronPermissionType::kSerial, origin, PortInfoToValue(port),
       browser_context_);
 }
 
@@ -144,7 +144,7 @@ void SerialChooserContext::RevokePortPermissionWebInitiated(
   auto* permission_manager = static_cast<ElectronPermissionManager*>(
       browser_context_->GetPermissionControllerDelegate());
   permission_manager->RevokeDevicePermission(
-      blink::PermissionType::SERIAL, origin, PortInfoToValue(*it->second),
+      ElectronPermissionType::kSerial, origin, PortInfoToValue(*it->second),
       browser_context_);
 
   auto* web_contents =

@@ -44,7 +44,10 @@
 #include "shell/common/api/api.mojom-forward.h"
 #include "shell/common/gin_helper/constructible.h"
 #include "shell/common/gin_helper/self_keep_alive.h"
+#include "third_party/blink/public/mojom/css/preferred_color_scheme.mojom.h"
 #include "third_party/skia/include/core/SkRegion.h"
+#include "ui/base/mojom/window_open_disposition.mojom-forward.h"
+#include "ui/gfx/geometry/point.h"
 #include "v8/include/cppgc/persistent.h"
 
 #if defined(TOOLKIT_VIEWS) && !BUILDFLAG(IS_MAC)
@@ -117,7 +120,6 @@ class OffScreenWebContentsView;
 
 namespace api {
 
-class BaseWindow;
 class Debugger;
 class FrameSubscriber;
 class Session;
@@ -137,9 +139,6 @@ class WebContents final : public gin::Wrappable<WebContents>,
   enum class Type {
     kBackgroundPage,  // An extension background page.
     kBrowserWindow,   // Used by BrowserWindow.
-    kBrowserView,     // Used by the JS implementation of BrowserView for
-                      // backwards compatibility. Otherwise identical to
-                      // kBrowserWindow.
     kRemote,          // Thin wrap around an existing WebContents.
     kWebView,         // Used by <webview>.
     kOffScreen,       // Used for offscreen rendering
@@ -152,10 +151,15 @@ class WebContents final : public gin::Wrappable<WebContents>,
   // Create a new V8 wrapper for an existing |web_content|.
   //
   // The lifetime of |web_contents| will be managed by this class.
+  //
+  // |expects_owner_window| marks contents that are about to be given an owner
+  // window, before 'web-contents-created' reaches any listener; see
+  // owned_by_window_.
   static WebContents* CreateAndTake(
       v8::Isolate* isolate,
       std::unique_ptr<content::WebContents> web_contents,
-      Type type);
+      Type type,
+      bool expects_owner_window = false);
 
   // Get the api::WebContents associated with |web_contents|. Returns nullptr
   // if there is no associated wrapper.
@@ -205,6 +209,12 @@ class WebContents final : public gin::Wrappable<WebContents>,
   bool GetBackgroundThrottling() const override;
 
   void SetBackgroundThrottling(bool allowed);
+  std::string GetColorScheme() const;
+  void SetColorScheme(gin::Arguments* args);
+  const std::optional<blink::mojom::PreferredColorScheme>&
+  preferred_color_scheme() const {
+    return preferred_color_scheme_;
+  }
   int32_t GetProcessID() const;
   base::ProcessId GetOSProcessID() const;
   [[nodiscard]] Type type() const { return type_; }
@@ -295,7 +305,7 @@ class WebContents final : public gin::Wrappable<WebContents>,
       const GURL& target_url,
       const std::string& frame_name,
       const std::string& raw_features,
-      WindowOpenDisposition disposition,
+      ui::mojom::WindowOpenDisposition disposition,
       const content::Referrer& referrer,
       const scoped_refptr<network::ResourceRequestBody>& body,
       bool opener_suppressed,
@@ -352,6 +362,9 @@ class WebContents final : public gin::Wrappable<WebContents>,
 
   // Methods for offscreen rendering
   bool IsOffScreen() const;
+  [[nodiscard]] float offscreen_device_scale_factor() const {
+    return offscreen_device_scale_factor_;
+  }
   void OnPaint(const gfx::Rect& dirty_rect,
                const SkBitmap& bitmap,
                const OffscreenSharedTexture& info);
@@ -468,7 +481,6 @@ class WebContents final : public gin::Wrappable<WebContents>,
   }
   void SetOwnerWindow(content::WebContents* web_contents,
                       NativeWindow* owner_window);
-  void SetOwnerBaseWindow(std::optional<BaseWindow*> owner_window);
 
   // Returns the WebContents managed by this delegate.
   content::WebContents* GetWebContents() const;
@@ -545,6 +557,38 @@ class WebContents final : public gin::Wrappable<WebContents>,
   using MediaPlayerInfo = content::WebContentsObserver::MediaPlayerInfo;
   void Observe(content::WebContents* contents);
 
+  // An openDevTools() that arrived while these contents were still being
+  // attached to their BrowserWindow, replayed from SetOwnerWindow(). Holds the
+  // caller's raw options rather than a resolved dock state: resolving it is
+  // exactly what has to wait for the owner.
+  struct PendingDevToolsOpen {
+    // Unset when no mode was passed, which differs from an explicit ''.
+    std::optional<std::string> mode;
+    bool activate = true;
+    std::string title;
+    // What inspect calls made while the open was pending should show once it
+    // runs. A worker takes precedence over an element, whatever the order: once
+    // a worker's agent is attached, InspectElement() does nothing.
+    std::optional<gfx::Point> inspect_point;     // inspectElement()
+    std::optional<std::string> attach_agent_id;  // the worker inspectors
+  };
+
+  // Resolves the dock state and shows DevTools right away. OpenDevTools() may
+  // defer instead; the inspect calls use this when nothing is pending, and
+  // otherwise ride along with the pending request.
+  void ShowDevToolsNow(const std::optional<std::string>& mode,
+                       bool activate,
+                       const std::string& title);
+
+  // Shows DevTools attached to |host|, or, while an open is pending, records
+  // |host| to be attached once that open runs.
+  void AttachDevToolsTo(const scoped_refptr<content::DevToolsAgentHost>& host);
+
+  // Runs a deferred openDevTools(), if there is one, with whatever owner window
+  // these contents have by now, then applies any inspect target recorded
+  // alongside it.
+  void FlushPendingDevToolsOpen();
+
   base::flat_set<GURL> last_favicon_urls_;
 
   // Creates a InspectableWebContents object and takes ownership of
@@ -580,7 +624,7 @@ class WebContents final : public gin::Wrappable<WebContents>,
       content::WebContents* source,
       std::unique_ptr<content::WebContents> new_contents,
       const GURL& target_url,
-      WindowOpenDisposition disposition,
+      ui::mojom::WindowOpenDisposition disposition,
       const blink::mojom::WindowFeatures& window_features,
       bool user_gesture,
       bool* was_blocked) override;
@@ -748,6 +792,7 @@ class WebContents final : public gin::Wrappable<WebContents>,
 
   void Dispose();
   void DetachNativeCallbacks();
+  static void RemoveFromOuterFrame(content::WebContents* web_contents);
 
   // Posted from PrimaryMainFrameRenderProcessGone(); see the comment there.
   void EmitRenderProcessGone(base::TerminationStatus status, int exit_code);
@@ -872,6 +917,19 @@ class WebContents final : public gin::Wrappable<WebContents>,
   // The type of current WebContents.
   Type type_ = Type::kBrowserWindow;
 
+  // Whether an owner window is on its way: set for contents a BrowserWindow
+  // creates, and for window.open() children until AddNewContents() returns.
+  // Unlike owner_window(), this is already known while 'web-contents-created'
+  // runs, before SetOwnerWindow() does.
+  bool owned_by_window_ = false;
+
+  // While a request is pending, isDevToolsOpened() returns false: nothing has
+  // been opened yet. It is replayed as soon as the owner arrives, or when the
+  // creation that promised one finishes without it, both synchronously, so this
+  // is only observable from inside a 'web-contents-created' listener —
+  // openDevTools(); isDevToolsOpened() is false there.
+  std::optional<PendingDevToolsOpen> pending_devtools_open_;
+
   // Weather the guest view should be transparent
   bool guest_transparent_ = true;
 
@@ -895,6 +953,8 @@ class WebContents final : public gin::Wrappable<WebContents>,
       observers_;
 
   v8::TracedReference<v8::Value> pending_child_web_preferences_;
+
+  std::optional<blink::mojom::PreferredColorScheme> preferred_color_scheme_;
 
   bool offscreen_ = false;
 

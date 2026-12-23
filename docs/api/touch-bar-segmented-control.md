@@ -1,5 +1,12 @@
 ## Class: TouchBarSegmentedControl
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/8887
+```
+-->
+
 > Create a segmented control (a button group) where one button has a selected state
 
 Process: [Main](../glossary.md#main-process)<br />
@@ -38,19 +45,47 @@ The following properties are available on instances of `TouchBarSegmentedControl
 
 #### `touchBarSegmentedControl.segmentStyle`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/8887
+```
+-->
+
 A `string` representing the controls current segment style. Updating this value immediately updates the control
 in the touch bar.
 
 #### `touchBarSegmentedControl.segments`
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/8887
+```
+-->
 
 A `SegmentedControlSegment[]` array representing the segments in this control. Updating this value immediately
 updates the control in the touch bar. Updating deep properties inside this array **does not update the touch bar**.
 
 #### `touchBarSegmentedControl.selectedIndex`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/8887
+```
+-->
+
 An `Integer` representing the currently selected segment. Changing this value immediately updates the control
 in the touch bar. User interaction with the touch bar will update this value automatically.
 
 #### `touchBarSegmentedControl.mode`
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/9315
+```
+-->
 
 A `string` representing the current selection mode of the control.  Can be `single`, `multiple` or `buttons`.

@@ -1,56 +1,56 @@
 {
     "bullseye_amd64": {
-        "Key": "20250129T203412Z-2",
-        "Sha256Sum": "f2e052b0cdab9b6f9bfe311c5269264d5f4e38a018bbc27ba2314b73ac8f7053",
+        "Key": "20250129T203412Z-3",
+        "Sha256Sum": "c299c00ab589213da18992c4ac5f07ff0230aee594021db8884ec14d1f399eeb",
         "SysrootDir": "debian_bullseye_amd64-sysroot",
         "Tarball": "debian_bullseye_amd64_sysroot.tar.xz",
         "URL": "https://dev-cdn.electronjs.org/linux-sysroots"
     },
     "bullseye_arm64": {
-        "Key": "20250129T203412Z-2",
-        "Sha256Sum": "f4f680a60e314418f95513ac63e9942ad565005ebbd36b660b20cd605d11a664",
+        "Key": "20250129T203412Z-3",
+        "Sha256Sum": "2b9f2a529243d35a0b4ec23fee2c805a5a9c17c2f0f037777a8a6066ddd7bbc6",
         "SysrootDir": "debian_bullseye_arm64-sysroot",
         "Tarball": "debian_bullseye_arm64_sysroot.tar.xz",
         "URL": "https://dev-cdn.electronjs.org/linux-sysroots"
     },
     "bullseye_armhf": {
-        "Key": "20250129T203412Z-2",
-        "Sha256Sum": "f99ef848d2f6046437d3277da4442f82dafba040cafdf7f461c9726298e45653",
+        "Key": "20250129T203412Z-3",
+        "Sha256Sum": "9a18cd39c981489fbbfe6cc309f824710186ce0ffc4600970238983559341244",
         "SysrootDir": "debian_bullseye_armhf-sysroot",
         "Tarball": "debian_bullseye_armhf_sysroot.tar.xz",
         "URL": "https://dev-cdn.electronjs.org/linux-sysroots"
     },
     "bullseye_i386": {
-        "Key": "20250129T203412Z-2",
-        "Sha256Sum": "4c35cf12fc7f53def4f0b105ba7a09e4a5ef5671aa5a898ab19be09e1e8d16b9",
+        "Key": "20250129T203412Z-3",
+        "Sha256Sum": "c56e5407085faa979c891409bf4a764e094e801a9f5cfc06e169eb5a2d52ad33",
         "SysrootDir": "debian_bullseye_i386-sysroot",
         "Tarball": "debian_bullseye_i386_sysroot.tar.xz",
         "URL": "https://dev-cdn.electronjs.org/linux-sysroots"
     },
     "bullseye_mips64el": {
-        "Key": "20250129T203412Z-2",
-        "Sha256Sum": "a84374ea0966f1026088fdbe34521ff56760878aa93f9af21160caf4155659fc",
+        "Key": "20250129T203412Z-3",
+        "Sha256Sum": "0fdb8263bac5a9908330e8b24acfef8fac61ef1127ffef110baf1ecb964b9e33",
         "SysrootDir": "debian_bullseye_mips64el-sysroot",
         "Tarball": "debian_bullseye_mips64el_sysroot.tar.xz",
         "URL": "https://dev-cdn.electronjs.org/linux-sysroots"
     },
     "bullseye_mipsel": {
-        "Key": "20250129T203412Z-2",
-        "Sha256Sum": "f7f06a49f92ee8c9a1d16c424b668c6dfed33006f2ef015124c660143bb89ee8",
+        "Key": "20250129T203412Z-3",
+        "Sha256Sum": "9ee791ae021e235acda1bc10cba0b1c5b50bc8bc91013b2f103769403268634b",
         "SysrootDir": "debian_bullseye_mipsel-sysroot",
         "Tarball": "debian_bullseye_mipsel_sysroot.tar.xz",
         "URL": "https://dev-cdn.electronjs.org/linux-sysroots"
     },
     "bullseye_ppc64el": {
-        "Key": "20250129T203412Z-2",
-        "Sha256Sum": "9e3c152f17c292c3e9be31b3fe63666eebac3e13d2e0d83f8de0acaa77417ac2",
+        "Key": "20250129T203412Z-3",
+        "Sha256Sum": "891d8adfb20b15ff5b4c727bd846f28506684e4ce9ba821a9f46c063d2757992",
         "SysrootDir": "debian_bullseye_ppc64el-sysroot",
         "Tarball": "debian_bullseye_ppc64el_sysroot.tar.xz",
         "URL": "https://dev-cdn.electronjs.org/linux-sysroots"
     },
     "trixie_riscv64": {
-        "Key": "20250129T203412Z-2",
-        "Sha256Sum": "d997eaa308ce148c4a429549ca360bf3f58b5861fe7f5f1d826ccf0a8eccbe48",
+        "Key": "20250129T203412Z-3",
+        "Sha256Sum": "b3d5c00c2655df9fe4e5edc03dbdd840d5396d311967fc00f7ebc135d22a3640",
         "SysrootDir": "debian_trixie_riscv64-sysroot",
         "Tarball": "debian_trixie_riscv64_sysroot.tar.xz",
         "URL": "https://dev-cdn.electronjs.org/linux-sysroots"

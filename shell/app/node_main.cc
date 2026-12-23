@@ -47,6 +47,7 @@
 #include "base/strings/string_number_conversions.h"
 #include "components/crash/core/app/crash_switches.h"  // nogncheck
 #include "content/public/common/content_descriptors.h"
+#include "v8/include/v8-wasm-trap-handler-posix.h"
 #endif
 
 #if BUILDFLAG(IS_MAC)
@@ -58,6 +59,21 @@
 #include "shell/app/electron_crash_reporter_client.h"
 #include "shell/common/crash_keys.h"
 #endif
+
+// node_watchdog.h picks its POSIX or Windows members with Node's __POSIX__
+// define, which Node's own targets set and Electron's do not. Windows needs
+// <windows.h>, included above.
+#include "electron/push_and_undef_node_defines.h"
+#if BUILDFLAG(IS_POSIX) && !defined(__POSIX__)
+#define __POSIX__
+#define ELECTRON_DEFINED_POSIX_FOR_NODE_WATCHDOG
+#endif
+#include "third_party/electron_node/src/node_watchdog.h"
+#if defined(ELECTRON_DEFINED_POSIX_FOR_NODE_WATCHDOG)
+#undef __POSIX__
+#undef ELECTRON_DEFINED_POSIX_FOR_NODE_WATCHDOG
+#endif
+#include "electron/pop_node_defines.h"
 
 namespace {
 
@@ -162,17 +178,21 @@ int NodeMain() {
 
 #if BUILDFLAG(IS_LINUX)
   auto* command_line = base::CommandLine::ForCurrentProcess();
-  int pid = -1;
+  bool has_crashpad_handler = false;
   std::optional<std::string> fd_string = os_env->GetVar("CRASHDUMP_SIGNAL_FD");
   std::optional<std::string> pid_string =
       os_env->GetVar("CRASHPAD_HANDLER_PID");
   if (fd_string && pid_string) {
+    // Parse outside DCHECK(), which skips its argument when DCHECKs are off.
     int fd = -1;
-    DCHECK(base::StringToInt(fd_string.value(), &fd));
-    DCHECK(base::StringToInt(pid_string.value(), &pid));
-    base::GlobalDescriptors::GetInstance()->Set(kCrashDumpSignal, fd);
-    command_line->AppendSwitchASCII(
-        crash_reporter::switches::kCrashpadHandlerPid, pid_string.value());
+    int handler_pid = -1;
+    if (base::StringToInt(*fd_string, &fd) && fd >= 0 &&
+        base::StringToInt(*pid_string, &handler_pid) && handler_pid >= 0) {
+      has_crashpad_handler = true;
+      base::GlobalDescriptors::GetInstance()->Set(kCrashDumpSignal, fd);
+      command_line->AppendSwitchASCII(
+          crash_reporter::switches::kCrashpadHandlerPid, *pid_string);
+    }
     // Following API is unsafe in multi-threaded scenario, but at this point
     // we are still single threaded.
     os_env->UnSetVar("CRASHDUMP_SIGNAL_FD");
@@ -198,6 +218,10 @@ int NodeMain() {
     // Parse Node.js cli flags and strip out disallowed options.
     std::vector<std::string> args = ElectronCommandLine::AsUtf8();
     ExitIfContainsDisallowedFlags(args);
+    // Silently ignore the obsolete workaround while applications migrate to
+    // automatic NUL detection.
+    if (base::CommandLine::ForCurrentProcess()->HasSwitch("no-stdio-init"))
+      std::erase(args, "--no-stdio-init");
     // Match the other process types (see NodeBindings::ParseNodeCliFlags); an
     // explicit --js-source-phase-imports later on the command line still wins.
     // Kept out of process.execArgv below so fork() does not accumulate it.
@@ -215,6 +239,13 @@ int NodeMain() {
       process_flags |= node::ProcessInitializationFlags::kNoStdioInitialization;
 #endif
 
+    // The wasmTrapHandlers fuse covers ELECTRON_RUN_AS_NODE processes too.
+    // Node.js owns the WebAssembly trap handler and its CLI flags here, so let
+    // it set the handler up instead of calling SetUpWebAssemblyTrapHandler(),
+    // which would enable V8's trap handler a second time.
+    if (!electron::fuses::IsWasmTrapHandlersEnabled())
+      node::per_process::cli_options->disable_wasm_trap_handler = true;
+
     std::shared_ptr<node::InitializationResult> result =
         node::InitializeOncePerProcess(
             args, static_cast<node::ProcessInitializationFlags::Flags>(
@@ -227,12 +258,28 @@ int NodeMain() {
       return result->exit_code();
     }
 
+    // Node.js parsed argv, NODE_OPTIONS and its config file into the same
+    // options, so --no-disable-wasm-trap-handler may have re-enabled the trap
+    // handler. Don't let a flag override the fuse.
+    if (!electron::fuses::IsWasmTrapHandlersEnabled() &&
+        !node::per_process::cli_options->disable_wasm_trap_handler) {
+      std::cerr << args[0]
+                << ": --no-disable-wasm-trap-handler is not allowed when the "
+                   "wasmTrapHandlers fuse is disabled\n";
+      node::TearDownOncePerProcess();
+      return static_cast<int>(node::ExitCode::kInvalidCommandLineArgument);
+    }
+
 #if BUILDFLAG(IS_LINUX)
     // On Linux, initialize crashpad after Nodejs init phase so that
     // crash and termination signal handlers can be set by the crashpad client.
-    if (pid != -1) {
+    if (has_crashpad_handler) {
       ElectronCrashReporterClient::Create();
       crash_reporter::InitializeCrashpad(false, "node");
+      // Crashpad's handler now runs before Node's,
+      // so let V8 claim WebAssembly out-of-bounds traps first.
+      crash_reporter::SetFirstChanceExceptionHandler(
+          v8::TryHandleWebAssemblyTrapPosix);
       crash_keys::SetCrashKeysFromCommandLine(
           *base::CommandLine::ForCurrentProcess());
       crash_keys::SetPlatformCrashKey();
@@ -280,6 +327,10 @@ int NodeMain() {
 
     v8::Isolate::Scope isolate_scope(isolate);
     v8::Locker locker(isolate);
+    // Implements --process-timeout, as node::NodeMainInstance::Run() does.
+    // Declared before the Environment so that the timeout still applies while
+    // the Environment is being freed.
+    std::unique_ptr<node::ProcessTimeoutWatchdog> process_timeout;
     node::Environment* env = nullptr;
     node::IsolateData* isolate_data = nullptr;
     {
@@ -299,8 +350,11 @@ int NodeMain() {
                                              snapshot_wrapper.get());
       CHECK_NE(nullptr, isolate_data);
 
-      uint64_t env_flags = node::EnvironmentFlags::kDefaultFlags |
-                           node::EnvironmentFlags::kHideConsoleWindows;
+      // Electron's RunAsNode bootstrap also uses built-in linked bindings.
+      constexpr uint64_t env_flags =
+          node::EnvironmentFlags::kDefaultFlags |
+          node::EnvironmentFlags::kHideConsoleWindows |
+          node::EnvironmentFlags::kNoAddonPermissionForLinkedBindings;
       std::vector<std::string> exec_args = result->exec_args();
       if (auto it = std::ranges::find(exec_args, kNoSourcePhaseImports);
           it != exec_args.end()) {
@@ -342,12 +396,15 @@ int NodeMain() {
     }
 
     v8::HandleScope scope(isolate);
+    process_timeout = node::ProcessTimeoutWatchdog::MaybeStart(env);
     electron::util::FeedEnvironmentCodeCache(env);
     node::LoadEnvironment(env, node::StartExecutionCallback{}, &OnNodePreload);
 
     // Potential reasons we get Nothing here may include: the env
     // is stopping, or the user hooks process.emit('exit').
     exit_code = node::SpinEventLoop(env).FromMaybe(1);
+    if (process_timeout)
+      process_timeout->OnEnvironmentStopping();
 
     node::ResetStdio();
 

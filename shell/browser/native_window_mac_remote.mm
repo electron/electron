@@ -202,8 +202,9 @@ NativeWindowMacRemote::NativeWindowMacRemote(
     remote_cocoa::ApplicationHost* application_host)
     : NativeWindow{base_window_id, options, parent},
       root_view_(std::make_unique<RemoteRootView>(this)) {
-  int width = options.ValueOrDefault(options::kWidth, 800);
-  int height = options.ValueOrDefault(options::kHeight, 600);
+  const gfx::Size initial_size = GetInitialSizeFromOptions(options);
+  int width = initial_size.width();
+  int height = initial_size.height();
   const NSRect main_screen_rect = NSScreen.screens.firstObject.frame;
   const gfx::Rect bounds(round((NSWidth(main_screen_rect) - width) / 2),
                          round((NSHeight(main_screen_rect) - height) / 2),
@@ -234,6 +235,10 @@ NativeWindowMacRemote::NativeWindowMacRemote(
   params.delegate = this;
   if (IsTranslucent())
     params.opacity = views::Widget::InitParams::WindowOpacity::kTranslucent;
+  if (!options.ValueOrDefault(options::kHasShadow, true))
+    params.shadow_type = views::Widget::InitParams::ShadowType::kNone;
+  if (!options.ValueOrDefault(options::kFocusable, true))
+    params.activatable = views::Widget::InitParams::Activatable::kNo;
   // Reading the options above may have run JavaScript that disconnected the
   // shim, so the host is looked up again here, with nothing left to run
   // before it is used. Without one the window is made in this process.
@@ -562,7 +567,7 @@ bool NativeWindowMacRemote::IsFullscreen() const {
 }
 
 void NativeWindowMacRemote::SetBounds(const gfx::Rect& bounds, bool animate) {
-  widget()->SetBounds(bounds);
+  widget()->SetBounds(ClampWindowBounds(bounds));
 }
 
 gfx::Rect NativeWindowMacRemote::GetBounds() const {
@@ -739,10 +744,21 @@ SkColor NativeWindowMacRemote::GetBackgroundColor() const {
 
 void NativeWindowMacRemote::SetHasShadow(bool has_shadow) {
   has_shadow_ = has_shadow;
+  if (auto* shim = GetAppShim())
+    shim->SetWindowHasShadow(GetRemoteWindowId(), has_shadow);
 }
 
 bool NativeWindowMacRemote::HasShadow() const {
   return has_shadow_;
+}
+
+void NativeWindowMacRemote::SetFocusable(bool focusable) {
+  // The shim asks the widget whether its window can become key.
+  SetCanActivate(focusable);
+}
+
+bool NativeWindowMacRemote::IsFocusable() const {
+  return CanActivate();
 }
 
 void NativeWindowMacRemote::SetOpacity(const double opacity) {
