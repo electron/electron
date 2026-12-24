@@ -478,7 +478,7 @@ v8::Local<v8::Promise> Browser::DockShow(v8::Isolate* isolate) {
   ProcessSerialNumber psn = {0, kCurrentProcess};
   if (active) {
     // Workaround buggy behavior of TransformProcessType.
-    // http://stackoverflow.com/questions/7596643/
+    // https://stackoverflow.com/questions/7596643/
     NSArray* runningApps = [NSRunningApplication
         runningApplicationsWithBundleIdentifier:@"com.apple.dock"];
     for (NSRunningApplication* app in runningApps) {
