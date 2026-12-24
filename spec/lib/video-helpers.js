@@ -504,7 +504,7 @@ class WhammyVideo {
       frame = frame.getContext('2d').getImageData(0, 0, frame.width, frame.height);
     } else if (typeof frame !== 'string') {
       throw new TypeError(
-        'frame must be a a HTMLCanvasElement, a CanvasRenderingContext2D or a DataURI formatted string'
+        'frame must be a HTMLCanvasElement, a CanvasRenderingContext2D or a DataURI formatted string'
       );
     }
     if (typeof frame === 'string' && !/^data:image\/webp;base64,/gi.test(frame)) {
