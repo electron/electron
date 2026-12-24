@@ -51,7 +51,7 @@ index 32eb066954d490f99f158ec9d45c6753764168e4..f11356af503ffe8b42a7a4241dd4ca21
    bool is_virtualized_;  // Stuck inside Microsoft Softricity VM environment.
  
 diff --git a/chrome/browser/process_singleton_posix.cc b/chrome/browser/process_singleton_posix.cc
-index aa9f7fefbedf947397145c184a2ee60c6d43f9b1..df6a4f34406bb89f95de42db34248303629de7c7 100644
+index 3b200f8b4440d9d55d533ca02a97c15887edb3ae..11c78dec285a41503ca1119da829be4b6375d809 100644
 --- a/chrome/browser/process_singleton_posix.cc
 +++ b/chrome/browser/process_singleton_posix.cc
 @@ -56,6 +56,7 @@

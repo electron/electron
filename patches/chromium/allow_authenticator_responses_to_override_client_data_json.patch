@@ -15,10 +15,10 @@ When present, authenticator_common_impl uses it in place of the request-
 level client_data_json.
 
 diff --git a/content/browser/webauth/authenticator_common_impl.cc b/content/browser/webauth/authenticator_common_impl.cc
-index 9b57fb39e61cf3b09981bded71436e8bca260146..248e83f5c52c2401c9b4cd195e7417d600185511 100644
+index a0253c39ba11f139c98a4c02fde6fd4c5f5d8b12..ee8076497350eac6a72b6d23269b43ec1e418935 100644
 --- a/content/browser/webauth/authenticator_common_impl.cc
 +++ b/content/browser/webauth/authenticator_common_impl.cc
-@@ -3334,8 +3334,12 @@ AuthenticatorCommonImpl::CreateMakeCredentialResponse(
+@@ -3353,8 +3353,12 @@ AuthenticatorCommonImpl::CreateMakeCredentialResponse(
      AttestationErasureOption attestation_erasure) {
    auto response = blink::mojom::MakeCredentialAuthenticatorResponse::New();
    auto common_info = blink::mojom::CommonCredentialInfo::New();
@@ -33,7 +33,7 @@ index 9b57fb39e61cf3b09981bded71436e8bca260146..248e83f5c52c2401c9b4cd195e7417d6
    common_info->raw_id = response_data.attestation_object.GetCredentialId();
    common_info->id = base::Base64UrlEncode(
        common_info->raw_id, base::Base64UrlEncodePolicy::OMIT_PADDING);
-@@ -3547,8 +3551,12 @@ AuthenticatorCommonImpl::CreateGetAssertionResponse(
+@@ -3570,8 +3574,12 @@ AuthenticatorCommonImpl::CreateGetAssertionResponse(
    auto common_info = blink::mojom::CommonCredentialInfo::New();
    auto response_extensions =
        blink::mojom::AuthenticationExtensionsClientOutputs::New();
@@ -68,13 +68,13 @@ index f235af54811c0e368675bc16fb6e6c41e789ecda..b61571cf09ec90d4869522a130785962
  
  }  // namespace device
 diff --git a/device/fido/authenticator_make_credential_response.h b/device/fido/authenticator_make_credential_response.h
-index 6de7b76fef57fec000055bf24130ee6da47e24e7..eddeba08da0b911a76e940226deb1eee700d0ff9 100644
+index 533e279eec45d34eca3f946c458549fe02e7eaae..160b1e5cdc0cbf716f71e554332684512c4c680a 100644
 --- a/device/fido/authenticator_make_credential_response.h
 +++ b/device/fido/authenticator_make_credential_response.h
-@@ -97,6 +97,11 @@ class COMPONENT_EXPORT(DEVICE_FIDO) AuthenticatorMakeCredentialResponse {
-   // `cmtg_keys` is present if the client requested CMTG keys and the
-   // authenticator supported them.
-   std::optional<std::vector<CmtgKeyResponse>> cmtg_keys;
+@@ -101,6 +101,11 @@ class COMPONENT_EXPORT(DEVICE_FIDO) AuthenticatorMakeCredentialResponse {
+   // `replaced_credentials` is present if the client requested the
+   // `replacedCredentials` extension and the authenticator supported it.
+   std::optional<std::vector<std::vector<uint8_t>>> replaced_credentials;
 +
 +  // If set, this overrides the client_data_json that would normally be returned
 +  // to the relying party. Used by Electron's platform passkey authenticator on

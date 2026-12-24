@@ -16,10 +16,10 @@ WebServiceWorkerContextProxy::ElectronPreloadData() getter backed by
 WorkerGlobalScope.
 
 diff --git a/content/browser/service_worker/service_worker_version.cc b/content/browser/service_worker/service_worker_version.cc
-index 810a76c17b58a3aa7e776cc3331a0349006fc279..25ad06fe6906509c59cd8d9dab7ef8128c00b715 100644
+index cb162776118614f74480676322af8116390e5ab5..e32b9659ad8b417a84c80d3583c6b77a50c8fdfd 100644
 --- a/content/browser/service_worker/service_worker_version.cc
 +++ b/content/browser/service_worker/service_worker_version.cc
-@@ -3094,6 +3094,12 @@ void ServiceWorkerVersion::StartWorkerInternal() {
+@@ -3096,6 +3096,12 @@ void ServiceWorkerVersion::StartWorkerInternal() {
    params->ukm_source_id = ukm_source_id_;
    params->storage_key = key_;
  
@@ -51,7 +51,7 @@ index bb5bcebb5b4bf0e57dfe122652cd09bee616d4f2..fa54035ded417ad2a2e6b0527c34b33c
  ContentBrowserClient::CreateSpeechRecognitionManagerDelegate() {
    return nullptr;
 diff --git a/content/public/browser/content_browser_client.h b/content/public/browser/content_browser_client.h
-index 2fb06f215782531fdfd25fe548f09e1463d0b32b..02b8c38e7ce790cb771123caf31fe9db08c8bedf 100644
+index 0990aa849f9d4d5ebf52a2b667da795413022509..6563f460cb1f01dccc833515719933ef4801ce2a 100644
 --- a/content/public/browser/content_browser_client.h
 +++ b/content/public/browser/content_browser_client.h
 @@ -1347,6 +1347,17 @@ class CONTENT_EXPORT ContentBrowserClient {

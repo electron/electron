@@ -20,7 +20,7 @@ index 3f2e86af4bc4e4ef74ba55c071b6edd3d6354588..75e9a13c6ef63a7eac7fe58f3ee57a23
  }
  
 diff --git a/content/public/browser/content_browser_client.h b/content/public/browser/content_browser_client.h
-index c1c85609e26b34ac837c8ee1c6d7a672d8893915..463790730690b1d40b9d998c19a7a4ab4f12c95c 100644
+index ca77e78bb58a3eb3c308e7a7573fe563a621d99f..43f2983cecf0029ad6f6278b556c04f1349d1445 100644
 --- a/content/public/browser/content_browser_client.h
 +++ b/content/public/browser/content_browser_client.h
 @@ -377,6 +377,11 @@ class CONTENT_EXPORT ContentBrowserClient {

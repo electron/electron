@@ -92,10 +92,10 @@ index 45a01d0df253883314061015bb89ae4c0b2b5a4d..b7519278359b7ee5a797a3efa25524e3
        return ValueEquals(a.EmptyCells(), b.EmptyCells());
      case CSSPropertyID::kFill:
 diff --git a/third_party/blink/renderer/core/css/properties/longhands/longhands_custom.cc b/third_party/blink/renderer/core/css/properties/longhands/longhands_custom.cc
-index f12cef48a35b1e4582d20f0ce10d7b56c7769d87..8250f53c86e910f26b69b48a22b0b10db56a0e69 100644
+index 8d40bbe794c0f3acbe250d6bc73b6827c3e299e1..25cece064d83ff097bc4685df7d29f412a0b0bdb 100644
 --- a/third_party/blink/renderer/core/css/properties/longhands/longhands_custom.cc
 +++ b/third_party/blink/renderer/core/css/properties/longhands/longhands_custom.cc
-@@ -13097,5 +13097,36 @@ const CSSValue* InternalEmptyLineHeight::ParseSingleValue(
+@@ -13094,5 +13094,36 @@ const CSSValue* InternalEmptyLineHeight::ParseSingleValue(
                                           CSSValueID::kNone>(stream);
  }
  
@@ -204,7 +204,7 @@ index 6a228960133825688b551ec50b022c7c9e0dea4f..d0f926eb9a6baa671a764c2ba371b197
      // Keep the border box as the origin rect so that inset/outset contours
      // derived from it (e.g. the inner border) remain aligned to it.
 diff --git a/third_party/blink/renderer/platform/BUILD.gn b/third_party/blink/renderer/platform/BUILD.gn
-index 14a3cbaf06d70f380ba248d60433ce30a4c36542..faa8bd89f671a67e276e3b472e71f63802886924 100644
+index c655097829dfbe67271ccece49f3a8e6ec7e31d5..aae15b5a98bea53ac624d461f103661304b8ec06 100644
 --- a/third_party/blink/renderer/platform/BUILD.gn
 +++ b/third_party/blink/renderer/platform/BUILD.gn
 @@ -1775,6 +1775,8 @@ component("platform") {
@@ -315,7 +315,7 @@ index aac33fed6b728961596ed73ef40caa1c711c5206..49cc2c8260ada3a5370e6cf47016b699
  
    auto draw_as_single_path = [&]() {
 diff --git a/third_party/blink/renderer/platform/runtime_enabled_features.json5 b/third_party/blink/renderer/platform/runtime_enabled_features.json5
-index 1e8e4381bdbcb02d2d8453a53eb5f3a5dd0444c3..1fe50739b81de87ec7ef576035ad5a92b2fde289 100644
+index c7305bf8dba0413847bc32a97e602a1e18ebbaf0..4ede179c0852bc8bc18892fa546996ccf03aa16b 100644
 --- a/third_party/blink/renderer/platform/runtime_enabled_features.json5
 +++ b/third_party/blink/renderer/platform/runtime_enabled_features.json5
 @@ -254,6 +254,10 @@

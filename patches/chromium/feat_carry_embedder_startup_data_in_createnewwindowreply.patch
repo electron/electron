@@ -26,10 +26,10 @@ hook called before the new RenderFrame is created so it can be picked up
 by RenderFrameCreated() on the same call stack.
 
 diff --git a/content/browser/renderer_host/render_frame_host_impl.cc b/content/browser/renderer_host/render_frame_host_impl.cc
-index c95bc1c584a04c7efe7296bf771042f1ff83916b..633edb7cd50208c8e817b3ab80c15da9a25ab2b9 100644
+index 89f3c7ad7c35ec17c1911c6449ce06c309cf0c44..80f60681b448df6e64b031cd0454d91dc6dd802b 100644
 --- a/content/browser/renderer_host/render_frame_host_impl.cc
 +++ b/content/browser/renderer_host/render_frame_host_impl.cc
-@@ -11394,7 +11394,12 @@ void RenderFrameHostImpl::CreateNewWindow(
+@@ -11399,7 +11399,12 @@ void RenderFrameHostImpl::CreateNewWindow(
        new_main_rfh->GetSiteInstance()->browsing_instance_token(),
        delegate_->GetColorProviderColorMaps(),
        /*widget_screen_rect=*/std::nullopt,
@@ -89,7 +89,7 @@ index 2af11f0fd44c80d493d6bf73b670765c60f92605..bb5bcebb5b4bf0e57dfe122652cd09be
  ContentBrowserClient::CreateSpeechRecognitionManagerDelegate() {
    return nullptr;
 diff --git a/content/public/browser/content_browser_client.h b/content/public/browser/content_browser_client.h
-index 463790730690b1d40b9d998c19a7a4ab4f12c95c..2fb06f215782531fdfd25fe548f09e1463d0b32b 100644
+index 43f2983cecf0029ad6f6278b556c04f1349d1445..0990aa849f9d4d5ebf52a2b667da795413022509 100644
 --- a/content/public/browser/content_browser_client.h
 +++ b/content/public/browser/content_browser_client.h
 @@ -60,6 +60,7 @@
