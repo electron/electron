@@ -137,10 +137,10 @@ index 2df2324e0a62b10d209a7db97832cb63b85ae385..d0009426e849de20f9f8c4837fcd96a3
  }
  
 diff --git a/base/allocator/partition_allocator/src/partition_alloc/BUILD.gn b/base/allocator/partition_allocator/src/partition_alloc/BUILD.gn
-index e5fa66dc8b8fca4d7ad63a32a3f73ce482b748de..8b020ffcba81d16f33ca1d8f7852509a56396ca8 100644
+index 6335be5e042c8acfc276eb518789e2a4f7caf88c..a0dfc02e1b66f81fa0a051586706f9cc1b80f5ad 100644
 --- a/base/allocator/partition_allocator/src/partition_alloc/BUILD.gn
 +++ b/base/allocator/partition_allocator/src/partition_alloc/BUILD.gn
-@@ -1051,6 +1051,7 @@ if (is_clang_or_gcc) {
+@@ -1050,6 +1050,7 @@ if (is_clang_or_gcc) {
        ":allocator_base",
        ":allocator_core",
        ":buildflags",
@@ -1013,10 +1013,10 @@ index ef26b10793bbc3faa65249216972b07fba62797b..8467f01008209121d842b9315cbc6041
    return kAttributes;
  }
 diff --git a/content/browser/BUILD.gn b/content/browser/BUILD.gn
-index 3d99756fd5e9d2d654ac97db0b6557e59cb80900..ecc215de06a511e64595550d27228a38c10c7ac4 100644
+index 3e3af73401fdddca62bddc6458f201051bea8bc6..229140aa2af31cfe77d2abc8684b444a46a70bef 100644
 --- a/content/browser/BUILD.gn
 +++ b/content/browser/BUILD.gn
-@@ -396,6 +396,7 @@ source_set("browser") {
+@@ -395,6 +395,7 @@ source_set("browser") {
      "//ui/webui/resources",
      "//v8",
      "//v8:v8_version",
@@ -1146,7 +1146,7 @@ index 6f7b58a1e6146818a6ec51a1701456182bf56b62..02ad59a85e96b4b09c2b23adb31d4894
  
    defines = []
 diff --git a/content/renderer/BUILD.gn b/content/renderer/BUILD.gn
-index 980c67228c72fcb6b99cae2b749bc1911e7efd31..a8f5bd18f527d5b502a3d282b066dbfe53536f9c 100644
+index 53396f06dc7309ebb991a6ef45d29e218ae57318..27e464d3e54fa947047f16934532a099b017edec 100644
 --- a/content/renderer/BUILD.gn
 +++ b/content/renderer/BUILD.gn
 @@ -318,6 +318,7 @@ target(link_target_type, "renderer") {
@@ -1228,7 +1228,7 @@ index a1068589ad844518038ee7bc15a3de9bc5cba525..1ff781c49f086ec8015c7d3c44567dbe
  
  }  // namespace content
 diff --git a/content/test/BUILD.gn b/content/test/BUILD.gn
-index 8c75fb26b9f37b65e8e83622496eb5cce9731a73..1c9ff12ea1037b1cecb57d2a35ab4e9c6ee346af 100644
+index af2c1f2d88d5b7d49cde284139e71f1946118e1f..6cf3597fb37f6b44e81c9a2c311765121aa361c7 100644
 --- a/content/test/BUILD.gn
 +++ b/content/test/BUILD.gn
 @@ -644,6 +644,7 @@ static_library("test_support") {
@@ -1248,7 +1248,7 @@ index 8c75fb26b9f37b65e8e83622496eb5cce9731a73..1c9ff12ea1037b1cecb57d2a35ab4e9c
  }
  
  mojom("content_test_mojo_bindings") {
-@@ -2067,6 +2070,7 @@ test("content_browsertests") {
+@@ -2066,6 +2069,7 @@ test("content_browsertests") {
      "//ui/shell_dialogs",
      "//ui/snapshot",
      "//ui/webui:test_support",
@@ -1256,7 +1256,7 @@ index 8c75fb26b9f37b65e8e83622496eb5cce9731a73..1c9ff12ea1037b1cecb57d2a35ab4e9c
    ]
  
    if (!(is_chromeos && target_cpu == "arm64" && current_cpu == "arm")) {
-@@ -3503,6 +3507,7 @@ test("content_unittests") {
+@@ -3502,6 +3506,7 @@ test("content_unittests") {
      "//ui/touch_selection",
      "//ui/webui:test_support",
      "//url",
@@ -1265,7 +1265,7 @@ index 8c75fb26b9f37b65e8e83622496eb5cce9731a73..1c9ff12ea1037b1cecb57d2a35ab4e9c
  
    if (is_chromeos) {
 diff --git a/content/web_test/BUILD.gn b/content/web_test/BUILD.gn
-index 2ffd354eb5c8697f2f7a90c25f01bc8fc3c4a71b..28212f184af19d8c1e67b4802eefd3969a874967 100644
+index 170635d554c0b86766ebf0d97d355b6f9af6922b..5ef505159a7dc481d9d6190a778dbf859db06fcc 100644
 --- a/content/web_test/BUILD.gn
 +++ b/content/web_test/BUILD.gn
 @@ -220,6 +220,7 @@ static_library("web_test_browser") {
@@ -1347,7 +1347,7 @@ index bb3b095e8a67bed7c73acce16f62dcae2235d111..cd99da5c00a13983cd8b0a5019d4603a
      if (is_ios) {
        sources += [ "image_transport_surface_ios.mm" ]
 diff --git a/gpu/ipc/service/image_transport_surface_overlay_mac.h b/gpu/ipc/service/image_transport_surface_overlay_mac.h
-index e51d10bf532eb63a9ebc8f053419760e78379a61..d7ea41f9fe6edc5c5918c6d7892a602781df0689 100644
+index 56b073fbe7215cb59109cbb5f4eeb33058e82286..06559c6d4fb4c0be016981b73a581a5592f5837c 100644
 --- a/gpu/ipc/service/image_transport_surface_overlay_mac.h
 +++ b/gpu/ipc/service/image_transport_surface_overlay_mac.h
 @@ -8,6 +8,7 @@
@@ -1358,7 +1358,7 @@ index e51d10bf532eb63a9ebc8f053419760e78379a61..d7ea41f9fe6edc5c5918c6d7892a6027
  #include "gpu/ipc/service/command_buffer_stub.h"
  #include "gpu/ipc/service/image_transport_surface.h"
  #include "ui/gfx/ca_layer_result.h"
-@@ -27,7 +28,9 @@
+@@ -28,7 +29,9 @@
  #include <BrowserEngineKit/BrowserEngineKit.h>
  #endif
  
@@ -1369,7 +1369,7 @@ index e51d10bf532eb63a9ebc8f053419760e78379a61..d7ea41f9fe6edc5c5918c6d7892a6027
  
  namespace ui {
 diff --git a/media/audio/BUILD.gn b/media/audio/BUILD.gn
-index ae3891997be539b53f8813c34f4cc53e7bd2ecf7..ccdd8b9de2e4a152cc8d9bf0c25aa4f0689376fd 100644
+index 8a2cdade7f9c1b458a78a398608a68d60c1f5453..324453648fc22c96cb860e0be0e5ad3cc64ed1ff 100644
 --- a/media/audio/BUILD.gn
 +++ b/media/audio/BUILD.gn
 @@ -200,6 +200,7 @@ source_set("audio") {
@@ -1825,7 +1825,7 @@ index eb81a70e4d5d5cd3e6ae9b45f8cd1c795ea76c51..9921ccb10d3455600eddd85f77f10228
  
  }  // namespace sandbox
 diff --git a/third_party/blink/renderer/core/BUILD.gn b/third_party/blink/renderer/core/BUILD.gn
-index 01af607c75d46308755c6bcf088264bcaa2c38b1..8a19d42e68c9516162194e321f18499695acc78f 100644
+index 4b3602fe29d5c8c038cc0cb6b8517d7f348c0389..8b38d7ca49bd25d23169fd85bffa39240ee9c4a1 100644
 --- a/third_party/blink/renderer/core/BUILD.gn
 +++ b/third_party/blink/renderer/core/BUILD.gn
 @@ -442,6 +442,7 @@ component("core") {
@@ -1907,7 +1907,7 @@ index 94afefcee81b87c05bf9b1199d90d3d4b5ea84a6..3e3aaea0ec6c8fad0d90a931d269af3a
  
  }  // namespace blink
 diff --git a/third_party/blink/renderer/platform/fonts/mac/font_matcher_mac.mm b/third_party/blink/renderer/platform/fonts/mac/font_matcher_mac.mm
-index 87756e81234a8a2552521a8be7cd5a23cbf30361..cd756f84fe3d4648c7b4a322f78c409b2904d7b8 100644
+index a5f1c3931f8847b46499193627c9748f337fb203..83166f6c3c5bf7b6dc81d17f8f219d909ea87750 100644
 --- a/third_party/blink/renderer/platform/fonts/mac/font_matcher_mac.mm
 +++ b/third_party/blink/renderer/platform/fonts/mac/font_matcher_mac.mm
 @@ -42,6 +42,7 @@
@@ -1918,30 +1918,26 @@ index 87756e81234a8a2552521a8be7cd5a23cbf30361..cd756f84fe3d4648c7b4a322f78c409b
  #include "third_party/blink/renderer/platform/fonts/font_cache.h"
  #include "third_party/blink/renderer/platform/fonts/font_selection_types.h"
  #include "third_party/blink/renderer/platform/runtime_enabled_features.h"
-@@ -65,8 +66,10 @@
+@@ -65,7 +66,9 @@
  // We don't need localized variation axis name, so we can use
  // `CTFontCopyVariationAxesInternal()` instead.
  // Request for public API: FB13788219.
 +#if !IS_MAS_BUILD()
- extern "C" CFArrayRef CTFontCopyVariationAxesInternal(CTFontRef)
-     CT_AVAILABLE(macos(12.1));
+ extern "C" CFArrayRef CTFontCopyVariationAxesInternal(CTFontRef);
 +#endif
  
  namespace blink {
  
-@@ -592,12 +595,16 @@ void ClampVariationValuesToFontAcceptableRange(
-   // we are enabling it only on MacOS 13+ because these are our benchmarking
-   // platforms.
-   NSArray* all_axes;
+@@ -587,8 +590,13 @@ void ClampVariationValuesToFontAcceptableRange(
+     ScopedCFTypeRef<CTFontRef> ct_font,
+     FontSelectionValue& weight,
+     FontSelectionValue& width) {
 +#if !IS_MAS_BUILD()
-   if (@available(macOS 13.0, *)) {
-     all_axes =
-         CFToNSOwnershipCast(CTFontCopyVariationAxesInternal(ct_font.get()));
-   } else {
-     all_axes = CFToNSOwnershipCast(CTFontCopyVariationAxes(ct_font.get()));
-   }
+   NSArray* all_axes =
+       CFToNSOwnershipCast(CTFontCopyVariationAxesInternal(ct_font.get()));
 +#else
-+  all_axes = CFToNSOwnershipCast(CTFontCopyVariationAxes(ct_font.get()));
++  NSArray* all_axes =
++      CFToNSOwnershipCast(CTFontCopyVariationAxes(ct_font.get()));
 +#endif
    if (!all_axes) {
      return;
@@ -2308,7 +2304,7 @@ index a5c9ec3f744276263d6f4edeb23de41a786ee623..48711ac3162082b9638e5c53ff54d154
      deps += [ "//build:ios_buildflags" ]
    }
 diff --git a/ui/display/mac/ca_display_link_mac.mm b/ui/display/mac/ca_display_link_mac.mm
-index 51c2a1f058fc005a6b04b6ed04b9016768f7d8c8..793ce912d39f84ace362e8f5e80d87f97bdcfe63 100644
+index 8286207c1bf62e3157fedec85ed83397c6223286..04a71222cfcb051edbafb986050a72ee96ec29e4 100644
 --- a/ui/display/mac/ca_display_link_mac.mm
 +++ b/ui/display/mac/ca_display_link_mac.mm
 @@ -28,15 +28,18 @@
@@ -2330,7 +2326,7 @@ index 51c2a1f058fc005a6b04b6ed04b9016768f7d8c8..793ce912d39f84ace362e8f5e80d87f9
  
  // Undocumented SkyLight framework functions.
  // SLSGetDisplayLink() is a private function (SPI) that creates a CADisplayLink
-@@ -418,6 +421,15 @@ void RecordWindowServerEventPumpResult(
+@@ -422,6 +425,15 @@ void RecordWindowServerEventPumpResult(
  
    weak_ptr_ = weak_factory_.GetWeakPtr();
  
@@ -2346,7 +2342,7 @@ index 51c2a1f058fc005a6b04b6ed04b9016768f7d8c8..793ce912d39f84ace362e8f5e80d87f9
    base::Thread::Options thread_options;
    thread_options.message_pump_type = base::MessagePumpType::NS_RUNLOOP;
    thread_options.thread_type = base::ThreadType::kBackground;
-@@ -427,6 +439,7 @@ void RecordWindowServerEventPumpResult(
+@@ -431,6 +443,7 @@ void RecordWindowServerEventPumpResult(
        FROM_HERE,
        base::BindOnce(&WindowServerEventPumpThread::PumpWindowServerEvents,
                       base::Unretained(this)));
@@ -2354,7 +2350,7 @@ index 51c2a1f058fc005a6b04b6ed04b9016768f7d8c8..793ce912d39f84ace362e8f5e80d87f9
  }
  
  // In a standard out-of-process GPU scenario,
-@@ -444,6 +457,7 @@ void RecordWindowServerEventPumpResult(
+@@ -448,6 +461,7 @@ void RecordWindowServerEventPumpResult(
  
    shutdown_ = true;
  
@@ -2362,7 +2358,7 @@ index 51c2a1f058fc005a6b04b6ed04b9016768f7d8c8..793ce912d39f84ace362e8f5e80d87f9
    // Send an empty message to wake up the thread and quit the while loop.
    // See WindowServerEventPumpThread::PumpWindowServerEvents() for details.
    CGSConnectionID connection_id = CGSMainConnectionID();
-@@ -467,10 +481,12 @@ void RecordWindowServerEventPumpResult(
+@@ -471,10 +485,12 @@ void RecordWindowServerEventPumpResult(
          << "CGSGetEventPort() in ~WindowServerEventPumpThread failed. Error: "
          << err;
    }
@@ -2375,7 +2371,7 @@ index 51c2a1f058fc005a6b04b6ed04b9016768f7d8c8..793ce912d39f84ace362e8f5e80d87f9
  void WindowServerEventPumpThread::PumpWindowServerEvents() {
    {
      TRACE_EVENT0("gpu",
-@@ -630,6 +646,7 @@ void RecordWindowServerEventPumpResult(
+@@ -634,6 +650,7 @@ void RecordWindowServerEventPumpResult(
      }
    }
  }
