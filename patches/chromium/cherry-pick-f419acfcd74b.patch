@@ -22,7 +22,7 @@ diff --git a/content/app_shim_remote_cocoa/render_widget_host_view_cocoa.mm b/co
 index 5299a33d11386ebe6fac065a4d9b0b7925e4d3f2..b1d81f587f1973a1bd3f88df51d075f06277b360 100644
 --- a/content/app_shim_remote_cocoa/render_widget_host_view_cocoa.mm
 +++ b/content/app_shim_remote_cocoa/render_widget_host_view_cocoa.mm
-@@ -585,23 +585,30 @@ static NSWindow* __weak _deferredResignKeyWindow;
+@@ -585,23 +585,30 @@ - (void)didAcceptReplacementString:(NSString*)acceptedString
  
  - (void)requestTextSuggestions {
    auto* touchBarItem = _candidateListTouchBarItem;
@@ -58,7 +58,7 @@ index 5299a33d11386ebe6fac065a4d9b0b7925e4d3f2..b1d81f587f1973a1bd3f88df51d075f0
  
    // TODO: Fetch the spell document tag from the renderer (or equivalent).
    _textSuggestionsSequenceNumber = [self.spellChecker
-@@ -640,12 +647,15 @@ static NSWindow* __weak _deferredResignKeyWindow;
+@@ -640,12 +647,15 @@ - (NSTextCheckingType)allowedTextCheckingTypes {
  
  - (NSTextCheckingType)enabledTextCheckingTypes {
    NSTextCheckingType checkingTypes = 0;
@@ -77,7 +77,7 @@ index 5299a33d11386ebe6fac065a4d9b0b7925e4d3f2..b1d81f587f1973a1bd3f88df51d075f0
    return checkingTypes;
  }
  
-@@ -654,10 +664,14 @@ static NSWindow* __weak _deferredResignKeyWindow;
+@@ -654,10 +664,14 @@ - (void)orderFrontSubstitutionsPanel:(id)sender {
  }
  
  - (bool)canTransformText {
@@ -94,7 +94,7 @@ index 5299a33d11386ebe6fac065a4d9b0b7925e4d3f2..b1d81f587f1973a1bd3f88df51d075f0
  
    return YES;
  }
-@@ -2426,19 +2440,24 @@ extern NSString* NSTextInputReplacementRangeAttributeName;
+@@ -2426,19 +2440,24 @@ - (NSInteger)conversationIdentifier {
  // Each RenderWidgetHostViewCocoa has its own input context, but we return
  // nil when the caret is in non-editable content or password box to avoid
  // making input methods do their work.
@@ -140,7 +140,7 @@ index 0b466dc41ae1c93d03cef0f71f2a4d657f9a3523..91c8b95b2a4f7c3159114ec5449f7940
  #include "ui/base/mojom/attributed_string.mojom.h"
  #include "ui/base/ui_base_features.h"
  #include "ui/display/display.h"
-@@ -1812,14 +1814,33 @@ RenderWidgetHostViewMac::AccessibilityGetNativeViewAccessibleForWindow() {
+@@ -1812,14 +1814,33 @@ void CombineTextNodesAndMakeCallback(SpeechCallback callback,
  }
  
  void RenderWidgetHostViewMac::SetTextInputActive(bool active) {
@@ -189,7 +189,7 @@ index 2185bfb8343a6dba22d5035e8a2b81a7deff2309..e1f6dcf4cd6f1057fb95fd53dd7bc639
  #import "ui/base/test/cocoa_helper.h"
  #import "ui/base/test/scoped_fake_nswindow_focus.h"
  #include "ui/base/ui_base_features.h"
-@@ -1824,9 +1826,11 @@ class InputMethodMacTest : public RenderWidgetHostViewMacTest {
+@@ -1824,9 +1826,11 @@ void TearDown() override {
    }
  
    void SetTextInputType(RenderWidgetHostViewBase* view,
@@ -202,7 +202,7 @@ index 2185bfb8343a6dba22d5035e8a2b81a7deff2309..e1f6dcf4cd6f1057fb95fd53dd7bc639
      view->TextInputStateChanged(state);
    }
  
-@@ -2089,6 +2093,66 @@ TEST_F(InputMethodMacTest, SecurePasswordInput) {
+@@ -2089,6 +2093,66 @@ void SetTextInputType(RenderWidgetHostViewBase* view,
    EXPECT_FALSE(ui::ScopedPasswordInputEnabler::IsPasswordInputEnabled());
  }
  
@@ -380,7 +380,7 @@ diff --git a/ui/views/cocoa/bridged_native_widget_unittest.mm b/ui/views/cocoa/b
 index fcd6d8dff3295a1d0350ac0e6b6c94ca9b9a36fa..171defb8377c3c7c04f7ffd4a87d831ef62d8531 100644
 --- a/ui/views/cocoa/bridged_native_widget_unittest.mm
 +++ b/ui/views/cocoa/bridged_native_widget_unittest.mm
-@@ -1090,8 +1090,21 @@ TEST_F(BridgedNativeWidgetTest, InputContext) {
+@@ -1090,8 +1090,21 @@ void PerformInit() {
    const std::u16string test_string = u"test_str";
    InstallTextField(test_string, ui::TEXT_INPUT_TYPE_PASSWORD);
    EXPECT_FALSE([ns_view_ inputContext]);
@@ -407,7 +407,7 @@ diff --git a/ui/views/cocoa/text_input_host.mm b/ui/views/cocoa/text_input_host.
 index a252190a31590bace959521e7913e70f65494bc8..4e285d24a27a4bcd0deff14391e5957d4d9a89be 100644
 --- a/ui/views/cocoa/text_input_host.mm
 +++ b/ui/views/cocoa/text_input_host.mm
-@@ -241,6 +241,17 @@ bool TextInputHost::HasInputContext(bool* out_has_input_context) {
+@@ -241,6 +241,17 @@
    // (http://crbug.com/23219), we don't want to show IME candidate windows.
    // Returning nil prevents this view from getting messages defined as part of
    // the NSTextInputClient protocol.
@@ -534,7 +534,7 @@ index 155dc288c6d3ad3e63a6f754a4cc0eba1450c512..026274583e4932a5036ddfb987dbf349
  #include "ui/base/l10n/l10n_util.h"
  #include "ui/base/resource/resource_bundle.h"
  #include "ui/gfx/decorated_text.h"
-@@ -113,9 +114,16 @@ bool ViewsTextServicesContextMenuMac::SupportsCommand(int command_id) const {
+@@ -113,9 +114,16 @@ bool IsTextDirectionChecked(
  }
  
  std::u16string_view ViewsTextServicesContextMenuMac::GetSelectedText() const {
