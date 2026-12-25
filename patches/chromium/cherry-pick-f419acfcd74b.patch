@@ -1,0 +1,580 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Avi Drissman <avi@chromium.org>
+Date: Wed, 3 Jun 2026 13:15:44 -0700
+Subject: Treat "kinda password" fields as password fields
+
+When a password field is revealed by the user, the field is tagged with
+the flag TEXT_INPUT_FLAG_HAS_BEEN_PASSWORD. When a normal text field is
+detected to be used by the web page as a password field, the field is
+tagged with the flag TEXT_INPUT_FLAG_HAS_BEEN_CUSTOM_PASSWORD.
+
+In both cases, treat such a field as a password field in various places
+in the code.
+
+Fixed: 519228697, 519230894, 519233776
+Change-Id: I7809e4c77f6a5a90ff33e6e2671b7c466a6a6964
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/7896033
+Reviewed-by: Keren Zhu <kerenzhu@chromium.org>
+Commit-Queue: Avi Drissman <avi@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#1641141}
+
+diff --git a/content/app_shim_remote_cocoa/render_widget_host_view_cocoa.mm b/content/app_shim_remote_cocoa/render_widget_host_view_cocoa.mm
+index 5299a33d11386ebe6fac065a4d9b0b7925e4d3f2..d55e8236b533d0916f90c9729b72fe978dfc7003 100644
+--- a/content/app_shim_remote_cocoa/render_widget_host_view_cocoa.mm
++++ b/content/app_shim_remote_cocoa/render_widget_host_view_cocoa.mm
+@@ -49,6 +49,7 @@
+ #import "ui/base/cocoa/nsmenuitem_additions.h"
+ #include "ui/base/cocoa/remote_accessibility_api.h"
+ #import "ui/base/cocoa/touch_bar_util.h"
++#include "ui/base/ime/text_input_flags.h"
+ #include "ui/base/ui_base_features.h"
+ #include "ui/display/display.h"
+ #include "ui/display/screen.h"
+@@ -585,23 +586,30 @@ - (void)didAcceptReplacementString:(NSString*)acceptedString
+ 
+ - (void)requestTextSuggestions {
+   auto* touchBarItem = _candidateListTouchBarItem;
+-  if (!touchBarItem)
++  if (!touchBarItem) {
+     return;
++  }
+   [touchBarItem
+       updateWithInsertionPointVisibility:_textSelectionRange.is_empty()];
+-  if (_textInputType == ui::TEXT_INPUT_TYPE_PASSWORD)
++  if (_textInputType == ui::TEXT_INPUT_TYPE_PASSWORD ||
++      _textInputFlags & ui::TEXT_INPUT_FLAG_HAS_BEEN_PASSWORD ||
++      _textInputFlags & ui::TEXT_INPUT_FLAG_HAS_BEEN_CUSTOM_PASSWORD) {
+     return;
+-  if (!touchBarItem.candidateListVisible)
++  }
++  if (!touchBarItem.candidateListVisible) {
+     return;
++  }
+   if (!_textSelectionRange.IsValid() ||
+-      _availableTextOffset > _textSelectionRange.GetMin())
++      _availableTextOffset > _textSelectionRange.GetMin()) {
+     return;
++  }
+ 
+   NSRange selectionRange = _textSelectionRange.ToNSRange();
+   NSString* selectionText = base::SysUTF16ToNSString(_availableText);
+   selectionRange.location -= _availableTextOffset;
+-  if (NSMaxRange(selectionRange) > selectionText.length)
++  if (NSMaxRange(selectionRange) > selectionText.length) {
+     return;
++  }
+ 
+   // TODO: Fetch the spell document tag from the renderer (or equivalent).
+   _textSuggestionsSequenceNumber = [self.spellChecker
+@@ -640,12 +648,15 @@ - (NSTextCheckingType)allowedTextCheckingTypes {
+ 
+ - (NSTextCheckingType)enabledTextCheckingTypes {
+   NSTextCheckingType checkingTypes = 0;
+-  if (self.automaticQuoteSubstitutionEnabled)
++  if (self.automaticQuoteSubstitutionEnabled) {
+     checkingTypes |= NSTextCheckingTypeQuote;
+-  if (self.automaticDashSubstitutionEnabled)
++  }
++  if (self.automaticDashSubstitutionEnabled) {
+     checkingTypes |= NSTextCheckingTypeDash;
+-  if (self.automaticTextReplacementEnabled)
++  }
++  if (self.automaticTextReplacementEnabled) {
+     checkingTypes |= NSTextCheckingTypeReplacement;
++  }
+   return checkingTypes;
+ }
+ 
+@@ -654,10 +665,14 @@ - (void)orderFrontSubstitutionsPanel:(id)sender {
+ }
+ 
+ - (bool)canTransformText {
+-  if (_textInputType == ui::TEXT_INPUT_TYPE_NONE)
++  if (_textInputType == ui::TEXT_INPUT_TYPE_NONE) {
+     return NO;
+-  if (_textInputType == ui::TEXT_INPUT_TYPE_PASSWORD)
++  }
++  if (_textInputType == ui::TEXT_INPUT_TYPE_PASSWORD ||
++      _textInputFlags & ui::TEXT_INPUT_FLAG_HAS_BEEN_PASSWORD ||
++      _textInputFlags & ui::TEXT_INPUT_FLAG_HAS_BEEN_CUSTOM_PASSWORD) {
+     return NO;
++  }
+ 
+   return YES;
+ }
+@@ -2426,19 +2441,24 @@ - (NSInteger)conversationIdentifier {
+ // Each RenderWidgetHostViewCocoa has its own input context, but we return
+ // nil when the caret is in non-editable content or password box to avoid
+ // making input methods do their work.
+-// We disable input method inside password field as it is normal for Mac OS X
++//
++// We disable input method inside password field as it is normal for macOS
+ // password input fields to not allow dead keys or non ASCII input methods.
+ // There is also a privacy risk if the composition candidate window shows your
+ // password when the user is "composing" inside a password field. See
+-// crbug.com/1196101 for more info.
++// https://crbug.com/40759416 for more info.
+ - (NSTextInputContext*)inputContext {
+-  switch (_textInputType) {
+-    case ui::TEXT_INPUT_TYPE_NONE:
+-    case ui::TEXT_INPUT_TYPE_PASSWORD:
+-      return nil;
+-    default:
+-      return [super inputContext];
++  if (_textInputType == ui::TEXT_INPUT_TYPE_NONE ||
++      _textInputType == ui::TEXT_INPUT_TYPE_PASSWORD) {
++    return nil;
+   }
++
++  if (_textInputFlags & ui::TEXT_INPUT_FLAG_HAS_BEEN_PASSWORD ||
++      _textInputFlags & ui::TEXT_INPUT_FLAG_HAS_BEEN_CUSTOM_PASSWORD) {
++    return nil;
++  }
++
++  return [super inputContext];
+ }
+ 
+ - (BOOL)hasMarkedText {
+diff --git a/content/browser/renderer_host/render_widget_host_view_mac.mm b/content/browser/renderer_host/render_widget_host_view_mac.mm
+index 0b466dc41ae1c93d03cef0f71f2a4d657f9a3523..91c8b95b2a4f7c3159114ec5449f7940ad5e5cc6 100644
+--- a/content/browser/renderer_host/render_widget_host_view_mac.mm
++++ b/content/browser/renderer_host/render_widget_host_view_mac.mm
+@@ -73,6 +73,8 @@
+ #import "ui/base/cocoa/secure_password_input.h"
+ #include "ui/base/cursor/cursor.h"
+ #include "ui/base/ime/mojom/text_input_state.mojom.h"
++#include "ui/base/ime/text_input_flags.h"
++#include "ui/base/ime/text_input_type.h"
+ #include "ui/base/mojom/attributed_string.mojom.h"
+ #include "ui/base/ui_base_features.h"
+ #include "ui/display/display.h"
+@@ -1812,14 +1814,33 @@ void CombineTextNodesAndMakeCallback(SpeechCallback callback,
+ }
+ 
+ void RenderWidgetHostViewMac::SetTextInputActive(bool active) {
+-  const bool should_enable_password_input =
+-      active && GetTextInputType() == ui::TEXT_INPUT_TYPE_PASSWORD;
++  bool should_enable_password_input = [active, this] {
++    if (!active) {
++      return false;
++    }
++
++    if (!this->GetActiveWidget()) {
++      return false;
++    }
++
++    const ui::mojom::TextInputState* state =
++        this->text_input_manager_->GetTextInputState();
++    if (state->type == ui::TEXT_INPUT_TYPE_PASSWORD ||
++        state->flags & ui::TEXT_INPUT_FLAG_HAS_BEEN_PASSWORD ||
++        state->flags & ui::TEXT_INPUT_FLAG_HAS_BEEN_CUSTOM_PASSWORD) {
++      return true;
++    }
++
++    return false;
++  }();
++
+   if (should_enable_password_input) {
+     password_input_enabler_ =
+         std::make_unique<ui::ScopedPasswordInputEnabler>();
+   } else {
+     password_input_enabler_.reset();
+   }
++
+   update_windows_timer_.Stop();
+ }
+ 
+diff --git a/content/browser/renderer_host/render_widget_host_view_mac_unittest.mm b/content/browser/renderer_host/render_widget_host_view_mac_unittest.mm
+index 2185bfb8343a6dba22d5035e8a2b81a7deff2309..e1f6dcf4cd6f1057fb95fd53dd7bc6390896da5b 100644
+--- a/content/browser/renderer_host/render_widget_host_view_mac_unittest.mm
++++ b/content/browser/renderer_host/render_widget_host_view_mac_unittest.mm
+@@ -60,6 +60,8 @@
+ #import "third_party/ocmock/ocmock_extensions.h"
+ #include "ui/base/cocoa/secure_password_input.h"
+ #include "ui/base/ime/mojom/text_input_state.mojom.h"
++#include "ui/base/ime/text_input_flags.h"
++#include "ui/base/ime/text_input_type.h"
+ #import "ui/base/test/cocoa_helper.h"
+ #import "ui/base/test/scoped_fake_nswindow_focus.h"
+ #include "ui/base/ui_base_features.h"
+@@ -1824,9 +1826,11 @@ void TearDown() override {
+   }
+ 
+   void SetTextInputType(RenderWidgetHostViewBase* view,
+-                        ui::TextInputType type) {
++                        ui::TextInputType type,
++                        ui::TextInputFlags flags = ui::TEXT_INPUT_FLAG_NONE) {
+     ui::mojom::TextInputState state;
+     state.type = type;
++    state.flags = flags;
+     view->TextInputStateChanged(state);
+   }
+ 
+@@ -2089,6 +2093,66 @@ void SetTextInputType(RenderWidgetHostViewBase* view,
+   EXPECT_FALSE(ui::ScopedPasswordInputEnabler::IsPasswordInputEnabled());
+ }
+ 
++TEST_F(InputMethodMacTest, SecureHasBeenAPasswordInput) {
++  ASSERT_FALSE(ui::ScopedPasswordInputEnabler::IsPasswordInputEnabled());
++  ASSERT_EQ(text_input_manager(), tab_view()->GetTextInputManager());
++
++  // RenderWidgetHostViewMacTest.LostFocusAndGotFocusOnSetActive checks the
++  // GotFocus()/LostFocus() rules, just silence the warnings here.
++  EXPECT_CALL(*host_, Focus()).Times(::testing::AnyNumber());
++  EXPECT_CALL(*host_, Blur()).Times(::testing::AnyNumber());
++
++  [window_ makeFirstResponder:tab_view()->GetInProcessNSView()];
++
++  // Shouldn't enable secure input if it's not a "has been a password"
++  // textfield.
++  tab_view()->SetActive(true);
++  EXPECT_FALSE(ui::ScopedPasswordInputEnabler::IsPasswordInputEnabled());
++
++  SetTextInputType(child_view_, ui::TEXT_INPUT_TYPE_TEXT,
++                   ui::TEXT_INPUT_FLAG_HAS_BEEN_PASSWORD);
++  ASSERT_EQ(child_widget_.get(), text_input_manager()->GetActiveWidget());
++  ASSERT_EQ(text_input_manager(), tab_view()->GetTextInputManager());
++  ASSERT_EQ(ui::TEXT_INPUT_TYPE_TEXT, tab_view()->GetTextInputType());
++
++  // Single matched calls immediately update IsPasswordInputEnabled().
++  tab_view()->SetActive(true);
++  EXPECT_TRUE(ui::ScopedPasswordInputEnabler::IsPasswordInputEnabled());
++
++  tab_view()->SetActive(false);
++  EXPECT_FALSE(ui::ScopedPasswordInputEnabler::IsPasswordInputEnabled());
++}
++
++TEST_F(InputMethodMacTest, SecureHasBeenACustomPasswordInput) {
++  ASSERT_FALSE(ui::ScopedPasswordInputEnabler::IsPasswordInputEnabled());
++  ASSERT_EQ(text_input_manager(), tab_view()->GetTextInputManager());
++
++  // RenderWidgetHostViewMacTest.LostFocusAndGotFocusOnSetActive checks the
++  // GotFocus()/LostFocus() rules, just silence the warnings here.
++  EXPECT_CALL(*host_, Focus()).Times(::testing::AnyNumber());
++  EXPECT_CALL(*host_, Blur()).Times(::testing::AnyNumber());
++
++  [window_ makeFirstResponder:tab_view()->GetInProcessNSView()];
++
++  // Shouldn't enable secure input if it's not a "has been a custom password"
++  // textfield.
++  tab_view()->SetActive(true);
++  EXPECT_FALSE(ui::ScopedPasswordInputEnabler::IsPasswordInputEnabled());
++
++  SetTextInputType(child_view_, ui::TEXT_INPUT_TYPE_TEXT,
++                   ui::TEXT_INPUT_FLAG_HAS_BEEN_CUSTOM_PASSWORD);
++  ASSERT_EQ(child_widget_.get(), text_input_manager()->GetActiveWidget());
++  ASSERT_EQ(text_input_manager(), tab_view()->GetTextInputManager());
++  ASSERT_EQ(ui::TEXT_INPUT_TYPE_TEXT, tab_view()->GetTextInputType());
++
++  // Single matched calls immediately update IsPasswordInputEnabled().
++  tab_view()->SetActive(true);
++  EXPECT_TRUE(ui::ScopedPasswordInputEnabler::IsPasswordInputEnabled());
++
++  tab_view()->SetActive(false);
++  EXPECT_FALSE(ui::ScopedPasswordInputEnabler::IsPasswordInputEnabled());
++}
++
+ // This test creates a test view to mimic a child frame's view and verifies that
+ // calling ImeCancelComposition on either the child view or the tab's view will
+ // always lead to a call to cancelComposition on the cocoa view.
+diff --git a/ui/base/ime/ash/input_method_ash.cc b/ui/base/ime/ash/input_method_ash.cc
+index d72abe5681e0488007625e0821b0a518c6ef4920..bfeec3941599d675b2644b242bb64859a8e3ee13 100644
+--- a/ui/base/ime/ash/input_method_ash.cc
++++ b/ui/base/ime/ash/input_method_ash.cc
+@@ -951,11 +951,14 @@ TextInputMethod::InputContext InputMethodAsh::GetInputContext() const {
+     return TextInputMethod::InputContext(ui::TEXT_INPUT_TYPE_NONE);
+   }
+ 
++  ui::TextInputType input_type = client->GetTextInputType();
+   const int flags = client->GetTextInputFlags();
+-  TextInputMethod::InputContext input_context(
+-      flags & ui::TEXT_INPUT_FLAG_HAS_BEEN_PASSWORD
+-          ? ui::TEXT_INPUT_TYPE_PASSWORD
+-          : client->GetTextInputType());
++  if (flags & ui::TEXT_INPUT_FLAG_HAS_BEEN_PASSWORD ||
++      flags & ui::TEXT_INPUT_FLAG_HAS_BEEN_CUSTOM_PASSWORD) {
++    input_type = ui::TEXT_INPUT_TYPE_PASSWORD;
++  }
++
++  TextInputMethod::InputContext input_context(input_type);
+   input_context.mode = client->GetTextInputMode();
+   input_context.autocompletion_mode =
+       ConvertTextInputFlagToEnum<AutocompletionMode>(
+diff --git a/ui/base/ime/ash/input_method_ash_unittest.cc b/ui/base/ime/ash/input_method_ash_unittest.cc
+index de29d25f20f61ce62cf72a9cc7e4bfb26520f1bb..ec96a46596011c7a8b3143232446a971d15850fc 100644
+--- a/ui/base/ime/ash/input_method_ash_unittest.cc
++++ b/ui/base/ime/ash/input_method_ash_unittest.cc
+@@ -429,7 +429,7 @@ TEST_F(InputMethodAshTest, OnTextInputTypeChangedChangesInputType) {
+   ime.SetFocusedTextInputClient(nullptr);
+ }
+ 
+-TEST_F(InputMethodAshTest, HasBeenPasswordShouldTriggerPassowrd) {
++TEST_F(InputMethodAshTest, HasBeenPasswordShouldTriggerPassword) {
+   InputMethodAsh ime(this);
+   FakeTextInputClient fake_text_input_client(ui::TEXT_INPUT_TYPE_TEXT);
+   fake_text_input_client.SetFlags(ui::TEXT_INPUT_FLAG_HAS_BEEN_PASSWORD);
+@@ -442,6 +442,19 @@ TEST_F(InputMethodAshTest, HasBeenPasswordShouldTriggerPassowrd) {
+   ime.SetFocusedTextInputClient(nullptr);
+ }
+ 
++TEST_F(InputMethodAshTest, HasBeenCustomPasswordShouldTriggerPassword) {
++  InputMethodAsh ime(this);
++  FakeTextInputClient fake_text_input_client(ui::TEXT_INPUT_TYPE_TEXT);
++  fake_text_input_client.SetFlags(ui::TEXT_INPUT_FLAG_HAS_BEEN_CUSTOM_PASSWORD);
++
++  ime.SetFocusedTextInputClient(&fake_text_input_client);
++
++  EXPECT_EQ(mock_ime_engine_handler_->last_text_input_context().type,
++            ui::TEXT_INPUT_TYPE_PASSWORD);
++
++  ime.SetFocusedTextInputClient(nullptr);
++}
++
+ TEST_F(InputMethodAshTest, GetTextInputClient) {
+   EXPECT_EQ(this, input_method_ash_->GetTextInputClient());
+   input_method_ash_->SetFocusedTextInputClient(nullptr);
+diff --git a/ui/base/ime/input_method_base.cc b/ui/base/ime/input_method_base.cc
+index e2a557f7b02b260c3b28536848cc7b53934d4421..c9b3d7bc9388deec8bee63ae11847c0fc96d92cf 100644
+--- a/ui/base/ime/input_method_base.cc
++++ b/ui/base/ime/input_method_base.cc
+@@ -74,11 +74,17 @@ void InputMethodBase::OnTextInputTypeChanged(TextInputClient* client) {
+ 
+ TextInputType InputMethodBase::GetTextInputType() const {
+   TextInputClient* client = GetTextInputClient();
+-  return client
+-             ? (client->GetTextInputFlags() & TEXT_INPUT_FLAG_HAS_BEEN_PASSWORD
+-                    ? TEXT_INPUT_TYPE_PASSWORD
+-                    : client->GetTextInputType())
+-             : TEXT_INPUT_TYPE_NONE;
++  if (!client) {
++    return TEXT_INPUT_TYPE_NONE;
++  }
++
++  int flags = client->GetTextInputFlags();
++  if (flags & TEXT_INPUT_FLAG_HAS_BEEN_PASSWORD ||
++      flags & TEXT_INPUT_FLAG_HAS_BEEN_CUSTOM_PASSWORD) {
++    return TEXT_INPUT_TYPE_PASSWORD;
++  }
++
++  return client->GetTextInputType();
+ }
+ 
+ void InputMethodBase::SetVirtualKeyboardVisibilityIfEnabled(bool should_show) {
+diff --git a/ui/base/ime/input_method_base_unittest.cc b/ui/base/ime/input_method_base_unittest.cc
+index 64a5364cd61cbe186b3e9ad79e8e4ac762362fec..50b98f0fce5dc999408ae862bdf545240f050be2 100644
+--- a/ui/base/ime/input_method_base_unittest.cc
++++ b/ui/base/ime/input_method_base_unittest.cc
+@@ -311,5 +311,19 @@ TEST_F(InputMethodBaseTest, SetsPasswordWhenHasBeenPassword) {
+   EXPECT_EQ(TEXT_INPUT_TYPE_PASSWORD, input_method.GetTextInputType());
+ }
+ 
++TEST_F(InputMethodBaseTest, SetsPasswordWhenHasBeenCustomPassword) {
++  FakeTextInputClient fake_text_input_client(ui::TEXT_INPUT_TYPE_TEXT);
++
++  ClientChangeVerifier verifier;
++  verifier.ExpectClientChange(nullptr, &fake_text_input_client);
++  MockInputMethodBase input_method(&verifier);
++
++  fake_text_input_client.SetFlags(ui::TEXT_INPUT_FLAG_HAS_BEEN_CUSTOM_PASSWORD);
++
++  input_method.SetFocusedTextInputClient(&fake_text_input_client);
++
++  EXPECT_EQ(TEXT_INPUT_TYPE_PASSWORD, input_method.GetTextInputType());
++}
++
+ }  // namespace
+ }  // namespace ui
+diff --git a/ui/views/cocoa/bridged_native_widget_unittest.mm b/ui/views/cocoa/bridged_native_widget_unittest.mm
+index fcd6d8dff3295a1d0350ac0e6b6c94ca9b9a36fa..4885b4f2db30431d70a7045c96bbc713f34a335d 100644
+--- a/ui/views/cocoa/bridged_native_widget_unittest.mm
++++ b/ui/views/cocoa/bridged_native_widget_unittest.mm
+@@ -27,6 +27,7 @@
+ #include "ui/base/cocoa/find_pasteboard.h"
+ #import "ui/base/cocoa/window_size_constants.h"
+ #include "ui/base/ime/input_method.h"
++#include "ui/base/ime/text_input_flags.h"
+ #include "ui/base/metadata/metadata_header_macros.h"
+ #include "ui/base/metadata/metadata_impl_macros.h"
+ #import "ui/base/test/cocoa_helper.h"
+@@ -1090,8 +1091,21 @@ void PerformInit() {
+   const std::u16string test_string = u"test_str";
+   InstallTextField(test_string, ui::TEXT_INPUT_TYPE_PASSWORD);
+   EXPECT_FALSE([ns_view_ inputContext]);
+-  InstallTextField(test_string, ui::TEXT_INPUT_TYPE_TEXT);
++
++  Textfield* text_field =
++      InstallTextField(test_string, ui::TEXT_INPUT_TYPE_TEXT);
++  EXPECT_TRUE([ns_view_ inputContext]);
++
++  text_field->SetTextInputFlags(ui::TEXT_INPUT_FLAG_HAS_BEEN_PASSWORD);
++  EXPECT_FALSE([ns_view_ inputContext]);
++
++  text_field =
++      InstallTextField(test_string, ui::TEXT_INPUT_TYPE_TEXT);
+   EXPECT_TRUE([ns_view_ inputContext]);
++
++  text_field->SetTextInputFlags(ui::TEXT_INPUT_FLAG_HAS_BEEN_CUSTOM_PASSWORD);
++  EXPECT_FALSE([ns_view_ inputContext]);
++
+   GetNSWindowHost()->text_input_host()->SetTextInputClient(nullptr);
+   EXPECT_FALSE([ns_view_ inputContext]);
+   InstallTextField(test_string, ui::TEXT_INPUT_TYPE_NONE);
+diff --git a/ui/views/cocoa/text_input_host.mm b/ui/views/cocoa/text_input_host.mm
+index a252190a31590bace959521e7913e70f65494bc8..956b4b63fc6cf6141fa1ff6c284854ed32310b9c 100644
+--- a/ui/views/cocoa/text_input_host.mm
++++ b/ui/views/cocoa/text_input_host.mm
+@@ -10,6 +10,7 @@
+ #include "ui/accelerated_widget_mac/window_resize_helper_mac.h"
+ #include "ui/base/cocoa/menu_utils.h"
+ #include "ui/base/ime/text_input_client.h"
++#include "ui/base/ime/text_input_flags.h"
+ #include "ui/events/keycodes/dom/dom_code.h"
+ #include "ui/views/cocoa/native_widget_mac_ns_window_host.h"
+ 
+@@ -241,6 +242,17 @@
+   // (http://crbug.com/23219), we don't want to show IME candidate windows.
+   // Returning nil prevents this view from getting messages defined as part of
+   // the NSTextInputClient protocol.
++  //
++  // Honor TEXT_INPUT_FLAG_HAS_BEEN_[CUSTOM_]PASSWORD: a revealed password/PIN
++  // field, or one used by a webpage as an unofficial password field, reports
++  // TEXT_INPUT_TYPE_TEXT but must still be hidden from IMEs. See
++  // InputMethodBase::GetTextInputType().
++  int flags = pending_text_input_client_->GetTextInputFlags();
++  if (flags & ui::TEXT_INPUT_FLAG_HAS_BEEN_PASSWORD ||
++      flags & ui::TEXT_INPUT_FLAG_HAS_BEEN_CUSTOM_PASSWORD) {
++    return true;
++  }
++
+   switch (pending_text_input_client_->GetTextInputType()) {
+     case ui::TEXT_INPUT_TYPE_NONE:
+     case ui::TEXT_INPUT_TYPE_PASSWORD:
+diff --git a/ui/views/controls/textfield/textfield.cc b/ui/views/controls/textfield/textfield.cc
+index fa33742286aa3f60186cc1a5032df92906fdfbff..e672ba29b448148e15e2eb42ede9e18501d904dc 100644
+--- a/ui/views/controls/textfield/textfield.cc
++++ b/ui/views/controls/textfield/textfield.cc
+@@ -35,6 +35,7 @@
+ #include "ui/base/dragdrop/mojom/drag_drop_types.mojom.h"
+ #include "ui/base/ime/constants.h"
+ #include "ui/base/ime/input_method.h"
++#include "ui/base/ime/text_input_flags.h"
+ #include "ui/base/metadata/metadata_impl_macros.h"
+ #include "ui/base/mojom/menu_source_type.mojom.h"
+ #include "ui/base/resource/resource_bundle.h"
+@@ -91,7 +92,6 @@
+ 
+ #if BUILDFLAG(IS_LINUX)
+ #include "ui/base/ime/linux/text_edit_command_auralinux.h"
+-#include "ui/base/ime/text_input_flags.h"
+ #include "ui/linux/linux_ui.h"
+ #endif
+ 
+@@ -1210,7 +1210,9 @@ void Textfield::OnFocus() {
+   }
+ 
+ #if BUILDFLAG(IS_MAC)
+-  if (text_input_type_ == ui::TEXT_INPUT_TYPE_PASSWORD) {
++  if (text_input_type_ == ui::TEXT_INPUT_TYPE_PASSWORD ||
++      text_input_flags_ & ui::TEXT_INPUT_FLAG_HAS_BEEN_PASSWORD ||
++      text_input_flags_ & ui::TEXT_INPUT_FLAG_HAS_BEEN_CUSTOM_PASSWORD) {
+     password_input_enabler_ =
+         std::make_unique<ui::ScopedPasswordInputEnabler>();
+   }
+diff --git a/ui/views/controls/textfield/textfield_unittest.cc b/ui/views/controls/textfield/textfield_unittest.cc
+index 899f46721073fe83b456835901c2592232f470bd..09a1268f17f81637eb3826f9903d12d6eee6c92d 100644
+--- a/ui/views/controls/textfield/textfield_unittest.cc
++++ b/ui/views/controls/textfield/textfield_unittest.cc
+@@ -38,6 +38,7 @@
+ #include "ui/base/ime/input_method_base.h"
+ #include "ui/base/ime/text_edit_commands.h"
+ #include "ui/base/ime/text_input_client.h"
++#include "ui/base/ime/text_input_flags.h"
+ #include "ui/base/l10n/l10n_util.h"
+ #include "ui/base/metadata/metadata_header_macros.h"
+ #include "ui/base/metadata/metadata_impl_macros.h"
+@@ -5261,6 +5262,7 @@ TEST_F(TextfieldTest, EmojiItem_FieldWithText) {
+ }
+ 
+ #if BUILDFLAG(IS_MAC)
++
+ // Tests to see if the BiDi submenu items are updated correctly when the
+ // textfield's text direction is changed.
+ TEST_F(TextfieldTest, TextServicesContextMenuTextDirectionTest) {
+@@ -5327,6 +5329,45 @@ TEST_F(TextfieldTest, SecurePasswordInput) {
+   textfield_->OnBlur();
+   EXPECT_FALSE(ui::ScopedPasswordInputEnabler::IsPasswordInputEnabled());
+ }
++
++TEST_F(TextfieldTest, SecureHasBeenAPasswordInput) {
++  InitTextfield();
++  ASSERT_FALSE(ui::ScopedPasswordInputEnabler::IsPasswordInputEnabled());
++
++  // Shouldn't enable secure input if it's not a password textfield.
++  textfield_->OnFocus();
++  EXPECT_FALSE(ui::ScopedPasswordInputEnabler::IsPasswordInputEnabled());
++
++  textfield_->SetTextInputFlags(textfield_->GetTextInputFlags() |
++                                ui::TEXT_INPUT_FLAG_HAS_BEEN_PASSWORD);
++
++  // Single matched calls immediately update IsPasswordInputEnabled().
++  textfield_->OnFocus();
++  EXPECT_TRUE(ui::ScopedPasswordInputEnabler::IsPasswordInputEnabled());
++
++  textfield_->OnBlur();
++  EXPECT_FALSE(ui::ScopedPasswordInputEnabler::IsPasswordInputEnabled());
++}
++
++TEST_F(TextfieldTest, SecureHasBeenACustomPasswordInput) {
++  InitTextfield();
++  ASSERT_FALSE(ui::ScopedPasswordInputEnabler::IsPasswordInputEnabled());
++
++  // Shouldn't enable secure input if it's not a password textfield.
++  textfield_->OnFocus();
++  EXPECT_FALSE(ui::ScopedPasswordInputEnabler::IsPasswordInputEnabled());
++
++  textfield_->SetTextInputFlags(textfield_->GetTextInputFlags() |
++                                ui::TEXT_INPUT_FLAG_HAS_BEEN_CUSTOM_PASSWORD);
++
++  // Single matched calls immediately update IsPasswordInputEnabled().
++  textfield_->OnFocus();
++  EXPECT_TRUE(ui::ScopedPasswordInputEnabler::IsPasswordInputEnabled());
++
++  textfield_->OnBlur();
++  EXPECT_FALSE(ui::ScopedPasswordInputEnabler::IsPasswordInputEnabled());
++}
++
+ #endif  // BUILDFLAG(IS_MAC)
+ 
+ TEST_F(TextfieldTest, AccessibilitySelectionEvents) {
+diff --git a/ui/views/controls/views_text_services_context_menu_mac.mm b/ui/views/controls/views_text_services_context_menu_mac.mm
+index 155dc288c6d3ad3e63a6f754a4cc0eba1450c512..026274583e4932a5036ddfb987dbf3499d9793e8 100644
+--- a/ui/views/controls/views_text_services_context_menu_mac.mm
++++ b/ui/views/controls/views_text_services_context_menu_mac.mm
+@@ -6,6 +6,7 @@
+ 
+ #import <Cocoa/Cocoa.h>
+ 
++#include "ui/base/ime/text_input_flags.h"
+ #include "ui/base/l10n/l10n_util.h"
+ #include "ui/base/resource/resource_bundle.h"
+ #include "ui/gfx/decorated_text.h"
+@@ -113,9 +114,16 @@ bool IsTextDirectionChecked(
+ }
+ 
+ std::u16string_view ViewsTextServicesContextMenuMac::GetSelectedText() const {
+-  return (client()->GetTextInputType() == ui::TEXT_INPUT_TYPE_PASSWORD)
+-             ? std::u16string_view()
+-             : client()->GetSelectedText();
++  // Do not allow sensitive data (e.g. password fields) to escape via external
++  // services.
++  if (client()->GetTextInputType() == ui::TEXT_INPUT_TYPE_PASSWORD ||
++      client()->GetTextInputFlags() & ui::TEXT_INPUT_FLAG_HAS_BEEN_PASSWORD ||
++      client()->GetTextInputFlags() &
++          ui::TEXT_INPUT_FLAG_HAS_BEEN_CUSTOM_PASSWORD) {
++    return {};
++  }
++
++  return client()->GetSelectedText();
+ }
+ 
+ bool ViewsTextServicesContextMenuMac::IsTextDirectionEnabled(
