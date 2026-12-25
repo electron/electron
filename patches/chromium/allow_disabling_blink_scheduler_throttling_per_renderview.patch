@@ -6,10 +6,10 @@ Subject: allow disabling blink scheduler throttling per RenderView
 This allows us to disable throttling for hidden windows.
 
 diff --git a/content/browser/renderer_host/navigation_controller_impl_unittest.cc b/content/browser/renderer_host/navigation_controller_impl_unittest.cc
-index 5eb5253cf5cc99b5d2339f4ed4711aa422ab7a3c..cd970b10833a8846e586ea936979504f12284e75 100644
+index a63ceac4c338a412a9c67563c03a12417bc51489..407003317bdfcc2f5d9b6dcb35f139f037ad7e9a 100644
 --- a/content/browser/renderer_host/navigation_controller_impl_unittest.cc
 +++ b/content/browser/renderer_host/navigation_controller_impl_unittest.cc
-@@ -166,6 +166,12 @@ class MockPageBroadcast : public blink::mojom::PageBroadcast {
+@@ -171,6 +171,12 @@ class MockPageBroadcast : public blink::mojom::PageBroadcast {
  
    MOCK_METHOD(void, UpgradePrerenderUntilScriptToFullPrerender, (), (override));
  

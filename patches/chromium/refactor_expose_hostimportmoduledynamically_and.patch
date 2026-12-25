@@ -7,7 +7,7 @@ Subject: refactor: expose HostImportModuleDynamically and
 This is so that Electron can blend Blink's and Node's implementations of these isolate handlers.
 
 diff --git a/third_party/blink/renderer/bindings/core/v8/v8_initializer.cc b/third_party/blink/renderer/bindings/core/v8/v8_initializer.cc
-index d7ab1df8c696c8651db3f69af67f8491b0e328b0..2532129498d227cdfd5b511a0f4d86d3b80d293f 100644
+index 447c007abab2e8c3159eb719c941fca074367280..7cfedb7d927e80acbe5ad8172eaf70b6b11a434f 100644
 --- a/third_party/blink/renderer/bindings/core/v8/v8_initializer.cc
 +++ b/third_party/blink/renderer/bindings/core/v8/v8_initializer.cc
 @@ -664,8 +664,9 @@ bool WasmCustomDescriptorsEnabledCallback(v8::Local<v8::Context> context) {

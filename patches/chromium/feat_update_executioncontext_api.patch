@@ -34,7 +34,7 @@ return the root initiator ExecutionContext).
 Pending upstream crbug.
 
 diff --git a/third_party/blink/renderer/bindings/core/v8/v8_initializer.cc b/third_party/blink/renderer/bindings/core/v8/v8_initializer.cc
-index 2532129498d227cdfd5b511a0f4d86d3b80d293f..4eacba9cff34453a1af4f1fda38126b5f289a14d 100644
+index 7cfedb7d927e80acbe5ad8172eaf70b6b11a434f..e4a07156a2342f98c77e4e24b38692870c087a66 100644
 --- a/third_party/blink/renderer/bindings/core/v8/v8_initializer.cc
 +++ b/third_party/blink/renderer/bindings/core/v8/v8_initializer.cc
 @@ -380,10 +380,7 @@ static void PromiseRejectHandlerInWorker(v8::PromiseRejectMessage data) {

@@ -95,7 +95,7 @@ index bbea50936d0f398d370680e4698c8c0bcfecfeb2..5682ce6772b75a9058c0d3c8a54fae02
  
  void LocalFrame::SetEvictCachedSessionStorageOnFreezeOrUnload() {
 diff --git a/third_party/blink/renderer/core/frame/local_frame.h b/third_party/blink/renderer/core/frame/local_frame.h
-index 48e6927e43c1ce71a0d2bd464dd6ef665e8ef4e3..197d5f894f28c00b97cd704cb5b12f5327b83abb 100644
+index f816429ea73c8e6437bde71ece25a88e5d9d000c..8f35160659d1f652ad7524d4929e0b04fb46e7b7 100644
 --- a/third_party/blink/renderer/core/frame/local_frame.h
 +++ b/third_party/blink/renderer/core/frame/local_frame.h
 @@ -890,6 +890,7 @@ class CORE_EXPORT LocalFrame final
@@ -354,7 +354,7 @@ index 10ceb10025679990c61e38270c3cd4dc762ddbe3..f4d5c86c52556ec5377892a6311a23db
  
  bool WebLocalFrameImpl::IsInspectorConnected() {
 diff --git a/third_party/blink/renderer/core/frame/web_local_frame_impl.h b/third_party/blink/renderer/core/frame/web_local_frame_impl.h
-index 493b16575343b59588228f94ed56dcae0ba35557..a8771c657836de534476c230d807e0c6d40642ad 100644
+index 0c1dd53834a76778a7600ffd670c8a54e48b3bc2..af1815f94fcc88f31abeec5ad6b079c85c301aac 100644
 --- a/third_party/blink/renderer/core/frame/web_local_frame_impl.h
 +++ b/third_party/blink/renderer/core/frame/web_local_frame_impl.h
 @@ -206,6 +206,7 @@ class CORE_EXPORT WebLocalFrameImpl final

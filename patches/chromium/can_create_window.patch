@@ -12,7 +12,7 @@ that the new window is created in its own BrowsingInstance (and process).
 TODO(loc): this patch is currently broken.
 
 diff --git a/content/browser/renderer_host/render_frame_host_impl.cc b/content/browser/renderer_host/render_frame_host_impl.cc
-index 20362e12ae7e9a15af1173e4e537f196f21b70ef..27a76dfd21f3ea7505b829b7b953e62f6f368f2d 100644
+index df221e74d8025c8621aebeedd487ef89c24d271b..d1004e696907746310aed83b8eebdeb93e167358 100644
 --- a/content/browser/renderer_host/render_frame_host_impl.cc
 +++ b/content/browser/renderer_host/render_frame_host_impl.cc
 @@ -11203,8 +11203,9 @@ void RenderFrameHostImpl::CreateNewWindow(

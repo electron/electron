@@ -58,7 +58,7 @@ system font by checking if it's kCTFontPriorityAttribute is set to
 system priority.
 
 diff --git a/base/BUILD.gn b/base/BUILD.gn
-index a2e8abfe2f6f7ea2de4d482894da528ff9435f50..f73996063667f7a7cab3d0faea0b9a6a1ca82441 100644
+index 6074e0da9959325eb431aeec3669830e1b36431e..28c34d3c2ce10649dc80f4bae5ac5c547d7dacb1 100644
 --- a/base/BUILD.gn
 +++ b/base/BUILD.gn
 @@ -1171,6 +1171,7 @@ _base = {

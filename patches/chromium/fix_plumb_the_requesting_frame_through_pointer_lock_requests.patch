@@ -327,7 +327,7 @@ index 4fbd31efa77863c1f665aa6fd1d2efc7c4a7400e..14c922a21ed0acc7f31945d331a826a6
    }
  }
 diff --git a/third_party/blink/renderer/core/frame/web_frame_widget_impl.h b/third_party/blink/renderer/core/frame/web_frame_widget_impl.h
-index f2e605fd92d4f789faa2f4a0a8f2cb1294a86afa..4a7e51511bc49f698d03957f85e9a0c17c174581 100644
+index b69a9e3b33502c4cf70fa54a35a94c9a36df1c34..7eaa9d3df567b484d95292e72bdb8b4c7f2677e0 100644
 --- a/third_party/blink/renderer/core/frame/web_frame_widget_impl.h
 +++ b/third_party/blink/renderer/core/frame/web_frame_widget_impl.h
 @@ -344,6 +344,7 @@ class CORE_EXPORT WebFrameWidgetImpl
