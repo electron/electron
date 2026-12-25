@@ -50,7 +50,7 @@ diff --git a/content/app_shim_remote_cocoa/render_widget_host_view_cocoa.mm b/co
 index b0133191282ba943841cbf3658f64cacc2f4ba88..6f93398ac2ce66dd0ff395d6dd729242ad612561 100644
 --- a/content/app_shim_remote_cocoa/render_widget_host_view_cocoa.mm
 +++ b/content/app_shim_remote_cocoa/render_widget_host_view_cocoa.mm
-@@ -249,6 +249,7 @@ void ExtractUnderlines(NSAttributedString* string,
+@@ -249,6 +249,7 @@ - (void)requestTextSubstitutions;
  - (void)didGetRect:(const std::optional<gfx::Rect>&)rect
      forTextCheckingResult:(NSTextCheckingResult*)result;
  - (BOOL)isPendingCorrectionTextUnchanged;
@@ -58,7 +58,7 @@ index b0133191282ba943841cbf3658f64cacc2f4ba88..6f93398ac2ce66dd0ff395d6dd729242
  - (void)requestTextSuggestions;
  - (void)sendWindowFrameInScreenToHost;
  - (bool)hostIsDisconnected;
-@@ -703,9 +704,7 @@ static NSWindow* __weak _deferredResignKeyWindow;
+@@ -703,9 +704,7 @@ - (void)requestTextSuggestions {
    }
    [touchBarItem
        updateWithInsertionPointVisibility:_textSelectionRange.is_empty()];
@@ -69,7 +69,7 @@ index b0133191282ba943841cbf3658f64cacc2f4ba88..6f93398ac2ce66dd0ff395d6dd729242
      return;
    }
    if (!touchBarItem.candidateListVisible) {
-@@ -749,7 +748,7 @@ static NSWindow* __weak _deferredResignKeyWindow;
+@@ -749,7 +748,7 @@ - (NSTextCheckingType)allowedTextCheckingTypes {
    if (_textInputType == ui::TEXT_INPUT_TYPE_NONE) {
      return 0;
    }
@@ -78,7 +78,7 @@ index b0133191282ba943841cbf3658f64cacc2f4ba88..6f93398ac2ce66dd0ff395d6dd729242
      return 0;
    }
    if (_textInputFlags & ui::TEXT_INPUT_FLAG_AUTOCORRECT_OFF) {
-@@ -780,13 +779,21 @@ static NSWindow* __weak _deferredResignKeyWindow;
+@@ -780,13 +779,21 @@ - (void)orderFrontSubstitutionsPanel:(id)sender {
    [NSSpellChecker.sharedSpellChecker.substitutionsPanel orderFront:sender];
  }
  
@@ -103,7 +103,7 @@ index b0133191282ba943841cbf3658f64cacc2f4ba88..6f93398ac2ce66dd0ff395d6dd729242
      return NO;
    }
  
-@@ -3256,7 +3263,9 @@ extern NSString* NSTextInputReplacementRangeAttributeName;
+@@ -3256,7 +3263,9 @@ - (id)validRequestorForSendType:(NSString*)sendType
    UTType* acceptUTType = ui::UTTypeForServicesType(returnType);
  
    const BOOL canSendText = [sendUTType isEqual:UTTypeUTF8PlainText] &&
@@ -114,7 +114,7 @@ index b0133191282ba943841cbf3658f64cacc2f4ba88..6f93398ac2ce66dd0ff395d6dd729242
    const BOOL canAcceptText = [acceptUTType isEqual:UTTypeUTF8PlainText] &&
                               _textInputType != ui::TEXT_INPUT_TYPE_NONE;
  
-@@ -3359,8 +3368,7 @@ extern NSString* NSTextInputReplacementRangeAttributeName;
+@@ -3359,8 +3368,7 @@ - (BOOL)isHandlingKeyDown {
  // Supporting application services
  //
  
@@ -124,7 +124,7 @@ index b0133191282ba943841cbf3658f64cacc2f4ba88..6f93398ac2ce66dd0ff395d6dd729242
  @end
  
  @implementation RenderWidgetHostViewCocoa (NSServicesRequests)
-@@ -3370,9 +3378,11 @@ extern NSString* NSTextInputReplacementRangeAttributeName;
+@@ -3370,9 +3378,11 @@ - (BOOL)writeSelectionToPasteboard:(NSPasteboard*)pboard types:(NSArray*)types {
  
    bool wasAbleToWriteAtLeastOneType = false;
  
@@ -345,7 +345,7 @@ diff --git a/content/browser/renderer_host/render_widget_host_view_ios_uiview.mm
 index 122735282a3cf01f936a2943cc8432c66ad6009e..669ab16735a61c74027e603c844d2e5d78eb73ec 100644
 --- a/content/browser/renderer_host/render_widget_host_view_ios_uiview.mm
 +++ b/content/browser/renderer_host/render_widget_host_view_ios_uiview.mm
-@@ -522,7 +522,8 @@ NSString* const kDoneAccessoryImageName = @"checkmark";
+@@ -522,7 +522,8 @@ - (NSString*)markedText {
  
  - (NSString*)selectedText {
    auto* selection = [self textSelection];
@@ -359,7 +359,7 @@ diff --git a/content/browser/renderer_host/render_widget_host_view_mac.mm b/cont
 index 8ed6a7caa3ce5e1f2139ffb4de8841c7f5bcf1cf..721474aa878426fcf97bcd618e0a4f0cffe46f7a 100644
 --- a/content/browser/renderer_host/render_widget_host_view_mac.mm
 +++ b/content/browser/renderer_host/render_widget_host_view_mac.mm
-@@ -904,8 +904,11 @@ void RenderWidgetHostViewMac::OnTextSelectionChanged(
+@@ -904,8 +904,11 @@ void SendVisibleTimeRequestToDelegatedFrameHost(
    if (!selection)
      return;
  
@@ -373,7 +373,7 @@ index 8ed6a7caa3ce5e1f2139ffb4de8841c7f5bcf1cf..721474aa878426fcf97bcd618e0a4f0c
  }
  
  void RenderWidgetHostViewMac::OnGestureEvent(
-@@ -1159,7 +1162,9 @@ void RenderWidgetHostViewMac::GetPageTextForSpeech(SpeechCallback callback) {
+@@ -1159,7 +1162,9 @@ void CombineTextNodesAndMakeCallback(SpeechCallback callback,
  void RenderWidgetHostViewMac::SpeakSelection() {
    const TextInputManager::TextSelection* selection = GetTextSelection();
    if (selection && !selection->selected_text().empty()) {
@@ -384,7 +384,7 @@ index 8ed6a7caa3ce5e1f2139ffb4de8841c7f5bcf1cf..721474aa878426fcf97bcd618e0a4f0c
      return;
    }
  
-@@ -2785,6 +2790,9 @@ void RenderWidgetHostViewMac::OnGotStringForDictionaryOverlay(
+@@ -2785,6 +2790,9 @@ void CombineTextNodesAndMakeCallback(SpeechCallback callback,
      // selected.
      // https://crbug.com/830906
      if (auto* selection = GetTextSelection()) {
@@ -398,7 +398,7 @@ diff --git a/content/browser/renderer_host/render_widget_host_view_mac_unittest.
 index 2044a9515f68e84cfecb2a35bce8d88b331257e5..8bec82a12799a6483b87a56258fd1780b64ddac6 100644
 --- a/content/browser/renderer_host/render_widget_host_view_mac_unittest.mm
 +++ b/content/browser/renderer_host/render_widget_host_view_mac_unittest.mm
-@@ -2631,6 +2631,53 @@ TEST_F(InputMethodMacTest, SecureHasBeenAPasswordInput) {
+@@ -2631,6 +2631,53 @@ void SetTextInputType(RenderWidgetHostViewBase* view,
    EXPECT_FALSE(ui::ScopedPasswordInputEnabler::IsPasswordInputEnabled());
  }
  
