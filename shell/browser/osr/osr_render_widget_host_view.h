@@ -124,8 +124,6 @@ class OffScreenRenderWidgetHostView
                    const gfx::Rect& anchor_rect) override;
   void UpdateCursor(const ui::Cursor&) override {}
   void SetIsLoading(bool is_loading) override {}
-  void TextInputStateChanged(const ui::mojom::TextInputState& params) override {
-  }
   void ImeCancelComposition() override {}
   void RenderProcessGone() override;
   void ShowWithVisibility(content::PageVisibilityState page_visibility) final;
