@@ -1,0 +1,857 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Aman Verma <amanvr@google.com>
+Date: Mon, 7 Dec 2026 14:19:49 -0800
+Subject: [content] Mask password selection text in TextInputManager
+
+The renderer sends selected text via TextSelectionChanged(), which the
+browser caches unmasked in TextInputManager. Only WebContentsObserver
+broadcasts suppress password selections, exposing selected passwords to
+Find-in-Page, the Linux selection clipboard, macOS services, and
+observers when another frame holds active_view_.
+
+Fix this in TextInputManager and its selection consumers:
+- Record whether each view is in a password field on its own ViewState
+  (rather than checking active_view_'s TextInputState).
+- Mask cached password selections with same-length bullets (U+2022)
+  instead of clearing them to empty, so selection range and IME length
+  bookkeeping keep working. If password state arrives after a selection
+  update, mask the cached text and re-notify observers.
+- Gate WebContentsObserver broadcasts, GetSelectedText(), and platform
+  selection consumers (Aura, Android, macOS/Cocoa, iOS) to omit masked
+  text, and use GetSelectedTextLength() where only the length is needed.
+
+A follow-up CL masks password selections in the renderer so unmasked
+text never leaves the renderer when TextSelectionChanged() arrives
+before TextInputStateChanged() or for non-editable password fields.
+
+Electron: adapted for M156: this branch predates the TextInputManager
+per-view ViewState refactor, so the password-like state is tracked in a
+new password_like_map_ alongside the other per-view maps (initialized in
+Register(), erased in Unregister()) instead of ViewState::is_password_like.
+TextInputManager::IsPasswordLike() is added here since it does not exist
+yet. The EditContext and SyncActiveViewWithFocus related context is
+dropped, the masked-selection re-notify in the early-return path runs
+after Electron's NotifyFocusedInputElementChanged() call, the Aura
+selection clipboard check is applied inline in OnTextSelectionChanged(),
+and the tests are adapted to this branch's helpers (3-argument
+TextSelectionChanged() mojo call, existing clipboard test pattern).
+
+Bug: 585335923, 513787983
+Change-Id: I417d9cf2a3b06d045d43458f8b296592de591f7d
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8888135
+Reviewed-by: Dave Tapuska <dtapuska@chromium.org>
+Commit-Queue: Dave Tapuska <dtapuska@chromium.org>
+Auto-Submit: Aman Verma <amanvr@google.com>
+Cr-Commit-Position: refs/heads/main@{#1764912}
+
+diff --git a/content/app_shim_remote_cocoa/render_widget_host_view_cocoa.h b/content/app_shim_remote_cocoa/render_widget_host_view_cocoa.h
+index 679c80ebaf4a0eff7d92adff553a8ec9256665f2..16792a562ff33f0f63e1ca49bba044b59f9725ef 100644
+--- a/content/app_shim_remote_cocoa/render_widget_host_view_cocoa.h
++++ b/content/app_shim_remote_cocoa/render_widget_host_view_cocoa.h
+@@ -54,7 +54,8 @@ CONTENT_EXPORT
+                        RenderWidgetHostNSViewHostOwner,
+                        NSCandidateListTouchBarItemDelegate,
+                        NSTextInputClient,
+-                       NSAccessibility>
++                       NSAccessibility,
++                       NSServicesMenuRequestor>
+ 
+ @property(nonatomic, assign) NSRange markedRange;
+ @property(nonatomic, assign) ui::TextInputType textInputType;
+diff --git a/content/app_shim_remote_cocoa/render_widget_host_view_cocoa.mm b/content/app_shim_remote_cocoa/render_widget_host_view_cocoa.mm
+index 77fc1fa30ac336e9d354dee540b3fe753068e9e7..803bb83bd6cadae67f71efe239b6b9ac9bb30870 100644
+--- a/content/app_shim_remote_cocoa/render_widget_host_view_cocoa.mm
++++ b/content/app_shim_remote_cocoa/render_widget_host_view_cocoa.mm
+@@ -227,6 +227,7 @@ - (void)windowDidBecomeKey:(NSNotification*)notification;
+ - (void)windowDidResignKey:(NSNotification*)notification;
+ - (void)sendViewBoundsInWindowToHost;
+ - (void)requestTextSubstitutions;
++- (BOOL)isPasswordLike;
+ - (void)requestTextSuggestions;
+ - (void)sendWindowFrameInScreenToHost;
+ - (bool)hostIsDisconnected;
+@@ -627,9 +628,7 @@ - (void)requestTextSuggestions {
+   }
+   [touchBarItem
+       updateWithInsertionPointVisibility:_textSelectionRange.is_empty()];
+-  if (_textInputType == ui::TEXT_INPUT_TYPE_PASSWORD ||
+-      _textInputFlags & ui::TEXT_INPUT_FLAG_HAS_BEEN_PASSWORD ||
+-      _textInputFlags & ui::TEXT_INPUT_FLAG_HAS_BEEN_CUSTOM_PASSWORD) {
++  if ([self isPasswordLike]) {
+     return;
+   }
+   if (!touchBarItem.candidateListVisible) {
+@@ -673,7 +672,7 @@ - (NSTextCheckingType)allowedTextCheckingTypes {
+   if (_textInputType == ui::TEXT_INPUT_TYPE_NONE) {
+     return 0;
+   }
+-  if (_textInputType == ui::TEXT_INPUT_TYPE_PASSWORD) {
++  if ([self isPasswordLike]) {
+     return 0;
+   }
+   if (_textInputFlags & ui::TEXT_INPUT_FLAG_AUTOCORRECT_OFF) {
+@@ -704,13 +703,21 @@ - (void)orderFrontSubstitutionsPanel:(id)sender {
+   [NSSpellChecker.sharedSpellChecker.substitutionsPanel orderFront:sender];
+ }
+ 
++- (BOOL)isPasswordLike {
++  return _textInputType == ui::TEXT_INPUT_TYPE_PASSWORD ||
++         (_textInputFlags & (ui::TEXT_INPUT_FLAG_HAS_BEEN_PASSWORD |
++                             ui::TEXT_INPUT_FLAG_HAS_BEEN_CUSTOM_PASSWORD)) !=
++             0;
++}
++
+ - (bool)canTransformText {
+   if (_textInputType == ui::TEXT_INPUT_TYPE_NONE) {
+     return NO;
+   }
+-  if (_textInputType == ui::TEXT_INPUT_TYPE_PASSWORD ||
+-      _textInputFlags & ui::TEXT_INPUT_FLAG_HAS_BEEN_PASSWORD ||
+-      _textInputFlags & ui::TEXT_INPUT_FLAG_HAS_BEEN_CUSTOM_PASSWORD) {
++  if ([self isPasswordLike]) {
++    return NO;
++  }
++  if (!_textSelectionRange.is_empty() && [self selectedText].empty()) {
+     return NO;
+   }
+ 
+@@ -3044,7 +3051,9 @@ - (id)validRequestorForSendType:(NSString*)sendType
+   UTType* acceptUTType = ui::UTTypeForServicesType(returnType);
+ 
+   const BOOL canSendText = [sendUTType isEqual:UTTypeUTF8PlainText] &&
+-                           !_textSelectionRange.is_empty();
++                           !_textSelectionRange.is_empty() &&
++                           ![self isPasswordLike] &&
++                           ![self selectedText].empty();
+   const BOOL canAcceptText = [acceptUTType isEqual:UTTypeUTF8PlainText] &&
+                              _textInputType != ui::TEXT_INPUT_TYPE_NONE;
+ 
+@@ -3144,8 +3153,7 @@ - (BOOL)isHandlingKeyDown {
+ // Supporting application services
+ //
+ 
+-@interface RenderWidgetHostViewCocoa (
+-    NSServicesRequests)<NSServicesMenuRequestor>
++@interface RenderWidgetHostViewCocoa (NSServicesRequests)
+ @end
+ 
+ @implementation RenderWidgetHostViewCocoa (NSServicesRequests)
+@@ -3155,9 +3163,11 @@ - (BOOL)writeSelectionToPasteboard:(NSPasteboard*)pboard types:(NSArray*)types {
+ 
+   bool wasAbleToWriteAtLeastOneType = false;
+ 
++  const std::u16string selected_text = [self selectedText];
+   if ([typeSet containsObject:UTTypeUTF8PlainText] &&
+-      !_textSelectionRange.is_empty()) {
+-    NSString* text = base::SysUTF16ToNSString([self selectedText]);
++      !_textSelectionRange.is_empty() && ![self isPasswordLike] &&
++      !selected_text.empty()) {
++    NSString* text = base::SysUTF16ToNSString(selected_text);
+     wasAbleToWriteAtLeastOneType |= [pboard writeObjects:@[ text ]];
+   }
+ 
+diff --git a/content/browser/android/selection/selection_popup_controller.cc b/content/browser/android/selection/selection_popup_controller.cc
+index 1fe7b36e690fa354246e27e3b3b69deda9793e92..f9b47ae08561a9c09789afe44dc33bd289843864 100644
+--- a/content/browser/android/selection/selection_popup_controller.cc
++++ b/content/browser/android/selection/selection_popup_controller.cc
+@@ -22,7 +22,6 @@
+ #include "third_party/blink/public/common/context_menu_data/edit_flags.h"
+ #include "third_party/blink/public/mojom/context_menu/context_menu.mojom.h"
+ #include "third_party/blink/public/mojom/input/input_handler.mojom.h"
+-#include "ui/base/ime/text_input_flags.h"
+ #include "ui/base/models/menu_model.h"
+ #include "ui/base/mojom/menu_source_type.mojom.h"
+ #include "ui/gfx/android/android_surface_control_compat.h"
+@@ -304,14 +303,12 @@ bool SelectionPopupController::ShowSelectionMenu(
+       !!(params.edit_flags & blink::ContextMenuDataEditFlags::kCanEditRichly);
+   bool is_password_type =
+       params.form_control_type == blink::mojom::FormControlType::kInputPassword;
+-  if (rwhva_) {
+-    TextInputManager* text_input_manager = rwhva_->GetTextInputManager();
+-    if (text_input_manager) {
+-      const ui::mojom::TextInputState* state =
+-          text_input_manager->GetTextInputState();
+-      if (state &&
+-          (state->flags & (ui::TEXT_INPUT_FLAG_HAS_BEEN_PASSWORD |
+-                           ui::TEXT_INPUT_FLAG_HAS_BEEN_CUSTOM_PASSWORD))) {
++  if (!is_password_type && rwhva_) {
++    if (TextInputManager* text_input_manager = rwhva_->GetTextInputManager()) {
++      auto* view =
++          static_cast<RenderWidgetHostViewBase*>(render_frame_host->GetView());
++      if (text_input_manager->IsViewPasswordLike(view) ||
++          text_input_manager->IsViewSelectionMasked(view)) {
+         is_password_type = true;
+       }
+     }
+diff --git a/content/browser/renderer_host/input/touch_selection_controller_client_aura.cc b/content/browser/renderer_host/input/touch_selection_controller_client_aura.cc
+index 70c8e825b3226bfc9c0704d983dc2b9c1036a22e..57de1f8d562aae0b93ca1ef093726fb524180103 100644
+--- a/content/browser/renderer_host/input/touch_selection_controller_client_aura.cc
++++ b/content/browser/renderer_host/input/touch_selection_controller_client_aura.cc
+@@ -582,7 +582,8 @@ bool TouchSelectionControllerClientAura::IsCommandIdEnabled(
+   }
+   bool editable = rwhva_->GetTextInputType() != ui::TEXT_INPUT_TYPE_NONE;
+   bool readable = rwhva_->GetTextInputType() != ui::TEXT_INPUT_TYPE_PASSWORD;
+-  bool has_selection = !rwhva_->GetSelectedText().empty();
++  // Use the length, which also counts a masked password selection.
++  bool has_selection = rwhva_->GetSelectedTextLength() > 0;
+   switch (command_id) {
+     case std::to_underlying(ui::TouchEditable::MenuCommands::kCut):
+       return editable && readable && has_selection;
+@@ -594,7 +595,7 @@ bool TouchSelectionControllerClientAura::IsCommandIdEnabled(
+     case std::to_underlying(ui::TouchEditable::MenuCommands::kSelectAll): {
+       gfx::Range text_range;
+       if (rwhva_->GetTextRange(&text_range)) {
+-        return text_range.length() > rwhva_->GetSelectedText().length();
++        return text_range.length() > rwhva_->GetSelectedTextLength();
+       }
+       return true;
+     }
+diff --git a/content/browser/renderer_host/input/touch_selection_controller_client_child_frame.cc b/content/browser/renderer_host/input/touch_selection_controller_client_child_frame.cc
+index f21c7af3a3c2784534046cdb19993b0376e042f1..76c4665f69ebd0cb87f5b852a3f92239f5830001 100644
+--- a/content/browser/renderer_host/input/touch_selection_controller_client_child_frame.cc
++++ b/content/browser/renderer_host/input/touch_selection_controller_client_child_frame.cc
+@@ -237,7 +237,8 @@ bool TouchSelectionControllerClientChildFrame::IsCommandIdEnabled(
+     bool can_paste) const {
+   bool editable = rwhv_->GetTextInputType() != ui::TEXT_INPUT_TYPE_NONE;
+   bool readable = rwhv_->GetTextInputType() != ui::TEXT_INPUT_TYPE_PASSWORD;
+-  bool has_selection = !rwhv_->GetSelectedText().empty();
++  // Use the length, which also counts a masked password selection.
++  bool has_selection = rwhv_->GetSelectedTextLength() > 0;
+   switch (command_id) {
+     case std::to_underlying(ui::TouchEditable::MenuCommands::kCut):
+       return editable && readable && has_selection;
+@@ -249,7 +250,7 @@ bool TouchSelectionControllerClientChildFrame::IsCommandIdEnabled(
+     case std::to_underlying(ui::TouchEditable::MenuCommands::kSelectAll): {
+       gfx::Range text_range;
+       if (rwhv_->GetTextRange(&text_range)) {
+-        return text_range.length() > rwhv_->GetSelectedText().length();
++        return text_range.length() > rwhv_->GetSelectedTextLength();
+       }
+       return true;
+     }
+diff --git a/content/browser/renderer_host/render_frame_host_impl.cc b/content/browser/renderer_host/render_frame_host_impl.cc
+index 9dda6630167e9f3eeb5c39b891e38fb2aca5c670..54108dab05ff970a434ec6eebe54b5e3a22dacdf 100644
+--- a/content/browser/renderer_host/render_frame_host_impl.cc
++++ b/content/browser/renderer_host/render_frame_host_impl.cc
+@@ -9866,17 +9866,12 @@ void RenderFrameHostImpl::TextSelectionChanged(const std::u16string& text,
+     }
+   }
+ 
+-  // Don't broadcast password selections.
++  // Don't broadcast password selections. Check the sending view's state rather
++  // than the active view, which another frame can change.
+   bool is_password = false;
+   if (auto* view = GetView()) {
+     if (auto* text_input_manager = view->GetTextInputManager()) {
+-      if (const ui::mojom::TextInputState* state =
+-              text_input_manager->GetTextInputState()) {
+-        is_password =
+-            state->type == ui::TEXT_INPUT_TYPE_PASSWORD ||
+-            (state->flags & ui::TEXT_INPUT_FLAG_HAS_BEEN_PASSWORD) ||
+-            (state->flags & ui::TEXT_INPUT_FLAG_HAS_BEEN_CUSTOM_PASSWORD);
+-      }
++      is_password = text_input_manager->IsViewPasswordLike(view);
+     }
+   }
+ 
+diff --git a/content/browser/renderer_host/render_widget_host_view_aura.cc b/content/browser/renderer_host/render_widget_host_view_aura.cc
+index 817958e6174a1b1cec05175145fc7190b8bc0fea..b53adf27bfbf323b82307602fa082eef449cb326 100644
+--- a/content/browser/renderer_host/render_widget_host_view_aura.cc
++++ b/content/browser/renderer_host/render_widget_host_view_aura.cc
+@@ -3818,7 +3818,9 @@ void RenderWidgetHostViewAura::OnTextSelectionChanged(
+           ui::ClipboardBuffer::kSelection)) {
+     const TextInputManager::TextSelection* selection =
+         GetTextInputManager()->GetTextSelection(focused_view);
+-    if (selection->selected_text().length()) {
++    // Don't publish the text of a password-like selection.
++    if (selection && !selection->is_masked() &&
++        selection->selected_text().length()) {
+       // Set the ClipboardBuffer::kSelection to the ui::Clipboard.
+       ui::ScopedClipboardWriter clipboard_writer(
+           ui::ClipboardBuffer::kSelection);
+diff --git a/content/browser/renderer_host/render_widget_host_view_aura_unittest.cc b/content/browser/renderer_host/render_widget_host_view_aura_unittest.cc
+index ff99911994870791fd2a53346a9a8267c251972d..256a09b6016811a437dfd643d7b6c3c68a5b679c 100644
+--- a/content/browser/renderer_host/render_widget_host_view_aura_unittest.cc
++++ b/content/browser/renderer_host/render_widget_host_view_aura_unittest.cc
+@@ -6850,6 +6850,30 @@ TEST_F(InputMethodStateAuraTest, SelectedTextCopiedToClipboard) {
+   }
+ }
+ 
++// Verifies that a password-like selection is not written to the selection
++// clipboard.
++TEST_F(InputMethodStateAuraTest, PasswordSelectionNotCopiedToClipboard) {
++  if (!ui::Clipboard::IsSupportedClipboardBuffer(
++          ui::ClipboardBuffer::kSelection)) {
++    return;
++  }
++
++  ui::Clipboard* clipboard = ui::Clipboard::GetForCurrentThread();
++  ASSERT_TRUE(clipboard);
++  clipboard->Clear(ui::ClipboardBuffer::kSelection);
++  render_widget_host_delegate()->set_focused_widget(
++      RenderWidgetHostImpl::From(views_[0]->GetRenderWidgetHost()));
++
++  ui::mojom::TextInputState password_state;
++  password_state.type = ui::TEXT_INPUT_TYPE_PASSWORD;
++  views_[0]->TextInputStateChanged(password_state);
++  views_[0]->SelectionChanged(u"secret", 0U, gfx::Range(0, 6));
++  EXPECT_TRUE(ui::clipboard_test_util::ReadText(clipboard,
++                                                ui::ClipboardBuffer::kSelection,
++                                                /*data_dst=*/nullptr)
++                  .empty());
++}
++
+ // This test verifies that when any view on the page cancels an ongoing
+ // composition, the RenderWidgetHostViewAura will receive the notification and
+ // the current composition is canceled.
+diff --git a/content/browser/renderer_host/render_widget_host_view_base.cc b/content/browser/renderer_host/render_widget_host_view_base.cc
+index 8d1a8e0dbaf24bb2ef74b997bf8fa0d551a0cb96..4b318a2350e102308834939071a1e8e4d37989c9 100644
+--- a/content/browser/renderer_host/render_widget_host_view_base.cc
++++ b/content/browser/renderer_host/render_widget_host_view_base.cc
+@@ -380,9 +380,27 @@ RenderWidgetHostViewBase::CreateVideoCapturer() {
+ }
+ 
+ std::u16string RenderWidgetHostViewBase::GetSelectedText() {
+-  if (!GetTextInputManager())
++  TextInputManager* text_input_manager = GetTextInputManager();
++  if (!text_input_manager) {
+     return std::u16string();
+-  return GetTextInputManager()->GetTextSelection(this)->selected_text();
++  }
++  const TextInputManager::TextSelection* selection =
++      text_input_manager->GetTextSelection(this);
++  // Don't export the text of a password-like selection.
++  if (!selection || selection->is_masked()) {
++    return std::u16string();
++  }
++  return selection->selected_text();
++}
++
++size_t RenderWidgetHostViewBase::GetSelectedTextLength() {
++  TextInputManager* text_input_manager = GetTextInputManager();
++  if (!text_input_manager) {
++    return 0;
++  }
++  const TextInputManager::TextSelection* selection =
++      text_input_manager->GetTextSelection(this);
++  return selection ? selection->selected_text().length() : 0;
+ }
+ 
+ void RenderWidgetHostViewBase::SetBackgroundColor(SkColor color) {
+diff --git a/content/browser/renderer_host/render_widget_host_view_base.h b/content/browser/renderer_host/render_widget_host_view_base.h
+index f76faf468f0a8e19a4e8c908e0232189ba16260f..ddf85d2bed3f1cebb84f671f281aaf2e961edd92 100644
+--- a/content/browser/renderer_host/render_widget_host_view_base.h
++++ b/content/browser/renderer_host/render_widget_host_view_base.h
+@@ -118,6 +118,11 @@ class CONTENT_EXPORT RenderWidgetHostViewBase
+   // Returns the focused RenderWidgetHost inside this |view|'s RWH.
+   RenderWidgetHostImpl* GetFocusedWidget() const;
+ 
++  // Returns the length of this view's selected text. Unlike GetSelectedText(),
++  // this also counts a masked password selection, for UI that only needs to
++  // know whether and how much text is selected.
++  size_t GetSelectedTextLength();
++
+   // Create a platform specific SyntheticGestureTarget implementation that will
+   // be used to inject synthetic input events.
+   virtual std::unique_ptr<SyntheticGestureTarget>
+diff --git a/content/browser/renderer_host/render_widget_host_view_ios_uiview.mm b/content/browser/renderer_host/render_widget_host_view_ios_uiview.mm
+index 5465cc495d014e283ba83010ce4a70d6b3d1ac4c..05b02ad3c5bf3fbd3c0a49a9c0dc25a54e0dc38a 100644
+--- a/content/browser/renderer_host/render_widget_host_view_ios_uiview.mm
++++ b/content/browser/renderer_host/render_widget_host_view_ios_uiview.mm
+@@ -447,7 +447,8 @@ - (NSString*)markedText {
+ 
+ - (NSString*)selectedText {
+   auto* selection = [self textSelection];
+-  if (!selection || !selection->selected_text().length()) {
++  if (!selection || selection->is_masked() ||
++      !selection->selected_text().length()) {
+     return nil;
+   }
+ 
+diff --git a/content/browser/renderer_host/render_widget_host_view_mac.mm b/content/browser/renderer_host/render_widget_host_view_mac.mm
+index fdfb3aa1a775283e048daf8d24b9036af97d9067..cd2619b426e9c3f7ab8f0f86e30eb987534dfa23 100644
+--- a/content/browser/renderer_host/render_widget_host_view_mac.mm
++++ b/content/browser/renderer_host/render_widget_host_view_mac.mm
+@@ -889,8 +889,11 @@ void SendVisibleTimeRequestToDelegatedFrameHost(
+   if (!selection)
+     return;
+ 
+-  ns_view_->SetTextSelection(selection->text(), selection->offset(),
+-                             selection->range());
++  // Omit masked password text so AppKit and app shims never receive it,
++  // while keeping the offset and range intact.
++  ns_view_->SetTextSelection(
++      selection->is_masked() ? std::u16string() : selection->text(),
++      selection->offset(), selection->range());
+ }
+ 
+ void RenderWidgetHostViewMac::OnGestureEvent(
+@@ -1144,7 +1147,9 @@ void CombineTextNodesAndMakeCallback(SpeechCallback callback,
+ void RenderWidgetHostViewMac::SpeakSelection() {
+   const TextInputManager::TextSelection* selection = GetTextSelection();
+   if (selection && !selection->selected_text().empty()) {
+-    ui::TextServicesContextMenu::SpeakText(selection->selected_text());
++    if (!selection->is_masked()) {
++      ui::TextServicesContextMenu::SpeakText(selection->selected_text());
++    }
+     return;
+   }
+ 
+@@ -2710,6 +2715,9 @@ void CombineTextNodesAndMakeCallback(SpeechCallback callback,
+     // selected.
+     // https://crbug.com/830906
+     if (auto* selection = GetTextSelection()) {
++      if (selection->is_masked()) {
++        return;
++      }
+       const std::u16string& selected_text = selection->selected_text();
+       NSString* ns_selected_text = base::SysUTF16ToNSString(selected_text);
+       if ([ns_selected_text length] == 0)
+diff --git a/content/browser/renderer_host/render_widget_host_view_mac_unittest.mm b/content/browser/renderer_host/render_widget_host_view_mac_unittest.mm
+index 88503b63789378d7ffc946c7a639d0d86c522788..ee8939556152c6ebc77b6ead018a560149082480 100644
+--- a/content/browser/renderer_host/render_widget_host_view_mac_unittest.mm
++++ b/content/browser/renderer_host/render_widget_host_view_mac_unittest.mm
+@@ -2382,6 +2382,53 @@ void SetTextInputType(RenderWidgetHostViewBase* view,
+   EXPECT_FALSE(ui::ScopedPasswordInputEnabler::IsPasswordInputEnabled());
+ }
+ 
++TEST_F(InputMethodMacTest, MaskedPasswordSelectionNotExposedToCocoa) {
++  RenderWidgetHostViewCocoa* cocoa_view = tab_GetInProcessNSView();
++  NSArray* types = @[ NSPasteboardTypeString ];
++  auto write_to_pasteboard = [&]() {
++    NSPasteboard* pboard = [NSPasteboard pasteboardWithUniqueName];
++    return [cocoa_view writeSelectionToPasteboard:pboard types:types];
++  };
++
++  // Positive control: normal selection is exposed to Cocoa and Services.
++  SetTextInputType(tab_view(), ui::TEXT_INPUT_TYPE_TEXT);
++  tab_view()->SelectionChanged(u"public", 0, gfx::Range(0, 6));
++  EXPECT_EQ(u"public", [cocoa_view selectedText]);
++  EXPECT_NSEQ(cocoa_view,
++              [cocoa_view validRequestorForSendType:NSPasteboardTypeString
++                                         returnType:nil]);
++  EXPECT_TRUE(write_to_pasteboard());
++
++  // Focused password field: range is preserved, text and Services are blocked.
++  SetTextInputType(tab_view(), ui::TEXT_INPUT_TYPE_PASSWORD);
++  tab_view()->SelectionChanged(u"secret", 0, gfx::Range(0, 6));
++  EXPECT_TRUE([cocoa_view selectedText].empty());
++  EXPECT_NSEQ(NSMakeRange(0, 6), cocoa_view.selectedRange);
++  EXPECT_NSEQ(nil, [cocoa_view validRequestorForSendType:NSPasteboardTypeString
++                                              returnType:nil]);
++  EXPECT_FALSE(write_to_pasteboard());
++
++  // Blurred password field (TEXT_INPUT_TYPE_NONE): remains blocked.
++  SetTextInputType(tab_view(), ui::TEXT_INPUT_TYPE_NONE);
++  EXPECT_TRUE([cocoa_view selectedText].empty());
++  EXPECT_NSEQ(nil, [cocoa_view validRequestorForSendType:NSPasteboardTypeString
++                                              returnType:nil]);
++  EXPECT_FALSE(write_to_pasteboard());
++
++  // Non-active OOPIF masked selection while tab_view() holds active_view_ with
++  // TEXT_INPUT_TYPE_TEXT (so cocoa_view is not password-like).
++  SetTextInputType(child_view_, ui::TEXT_INPUT_TYPE_PASSWORD);
++  SetTextInputType(tab_view(), ui::TEXT_INPUT_TYPE_TEXT);
++  delegate_.set_focused_widget(child_widget_.get());
++  child_view_->SelectionChanged(u"secret", 0, gfx::Range(0, 6));
++  EXPECT_EQ(ui::TEXT_INPUT_TYPE_TEXT, cocoa_view.textInputType);
++  EXPECT_TRUE([cocoa_view selectedText].empty());
++  EXPECT_NSEQ(NSMakeRange(0, 6), cocoa_view.selectedRange);
++  EXPECT_NSEQ(nil, [cocoa_view validRequestorForSendType:NSPasteboardTypeString
++                                              returnType:nil]);
++  EXPECT_FALSE(write_to_pasteboard());
++}
++
+ // This test creates a test view to mimic a child frame's view and verifies that
+ // calling ImeCancelComposition on either the child view or the tab's view will
+ // always lead to a call to cancelComposition on the cocoa view.
+diff --git a/content/browser/renderer_host/text_input_manager.cc b/content/browser/renderer_host/text_input_manager.cc
+index bbdefb893c46b157c57a34c6643c0977482fd8ee..0850eab1d3f5f880214c93b80ddeaf27d358c817 100644
+--- a/content/browser/renderer_host/text_input_manager.cc
++++ b/content/browser/renderer_host/text_input_manager.cc
+@@ -110,6 +110,13 @@ TextInputManager::~TextInputManager() {
+     Unregister(view);
+ }
+ 
++// static
++bool TextInputManager::IsPasswordLike(const ui::mojom::TextInputState& state) {
++  return state.type == ui::TEXT_INPUT_TYPE_PASSWORD ||
++         ((state.flags & (ui::TEXT_INPUT_FLAG_HAS_BEEN_PASSWORD |
++                          ui::TEXT_INPUT_FLAG_HAS_BEEN_CUSTOM_PASSWORD)) != 0);
++}
++
+ RenderWidgetHostImpl* TextInputManager::GetActiveWidget() const {
+   return !!active_view_ ? static_cast<RenderWidgetHostImpl*>(
+                               active_view_->GetRenderWidgetHost())
+@@ -234,6 +241,24 @@ void TextInputManager::UpdateTextInputState(
+     const ui::mojom::TextInputState& text_input_state) {
+   CHECK(IsRegistered(view), base::NotFatalUntil::M153);
+ 
++  // Track password-likeness from |view|'s own updates, before the early return
++  // below and apart from the |active_view_| bookkeeping.
++  const bool is_password_like = IsPasswordLike(text_input_state);
++  password_like_map_[view] = is_password_like;
++  TextSelection& text_selection = text_selection_map_[view];
++  bool notify_masked_selection = false;
++  if (is_password_like && !text_selection.is_masked()) {
++    text_selection.MaskText();
++    notify_masked_selection = text_selection.is_masked();
++  }
++
++  // Observers can run nested message loops (e.g. a third-party IME pumping
++  // messages inside InputMethod::OnTextInputTypeChanged()). Those can destroy
++  // the WebContents, and with it |this|, or unregister |view|. Re-validate
++  // both after every notification below before touching any state.
++  base::WeakPtr<TextInputManager> weak_this = weak_ptr_factory_.GetWeakPtr();
++  base::WeakPtr<RenderWidgetHostViewBase> weak_view = view->GetWeakPtr();
++
+   if (text_input_state.type == ui::TEXT_INPUT_TYPE_NONE &&
+       active_view_ != view) {
+     NotifyFocusedInputElementChanged(active_view_);
+@@ -247,6 +272,11 @@ void TextInputManager::UpdateTextInputState(
+     // NOTE: Android requires state to be returned even when the current state
+     // is/becomes NONE. Otherwise IME may become irresponsive.
+ #if !BUILDFLAG(IS_ANDROID)
++    if (notify_masked_selection && weak_this && weak_view &&
++        IsRegistered(view)) {
++      // Covers a NONE-type state that still carries password flags.
++      NotifyTextSelectionChanged(view);
++    }
+     return;
+ #endif
+   }
+@@ -279,13 +309,6 @@ void TextInputManager::UpdateTextInputState(
+     }
+   }
+ 
+-  // Observers can run nested message loops (e.g. a third-party IME pumping
+-  // messages inside InputMethod::OnTextInputTypeChanged()). Those can destroy
+-  // the WebContents, and with it |this|, or unregister |view|. Re-validate
+-  // both after every notification below before touching any state.
+-  base::WeakPtr<TextInputManager> weak_this = weak_ptr_factory_.GetWeakPtr();
+-  base::WeakPtr<RenderWidgetHostViewBase> weak_view = view->GetWeakPtr();
+-
+   // If |view| is different from |active_view| and its |TextInputState.type| is
+   // not NONE, |active_view_| should change to |view| only if |view| has focus.
+   if (text_input_state.type != ui::TEXT_INPUT_TYPE_NONE &&
+@@ -320,6 +343,14 @@ void TextInputManager::UpdateTextInputState(
+   }
+ 
+   NotifyObserversAboutInputStateUpdate(view, changed);
++  if (!weak_this || !weak_view) {
++    return;
++  }
++  if (notify_masked_selection && IsRegistered(view)) {
++    // Push the masked selection after the input state update so observers
++    // scrub cached copies with consistent state.
++    NotifyTextSelectionChanged(view);
++  }
+ }
+ 
+ #if BUILDFLAG(IS_WIN)
+@@ -475,9 +506,12 @@ void TextInputManager::SelectionChanged(RenderWidgetHostViewBase* view,
+                                         size_t offset,
+                                         const gfx::Range& range) {
+   CHECK(IsRegistered(view), base::NotFatalUntil::M153);
+-  text_selection_map_[view].SetSelection(text, offset, range);
+-  for (auto& observer : observer_list_)
+-    observer.OnTextSelectionChanged(this, view);
++  TextSelection& text_selection = text_selection_map_[view];
++  text_selection.SetSelection(text, offset, range);
++  if (password_like_map_[view]) {
++    text_selection.MaskText();
++  }
++  NotifyTextSelectionChanged(view);
+ }
+ 
+ void TextInputManager::Register(RenderWidgetHostViewBase* view) {
+@@ -486,6 +520,7 @@ void TextInputManager::Register(RenderWidgetHostViewBase* view) {
+   selection_region_map_[view] = SelectionRegion();
+   composition_range_info_map_[view] = CompositionRangeInfo();
+   text_selection_map_[view] = TextSelection();
++  password_like_map_[view] = false;
+ }
+ 
+ void TextInputManager::DidEnterBackForwardCache(
+@@ -507,6 +542,7 @@ void TextInputManager::Unregister(RenderWidgetHostViewBase* view) {
+   selection_region_map_.erase(view);
+   composition_range_info_map_.erase(view);
+   text_selection_map_.erase(view);
++  password_like_map_.erase(view);
+ #if BUILDFLAG(IS_WIN)
+   proximate_character_bounds_map_.erase(view);
+ #endif  // BUILDFLAG(IS_WIN)
+@@ -522,6 +558,18 @@ bool TextInputManager::IsRegistered(RenderWidgetHostViewBase* view) const {
+   return text_input_state_map_.count(view) == 1;
+ }
+ 
++bool TextInputManager::IsViewPasswordLike(
++    RenderWidgetHostViewBase* view) const {
++  const auto found = password_like_map_.find(view);
++  return found != password_like_map_.end() && found->second;
++}
++
++bool TextInputManager::IsViewSelectionMasked(
++    RenderWidgetHostViewBase* view) const {
++  const auto found = text_selection_map_.find(view);
++  return found != text_selection_map_.end() && found->second.is_masked();
++}
++
+ bool TextInputManager::IsViewFocused(RenderWidgetHostViewBase* view) const {
+   if (!view || !view->host()) {
+     return false;
+@@ -611,6 +659,18 @@ void TextInputManager::NotifyObserversAboutInputStateUpdate(
+     observer.OnUpdateTextInputStateCalled(this, updated_view, did_update_state);
+ }
+ 
++void TextInputManager::NotifyTextSelectionChanged(
++    RenderWidgetHostViewBase* view) {
++  base::WeakPtr<TextInputManager> weak_this = weak_ptr_factory_.GetWeakPtr();
++  base::WeakPtr<RenderWidgetHostViewBase> weak_view = view->GetWeakPtr();
++  for (auto& observer : observer_list_) {
++    observer.OnTextSelectionChanged(this, view);
++    if (!weak_this || !weak_view || !IsRegistered(view)) {
++      return;
++    }
++  }
++}
++
+ void TextInputManager::NotifyFocusedInputElementChanged(
+     RenderWidgetHostViewBase* view) {
+   for (auto& observer : observer_list_)
+@@ -643,6 +703,7 @@ TextInputManager::TextSelection::~TextSelection() = default;
+ void TextInputManager::TextSelection::SetSelection(const std::u16string& text,
+                                                    size_t offset,
+                                                    const gfx::Range& range) {
++  is_masked_ = false;
+   text_ = text;
+   range_.set_start(range.start());
+   range_.set_end(range.end());
+@@ -668,4 +729,15 @@ void TextInputManager::TextSelection::SetSelection(const std::u16string& text,
+   }
+ }
+ 
++void TextInputManager::TextSelection::MaskText() {
++  if (text_.empty()) {
++    return;
++  }
++  // U+2022 BULLET, as used for password fields.
++  constexpr char16_t kMaskCharacter = u'\u2022';
++  std::ranges::fill(text_, kMaskCharacter);
++  std::ranges::fill(selected_text_, kMaskCharacter);
++  is_masked_ = true;
++}
++
+ }  // namespace content
+diff --git a/content/browser/renderer_host/text_input_manager.h b/content/browser/renderer_host/text_input_manager.h
+index c9c471619ee612505c80d3d91f880336a9b9e371..60eb86992aac01dc16be5f6d1806b8071f04e051 100644
+--- a/content/browser/renderer_host/text_input_manager.h
++++ b/content/browser/renderer_host/text_input_manager.h
+@@ -122,12 +122,23 @@ class CONTENT_EXPORT TextInputManager {
+                       size_t offset,
+                       const gfx::Range& range);
+ 
++    // Replaces every UTF-16 unit of the text with a mask character, keeping
++    // the offset and range. Used for password-like fields.
++    void MaskText();
++
++    // When is_masked() is true, selected_text() and text() hold U+2022
++    // placeholders of the original length (for range/IME bookkeeping). Callers
++    // that should not export placeholders must check is_masked().
+     const std::u16string& selected_text() const { return selected_text_; }
+     size_t offset() const { return offset_; }
+     const gfx::Range& range() const { return range_; }
+     const std::u16string& text() const { return text_; }
++    bool is_masked() const { return is_masked_; }
+ 
+    private:
++    // Whether the text was masked by MaskText(). Reset by SetSelection().
++    bool is_masked_ = false;
++
+     // The offset of the text stored in |text| relative to the start of the web
+     // page.
+     size_t offset_;
+@@ -153,6 +164,11 @@ class CONTENT_EXPORT TextInputManager {
+ 
+   ~TextInputManager();
+ 
++  // Returns true if `state` describes a password or password-like field: a
++  // native password input, a password input that has been revealed, or a field
++  // heuristically detected as a custom password field.
++  static bool IsPasswordLike(const ui::mojom::TextInputState& state);
++
+   // Returns the currently active widget, i.e., the RWH which is associated with
+   // |active_view_|.
+   RenderWidgetHostImpl* GetActiveWidget() const;
+@@ -289,6 +305,15 @@ class CONTENT_EXPORT TextInputManager {
+   // Returns true if |view| is already registered.
+   bool IsRegistered(RenderWidgetHostViewBase* view) const;
+ 
++  // Returns true if the last TextInputState that |view| itself reported was
++  // password-like. Unlike GetTextInputState(), this does not depend on which
++  // view is active. Returns false for an unregistered view.
++  bool IsViewPasswordLike(RenderWidgetHostViewBase* view) const;
++
++  // Returns true if |view|'s cached TextSelection is currently masked. Returns
++  // false for an unregistered view.
++  bool IsViewSelectionMasked(RenderWidgetHostViewBase* view) const;
++
+   // Returns true if |view| is currently the focused view. For popup widgets,
+   // popups do not hold frame focus directly, so this check is performed
+   // against the focus state of the frame that created the popup. Views whose
+@@ -322,6 +347,7 @@ class CONTENT_EXPORT TextInputManager {
+   void NotifyObserversAboutInputStateUpdate(RenderWidgetHostViewBase* view,
+                                             bool did_update_state);
+   void NotifyFocusedInputElementChanged(RenderWidgetHostViewBase* view);
++  void NotifyTextSelectionChanged(RenderWidgetHostViewBase* view);
+ 
+   // The view with active text input state, i.e., a focused <input> element.
+   // It will be nullptr if no such view exists. Note that the active view
+@@ -335,6 +361,10 @@ class CONTENT_EXPORT TextInputManager {
+   ViewMap<SelectionRegion> selection_region_map_;
+   ViewMap<CompositionRangeInfo> composition_range_info_map_;
+   ViewMap<TextSelection> text_selection_map_;
++  // Whether the last TextInputState each view itself reported was
++  // password-like. Kept apart from |text_input_state_map_|, which is also
++  // modified on behalf of other views.
++  ViewMap<bool> password_like_map_;
+ #if BUILDFLAG(IS_WIN)
+   ViewMap<blink::mojom::ProximateCharacterRangeBoundsPtr>
+       proximate_character_bounds_map_;
+diff --git a/content/browser/renderer_host/text_input_manager_unittest.cc b/content/browser/renderer_host/text_input_manager_unittest.cc
+index 9ce0194532346c61b827604ee05e7b88a9b3dcac..3099aeb23d56e027e104dda293e605cc84f02308 100644
+--- a/content/browser/renderer_host/text_input_manager_unittest.cc
++++ b/content/browser/renderer_host/text_input_manager_unittest.cc
+@@ -6,6 +6,7 @@
+ 
+ #include "base/command_line.h"
+ #include "base/functional/callback.h"
++#include "base/scoped_observation.h"
+ #include "base/test/bind.h"
+ #include "build/build_config.h"
+ #include "content/browser/renderer_host/frame_tree.h"
+@@ -476,6 +477,111 @@ TEST_F(TextInputManagerReentrancyTest, ViewUnregisteredDuringActiveViewReset) {
+   EXPECT_EQ(nullptr, manager_->active_view_for_testing());
+ }
+ 
++// Test that a password field's selection is cached as same-length bullets and
++// not exported.
++TEST_F(TextInputManagerTest, PasswordSelectionIsMasked) {
++  auto* view =
++      static_cast<RenderWidgetHostViewBase*>(rvh()->GetWidget()->GetView());
++  TextInputManager* manager = view->GetTextInputManager();
++  ASSERT_TRUE(manager);
++
++  ui::mojom::TextInputState state;
++  state.type = ui::TEXT_INPUT_TYPE_PASSWORD;
++  manager->UpdateTextInputState(view, state);
++  EXPECT_FALSE(manager->IsViewSelectionMasked(view));
++  manager->SelectionChanged(view, u"secret", 0u, gfx::Range(0, 6));
++
++  EXPECT_TRUE(manager->IsViewSelectionMasked(view));
++  EXPECT_EQ(manager->GetTextSelection(view)->selected_text(),
++            std::u16string(6, u'\u2022'));
++  EXPECT_TRUE(view->GetSelectedText().empty());
++  EXPECT_EQ(view->GetSelectedTextLength(), 6u);
++}
++
++// Test that a selection cached before the password state arrives is masked,
++// observers are re-notified, and it stays masked after the field stops being
++// a password.
++TEST_F(TextInputManagerTest, SelectionBeforePasswordStateIsMasked) {
++  auto* view =
++      static_cast<RenderWidgetHostViewBase*>(rvh()->GetWidget()->GetView());
++  TextInputManager* manager = view->GetTextInputManager();
++  ASSERT_TRUE(manager);
++
++  class SelectionObserver : public TextInputManager::Observer {
++   public:
++    void OnTextSelectionChanged(
++        TextInputManager* text_input_manager,
++        RenderWidgetHostViewBase* updated_view) override {
++      ++call_count;
++    }
++    int call_count = 0;
++  } observer;
++  base::ScopedObservation<TextInputManager, TextInputManager::Observer>
++      observation(&observer);
++  observation.Observe(manager);
++
++  manager->SelectionChanged(view, u"secret", 0u, gfx::Range(0, 6));
++  EXPECT_EQ(view->GetSelectedText(), u"secret");
++
++  ui::mojom::TextInputState state;
++  state.type = ui::TEXT_INPUT_TYPE_PASSWORD;
++  manager->UpdateTextInputState(view, state);
++  EXPECT_TRUE(view->GetSelectedText().empty());
++  EXPECT_EQ(observer.call_count, 2);
++
++  state.type = ui::TEXT_INPUT_TYPE_TEXT;
++  manager->UpdateTextInputState(view, state);
++  EXPECT_TRUE(view->GetSelectedText().empty());
++}
++
++// Regression test for crbug.com/513787983: a password selection in a frame
++// that is not the active view is still masked.
++TEST_F(TextInputManagerTest, OtherActiveViewDoesNotUnmaskSelection) {
++  NavigationSimulator::CreateRendererInitiated(GURL("https://a.test/"),
++                                               main_rfh())
++      ->Commit();
++  auto* child_rfh = static_cast<RenderFrameHostImpl*>(
++      NavigationSimulator::NavigateAndCommitFromDocument(
++          GURL("https://b.test/"),
++          RenderFrameHostTester::For(main_rfh())->AppendChild("child")));
++  auto* main_rfh_impl = static_cast<RenderFrameHostImpl*>(main_rfh());
++  auto* main_view = static_cast<RenderWidgetHostViewBase*>(
++      main_rfh()->GetRenderWidgetHost()->GetView());
++  auto* child_view = static_cast<RenderWidgetHostViewBase*>(
++      child_rfh->GetRenderWidgetHost()->GetView());
++  TextInputManager* manager = main_view->GetTextInputManager();
++  ASSERT_TRUE(manager);
++
++  // Focus a password field in the child, then move focus to a text field in
++  // the main frame.
++  child_rfh->frame_tree_node()->frame_tree().SetFocusedFrame(
++      child_rfh->frame_tree_node(), nullptr);
++  ui::mojom::TextInputState state;
++  state.type = ui::TEXT_INPUT_TYPE_PASSWORD;
++  manager->UpdateTextInputState(child_view, state);
++  main_rfh_impl->frame_tree_node()->frame_tree().SetFocusedFrame(
++      main_rfh_impl->frame_tree_node(), nullptr);
++  state.type = ui::TEXT_INPUT_TYPE_TEXT;
++  manager->UpdateTextInputState(main_view, state);
++  ASSERT_EQ(manager->active_view_for_testing(), main_view);
++
++  class BroadcastObserver : public WebContentsObserver {
++   public:
++    explicit BroadcastObserver(WebContents* web_contents)
++        : WebContentsObserver(web_contents) {}
++    void OnTextSelectionChanged(RenderFrameHost* rfh,
++                                std::u16string_view selected_text) override {
++      last_selected_text = std::u16string(selected_text);
++    }
++    std::u16string last_selected_text = u"unset";
++  } observer(web_contents());
++
++  static_cast<blink::mojom::LocalFrameHost*>(child_rfh)->TextSelectionChanged(
++      u"secret", 0u, gfx::Range(0, 6));
++  EXPECT_TRUE(child_view->GetSelectedText().empty());
++  EXPECT_TRUE(observer.last_selected_text.empty());
++}
++
+ }  // namespace content
+ // Test that a root (non-popup, non-child-frame) widget that is not the primary
+ // main frame's widget, such as the main-frame widget of a page in the
+diff --git a/content/public/browser/render_widget_host_view.h b/content/public/browser/render_widget_host_view.h
+index 6b7a3301cb50e43d9d0ad983603750bd86886f72..566c92a2cf95e6075a06095822d49da213096847 100644
+--- a/content/public/browser/render_widget_host_view.h
++++ b/content/public/browser/render_widget_host_view.h
+@@ -152,7 +152,7 @@ class CONTENT_EXPORT RenderWidgetHostView {
+   virtual gfx::Rect GetViewBounds() = 0;
+ 
+   // Returns the currently selected text in both of editable text fields and
+-  // non-editable texts.
++  // non-editable texts. Returns empty for password-like selections.
+   virtual std::u16string GetSelectedText() = 0;
+ 
+   // This only returns non-null on platforms that implement touch
