@@ -19,10 +19,18 @@ Commit-Queue: Avi Drissman <avi@chromium.org>
 Cr-Commit-Position: refs/heads/main@{#1641141}
 
 diff --git a/content/app_shim_remote_cocoa/render_widget_host_view_cocoa.mm b/content/app_shim_remote_cocoa/render_widget_host_view_cocoa.mm
-index 5299a33d11386ebe6fac065a4d9b0b7925e4d3f2..b1d81f587f1973a1bd3f88df51d075f06277b360 100644
+index 5299a33d11386ebe6fac065a4d9b0b7925e4d3f2..d55e8236b533d0916f90c9729b72fe978dfc7003 100644
 --- a/content/app_shim_remote_cocoa/render_widget_host_view_cocoa.mm
 +++ b/content/app_shim_remote_cocoa/render_widget_host_view_cocoa.mm
-@@ -585,23 +585,30 @@ - (void)didAcceptReplacementString:(NSString*)acceptedString
+@@ -49,6 +49,7 @@
+ #import "ui/base/cocoa/nsmenuitem_additions.h"
+ #include "ui/base/cocoa/remote_accessibility_api.h"
+ #import "ui/base/cocoa/touch_bar_util.h"
++#include "ui/base/ime/text_input_flags.h"
+ #include "ui/base/ui_base_features.h"
+ #include "ui/display/display.h"
+ #include "ui/display/screen.h"
+@@ -585,23 +586,30 @@ - (void)didAcceptReplacementString:(NSString*)acceptedString
  
  - (void)requestTextSuggestions {
    auto* touchBarItem = _candidateListTouchBarItem;
@@ -58,7 +66,7 @@ index 5299a33d11386ebe6fac065a4d9b0b7925e4d3f2..b1d81f587f1973a1bd3f88df51d075f0
  
    // TODO: Fetch the spell document tag from the renderer (or equivalent).
    _textSuggestionsSequenceNumber = [self.spellChecker
-@@ -640,12 +647,15 @@ - (NSTextCheckingType)allowedTextCheckingTypes {
+@@ -640,12 +648,15 @@ - (NSTextCheckingType)allowedTextCheckingTypes {
  
  - (NSTextCheckingType)enabledTextCheckingTypes {
    NSTextCheckingType checkingTypes = 0;
@@ -77,7 +85,7 @@ index 5299a33d11386ebe6fac065a4d9b0b7925e4d3f2..b1d81f587f1973a1bd3f88df51d075f0
    return checkingTypes;
  }
  
-@@ -654,10 +664,14 @@ - (void)orderFrontSubstitutionsPanel:(id)sender {
+@@ -654,10 +665,14 @@ - (void)orderFrontSubstitutionsPanel:(id)sender {
  }
  
  - (bool)canTransformText {
@@ -94,7 +102,7 @@ index 5299a33d11386ebe6fac065a4d9b0b7925e4d3f2..b1d81f587f1973a1bd3f88df51d075f0
  
    return YES;
  }
-@@ -2426,19 +2440,24 @@ - (NSInteger)conversationIdentifier {
+@@ -2426,19 +2441,24 @@ - (NSInteger)conversationIdentifier {
  // Each RenderWidgetHostViewCocoa has its own input context, but we return
  // nil when the caret is in non-editable content or password box to avoid
  // making input methods do their work.
@@ -377,10 +385,18 @@ index 64a5364cd61cbe186b3e9ad79e8e4ac762362fec..50b98f0fce5dc999408ae862bdf54524
  }  // namespace
  }  // namespace ui
 diff --git a/ui/views/cocoa/bridged_native_widget_unittest.mm b/ui/views/cocoa/bridged_native_widget_unittest.mm
-index fcd6d8dff3295a1d0350ac0e6b6c94ca9b9a36fa..171defb8377c3c7c04f7ffd4a87d831ef62d8531 100644
+index fcd6d8dff3295a1d0350ac0e6b6c94ca9b9a36fa..4885b4f2db30431d70a7045c96bbc713f34a335d 100644
 --- a/ui/views/cocoa/bridged_native_widget_unittest.mm
 +++ b/ui/views/cocoa/bridged_native_widget_unittest.mm
-@@ -1090,8 +1090,21 @@ void PerformInit() {
+@@ -27,6 +27,7 @@
+ #include "ui/base/cocoa/find_pasteboard.h"
+ #import "ui/base/cocoa/window_size_constants.h"
+ #include "ui/base/ime/input_method.h"
++#include "ui/base/ime/text_input_flags.h"
+ #include "ui/base/metadata/metadata_header_macros.h"
+ #include "ui/base/metadata/metadata_impl_macros.h"
+ #import "ui/base/test/cocoa_helper.h"
+@@ -1090,8 +1091,21 @@ void PerformInit() {
    const std::u16string test_string = u"test_str";
    InstallTextField(test_string, ui::TEXT_INPUT_TYPE_PASSWORD);
    EXPECT_FALSE([ns_view_ inputContext]);
@@ -404,10 +420,18 @@ index fcd6d8dff3295a1d0350ac0e6b6c94ca9b9a36fa..171defb8377c3c7c04f7ffd4a87d831e
    EXPECT_FALSE([ns_view_ inputContext]);
    InstallTextField(test_string, ui::TEXT_INPUT_TYPE_NONE);
 diff --git a/ui/views/cocoa/text_input_host.mm b/ui/views/cocoa/text_input_host.mm
-index a252190a31590bace959521e7913e70f65494bc8..4e285d24a27a4bcd0deff14391e5957d4d9a89be 100644
+index a252190a31590bace959521e7913e70f65494bc8..956b4b63fc6cf6141fa1ff6c284854ed32310b9c 100644
 --- a/ui/views/cocoa/text_input_host.mm
 +++ b/ui/views/cocoa/text_input_host.mm
-@@ -241,6 +241,17 @@
+@@ -10,6 +10,7 @@
+ #include "ui/accelerated_widget_mac/window_resize_helper_mac.h"
+ #include "ui/base/cocoa/menu_utils.h"
+ #include "ui/base/ime/text_input_client.h"
++#include "ui/base/ime/text_input_flags.h"
+ #include "ui/events/keycodes/dom/dom_code.h"
+ #include "ui/views/cocoa/native_widget_mac_ns_window_host.h"
+ 
+@@ -241,6 +242,17 @@
    // (http://crbug.com/23219), we don't want to show IME candidate windows.
    // Returning nil prevents this view from getting messages defined as part of
    // the NSTextInputClient protocol.
