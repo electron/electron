@@ -329,6 +329,10 @@ bool XDGUtil(const std::vector<std::string>& argv,
   }
   options.current_directory = working_directory;
   options.allow_new_privs = true;
+  // Chromium-based browsers read CHROME_DESKTOP as their own desktop entry,
+  // so leaking the app's name makes them treat the app's URL schemes as their
+  // own and drop those navigations. An empty value unsets the variable.
+  options.environment["CHROME_DESKTOP"] = "";
   // xdg-open can fall back on mailcap which eventually might plumb through
   // to a command that needs a terminal.  Set the environment variable telling
   // it that we definitely don't have a terminal available and that it should

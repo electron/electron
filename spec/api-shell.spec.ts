@@ -12,7 +12,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { setTimeout } from 'node:timers/promises';
 
-import { ifdescribe, ifit, listen, waitUntil } from './lib/spec-helpers.ts';
+import { createTempDir, defer, ifdescribe, ifit, listen, waitUntil } from './lib/spec-helpers.ts';
 import { closeAllWindows } from './lib/window-helpers.ts';
 
 describe('shell module', () => {
@@ -96,6 +96,35 @@ describe('shell module', () => {
     it('opens an external link', async () => {
       const { url, requestReceived } = await urlOpened();
       await Promise.all<void>([shell.openExternal(url), requestReceived]);
+    });
+
+    ifit(process.platform === 'linux')('does not leak CHROME_DESKTOP to xdg-open', async () => {
+      const { CHROME_DESKTOP: originalChromeDesktop, PATH: originalPath } = process.env;
+      defer(() => {
+        process.env.PATH = originalPath;
+        if (originalChromeDesktop === undefined) {
+          delete process.env.CHROME_DESKTOP;
+        } else {
+          process.env.CHROME_DESKTOP = originalChromeDesktop;
+        }
+      });
+
+      const dir = createTempDir('electron-shell-spec-');
+      const xdgOpen = path.join(dir, 'xdg-open');
+      const envFile = `${xdgOpen}.env`;
+      fs.writeFileSync(
+        xdgOpen,
+        ['#!/bin/sh', `printf %s "\${CHROME_DESKTOP-<unset>}" > "$0.tmp"`, 'mv "$0.tmp" "$0.env"'].join('\n'),
+        { mode: 0o755 }
+      );
+
+      process.env.PATH = `${dir}:${originalPath}`;
+      process.env.CHROME_DESKTOP = 'electron-test.desktop';
+
+      await shell.openExternal('http://127.0.0.1');
+      await waitUntil(() => fs.existsSync(envFile));
+      expect(fs.readFileSync(envFile, 'utf8')).toBe('<unset>');
+      expect(process.env.CHROME_DESKTOP).toBe('electron-test.desktop');
     });
 
     ifit(process.platform === 'darwin')('throws when there is no application registered to open the URL', async () => {
