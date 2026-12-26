@@ -4,11 +4,14 @@
 
 #include <windows.h>  // windows.h must be included first
 
+#include <io.h>
 #include <shellapi.h>
 #include <shellscalingapi.h>
 #include <tchar.h>
 
 #include <algorithm>
+#include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <memory>
 #include <string>
@@ -49,6 +52,23 @@ const char kNodeService[] = "node.mojom.NodeService";
   size_t required_size = 0;
   getenv_s(&required_size, nullptr, 0, name.c_str());
   return required_size != 0;
+}
+
+void DisableStdioInheritance() {
+  constexpr intptr_t kNoConsoleHandle = -2;
+  const int descriptors[] = {_fileno(stdout), _fileno(stderr), 1, 2};
+  for (int fd : descriptors) {
+    if (fd < 0)
+      continue;
+
+    const intptr_t os_handle = _get_osfhandle(fd);
+    if (os_handle == kNoConsoleHandle)
+      continue;
+
+    HANDLE handle = reinterpret_cast<HANDLE>(os_handle);
+    if (handle && handle != INVALID_HANDLE_VALUE)
+      ::SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0);
+  }
 }
 
 }  // namespace
@@ -154,8 +174,10 @@ int APIENTRY wWinMain(HINSTANCE instance, HINSTANCE, wchar_t* cmd, int) {
       electron::fuses::IsRunAsNodeEnabled() && IsEnvSet(electron::kRunAsNode);
 
   // Make sure the output is printed to console.
-  if (run_as_node || !IsEnvSet("ELECTRON_NO_ATTACH_CONSOLE"))
+  if (run_as_node || !IsEnvSet("ELECTRON_NO_ATTACH_CONSOLE")) {
     base::RouteStdioToConsole(false);
+    DisableStdioInheritance();
+  }
 
   if (run_as_node) {
     base::AtExitManager atexit_manager;
