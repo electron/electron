@@ -29,12 +29,12 @@ exactly once, with a null response and a null error response.
 This patch should be upstreamed.
 
 diff --git a/dbus/object_proxy.cc b/dbus/object_proxy.cc
-index 87244c8c7d65cfd557a3f556011c9f48d534a109..5423bcadc9a6fec482991592dc177d32033b8126 100644
+index 3ddbe439c5714816bf7f78ef5375444a32a5f950..f71b9dc7d695f7571a2f331ab8b5754686e91d08 100644
 --- a/dbus/object_proxy.cc
 +++ b/dbus/object_proxy.cc
-@@ -324,6 +324,23 @@ void ObjectProxy::StartAsyncMethodCall(int timeout_ms,
-   DBusPendingCall* dbus_pending_call = nullptr;
-   bus_->SendWithReply(request_message, &dbus_pending_call, timeout_ms);
+@@ -356,6 +356,23 @@ void ObjectProxy::StartAsyncMethodCall(
+     return;
+   }
  
 +  // dbus_connection_send_with_reply() succeeds without creating a pending
 +  // call when the connection is already disconnected, or when the message
