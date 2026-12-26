@@ -24,10 +24,10 @@ it ever does.
 Co-Authored-By: Claude <noreply@anthropic.com>
 
 diff --git a/components/remote_cocoa/app_shim/native_widget_ns_window_bridge.h b/components/remote_cocoa/app_shim/native_widget_ns_window_bridge.h
-index 520372cf08e431f0ecafded4272c1bf49f4877aa..4c265d14262c8983e959943b31edec556ffb1ae1 100644
+index e78986c708c890300133c41bc742e175c657300e..66e4d985d863ae666fd359d3bc190d3373ba4ee9 100644
 --- a/components/remote_cocoa/app_shim/native_widget_ns_window_bridge.h
 +++ b/components/remote_cocoa/app_shim/native_widget_ns_window_bridge.h
-@@ -327,6 +327,10 @@ class REMOTE_COCOA_APP_SHIM_EXPORT NativeWidgetNSWindowBridge
+@@ -326,6 +326,10 @@ class REMOTE_COCOA_APP_SHIM_EXPORT NativeWidgetNSWindowBridge
    void SetCALayerParams(gfx::CALayerParams ca_layer_params) override;
    void SetWindowTitle(const std::u16string& title) override;
    void SetIgnoresMouseEvents(bool ignores_mouse_events) override;
@@ -50,10 +50,10 @@ index 520372cf08e431f0ecafded4272c1bf49f4877aa..4c265d14262c8983e959943b31edec55
  
    raw_ptr<NativeWidgetNSWindowBridge> parent_ =
 diff --git a/components/remote_cocoa/app_shim/native_widget_ns_window_bridge.mm b/components/remote_cocoa/app_shim/native_widget_ns_window_bridge.mm
-index d2c45f6a6a452e442ac94e5c461e44505fd1fcf2..c08d2599217c5d8f485d13371213356d1e79fd15 100644
+index 2b4401b480e7cdea946c21432afea3ae633c7963..6111557bcf86e02c5b44420793e45e7d9b101482 100644
 --- a/components/remote_cocoa/app_shim/native_widget_ns_window_bridge.mm
 +++ b/components/remote_cocoa/app_shim/native_widget_ns_window_bridge.mm
-@@ -1676,6 +1676,7 @@ NSUInteger CountBridgedWindows(NSArray* child_windows) {
+@@ -1703,6 +1703,7 @@ NSUInteger CountBridgedWindows(NSArray* child_windows) {
    gfx::ApplyNSWindowSizeConstraints(window_, min_size, max_size,
                                      shows_resize_controls,
                                      shows_fullscreen_controls);
@@ -61,7 +61,7 @@ index d2c45f6a6a452e442ac94e5c461e44505fd1fcf2..c08d2599217c5d8f485d13371213356d
  }
  
  void NativeWidgetNSWindowBridge::OnShowAnimationComplete() {
-@@ -2201,6 +2202,56 @@ NSUInteger CountBridgedWindows(NSArray* child_windows) {
+@@ -2228,6 +2229,56 @@ NSUInteger CountBridgedWindows(NSArray* child_windows) {
    [window_ setIgnoresMouseEvents:ignores_mouse_events];
  }
  
@@ -148,7 +148,7 @@ index c4f1bd2e8d646306ae2c80100aba01085777a0fc..d5d4d778fb1190eb22b4933632ad9d3a
  };
  
 diff --git a/components/remote_cocoa/common/native_widget_ns_window.mojom b/components/remote_cocoa/common/native_widget_ns_window.mojom
-index 4243c00b5452c7dfae45d01d68b17313f9b04cec..65f4950c8af6de4bce44927177a7f7ec0a20df09 100644
+index a1ff3e78fe527cbcd77115300b898a2539f8e02b..0e0e8cb8466e741660707d2e8799adfc66c54f9d 100644
 --- a/components/remote_cocoa/common/native_widget_ns_window.mojom
 +++ b/components/remote_cocoa/common/native_widget_ns_window.mojom
 @@ -276,6 +276,7 @@ interface NativeWidgetNSWindow {

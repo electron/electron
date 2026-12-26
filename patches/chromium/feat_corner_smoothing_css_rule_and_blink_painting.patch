@@ -33,10 +33,10 @@ index ef5a037548fa43e5b478dfc5600c5a713950078e..61d43323178f1edbabb8cfd9b278af57
      // per page visit for each CSS histogram being logged on the blink side and the
      // browser side.
 diff --git a/third_party/blink/renderer/build/scripts/core/css/css_properties.py b/third_party/blink/renderer/build/scripts/core/css/css_properties.py
-index 35bff9294ebb215157c7344b6659286113440fa9..a2edac81e9780da204058c409ab609f496199f5a 100755
+index 6899f248fded0065c4c3eaf6ccfac4d25216cdd4..60d6471ad91630509d531b3b2481174165bcaaac 100755
 --- a/third_party/blink/renderer/build/scripts/core/css/css_properties.py
 +++ b/third_party/blink/renderer/build/scripts/core/css/css_properties.py
-@@ -442,7 +442,7 @@ class CSSProperties(object):
+@@ -444,7 +444,7 @@ class CSSProperties(object):
                  name_without_leading_dash = name_without_leading_dash[1:]
              internal_visited_order = 1
              if name_without_leading_dash.startswith(
@@ -46,10 +46,10 @@ index 35bff9294ebb215157c7344b6659286113440fa9..a2edac81e9780da204058c409ab609f4
                  'internal-forced-visited-'
              ):
 diff --git a/third_party/blink/renderer/core/css/css_properties.json5 b/third_party/blink/renderer/core/css/css_properties.json5
-index 4a5bf38b4891119fd43bf7f9159350efc55df2d3..d5717065a0f68ca175a39b09d5d607c09e8e12f5 100644
+index 7c959982fd074dce34d71566c03d37aa5b155630..936dd6618ee6fcf6f3eb7f92a32e59f05ef26e5d 100644
 --- a/third_party/blink/renderer/core/css/css_properties.json5
 +++ b/third_party/blink/renderer/core/css/css_properties.json5
-@@ -10497,6 +10497,27 @@
+@@ -10494,6 +10494,27 @@
        property_methods: ["ParseShorthand", "CSSValueFromComputedStyleInternal"],
      },
  
@@ -92,10 +92,10 @@ index 45a01d0df253883314061015bb89ae4c0b2b5a4d..b7519278359b7ee5a797a3efa25524e3
        return ValueEquals(a.EmptyCells(), b.EmptyCells());
      case CSSPropertyID::kFill:
 diff --git a/third_party/blink/renderer/core/css/properties/longhands/longhands_custom.cc b/third_party/blink/renderer/core/css/properties/longhands/longhands_custom.cc
-index d68d209722cb0be12791c30fdfc0a8f3e632fdf9..df5b82b2ddb5d38162e25f0fb7d2a479306eda52 100644
+index 8d40bbe794c0f3acbe250d6bc73b6827c3e299e1..25cece064d83ff097bc4685df7d29f412a0b0bdb 100644
 --- a/third_party/blink/renderer/core/css/properties/longhands/longhands_custom.cc
 +++ b/third_party/blink/renderer/core/css/properties/longhands/longhands_custom.cc
-@@ -13092,5 +13092,36 @@ const CSSValue* InternalEmptyLineHeight::ParseSingleValue(
+@@ -13094,5 +13094,36 @@ const CSSValue* InternalEmptyLineHeight::ParseSingleValue(
                                           CSSValueID::kNone>(stream);
  }
  
@@ -133,7 +133,7 @@ index d68d209722cb0be12791c30fdfc0a8f3e632fdf9..df5b82b2ddb5d38162e25f0fb7d2a479
  }  // namespace css_longhand
  }  // namespace blink
 diff --git a/third_party/blink/renderer/core/css/resolver/style_builder_converter.cc b/third_party/blink/renderer/core/css/resolver/style_builder_converter.cc
-index b991eb745df940536b384ad3b2029cd069ed5666..53e27032c3e9f0ccdf83184003101bbda7e13735 100644
+index 5aba34d6a526651083f3e2933c9979ed5b226ba1..c035ade074006d97f412281c10c53b2f51b46526 100644
 --- a/third_party/blink/renderer/core/css/resolver/style_builder_converter.cc
 +++ b/third_party/blink/renderer/core/css/resolver/style_builder_converter.cc
 @@ -4256,6 +4256,15 @@ PositionTryFallback StyleBuilderConverter::ConvertSinglePositionTryFallback(
@@ -165,7 +165,7 @@ index 600c94c9e3977ea78475ed6f9536474b10ba7b4c..c5a78f26fc923402bfb909440db608fe
    static TextOverflowData ConvertTextOverflow(StyleResolverState&,
                                                const CSSValue&);
 diff --git a/third_party/blink/renderer/core/paint/contoured_border_geometry.cc b/third_party/blink/renderer/core/paint/contoured_border_geometry.cc
-index 3a378e7ad63d2b5c9bdaae6606ade1e10d16e5b1..9bc870fcaa5eedaf70399822bf0976f4072c77ff 100644
+index 6a228960133825688b551ec50b022c7c9e0dea4f..d0f926eb9a6baa671a764c2ba371b1970b1abecb 100644
 --- a/third_party/blink/renderer/core/paint/contoured_border_geometry.cc
 +++ b/third_party/blink/renderer/core/paint/contoured_border_geometry.cc
 @@ -54,6 +54,24 @@ float EffectiveCurvature(Superellipse superellipse, const gfx::SizeF& radius) {
@@ -191,9 +191,9 @@ index 3a378e7ad63d2b5c9bdaae6606ade1e10d16e5b1..9bc870fcaa5eedaf70399822bf0976f4
 +}
 +
  gfx::QuadF ComputeHullQuad(const ContouredRect::Corner& corner) {
-   const gfx::PointF half_corner = corner.HalfCorner();
-   const gfx::PointF perpendicular_line =
-@@ -165,7 +183,8 @@ ContouredRect ComputeContouredBorderFromStyle(
+   if (corner.IsNotch()) {
+     return gfx::QuadF(corner.Start(), corner.Center(), corner.Center(),
+@@ -172,7 +190,8 @@ ContouredRect ComputeContouredBorderFromStyle(
        EffectiveCurvature(style.CornerTopLeftShape(), radii.TopLeft()),
        EffectiveCurvature(style.CornerTopRightShape(), radii.TopRight()),
        EffectiveCurvature(style.CornerBottomRightShape(), radii.BottomRight()),
@@ -204,10 +204,10 @@ index 3a378e7ad63d2b5c9bdaae6606ade1e10d16e5b1..9bc870fcaa5eedaf70399822bf0976f4
      // Keep the border box as the origin rect so that inset/outset contours
      // derived from it (e.g. the inner border) remain aligned to it.
 diff --git a/third_party/blink/renderer/platform/BUILD.gn b/third_party/blink/renderer/platform/BUILD.gn
-index 509d9d582f240c042eebdc615b013c94560bf6f7..6070b9f7af2be737e8cc00bc3245d23dfc92d7c7 100644
+index c655097829dfbe67271ccece49f3a8e6ec7e31d5..aae15b5a98bea53ac624d461f103661304b8ec06 100644
 --- a/third_party/blink/renderer/platform/BUILD.gn
 +++ b/third_party/blink/renderer/platform/BUILD.gn
-@@ -1768,6 +1768,8 @@ component("platform") {
+@@ -1775,6 +1775,8 @@ component("platform") {
      "widget/widget_base.h",
      "widget/widget_base_client.h",
      "windows_keyboard_codes.h",
@@ -217,7 +217,7 @@ index 509d9d582f240c042eebdc615b013c94560bf6f7..6070b9f7af2be737e8cc00bc3245d23d
  
    sources -= blink_platform_avx_files
 diff --git a/third_party/blink/renderer/platform/geometry/contoured_rect.h b/third_party/blink/renderer/platform/geometry/contoured_rect.h
-index 8e6932807d789d05eade86f8e81f18571786a311..374b189037f7ef06704ef2222c6db62cc1979df0 100644
+index 90da160b2dfe1ab1fd35d18510680d19dad8e485..8716de53b5304c89c5c95d9bbb0ab81c223654ba 100644
 --- a/third_party/blink/renderer/platform/geometry/contoured_rect.h
 +++ b/third_party/blink/renderer/platform/geometry/contoured_rect.h
 @@ -52,19 +52,29 @@ class PLATFORM_EXPORT ContouredRect {
@@ -315,7 +315,7 @@ index aac33fed6b728961596ed73ef40caa1c711c5206..49cc2c8260ada3a5370e6cf47016b699
  
    auto draw_as_single_path = [&]() {
 diff --git a/third_party/blink/renderer/platform/runtime_enabled_features.json5 b/third_party/blink/renderer/platform/runtime_enabled_features.json5
-index ce8f3d02852b7b3104c02d7488bdfd8ae4defac3..7da60dede3d8fce0422862eb636cc2f23fcfe116 100644
+index 90770fa9e1fa20570df78fe9b613047ea9c34559..10e1ab7e1b5c07c34f6c8de53befb2a3b689bc26 100644
 --- a/third_party/blink/renderer/platform/runtime_enabled_features.json5
 +++ b/third_party/blink/renderer/platform/runtime_enabled_features.json5
 @@ -254,6 +254,10 @@

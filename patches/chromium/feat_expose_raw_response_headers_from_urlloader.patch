@@ -90,7 +90,7 @@ index cd0634206f2f7de60fb866566f9d907dfb667ece..de3a32fb224f6eecd79dd8d860e4d5f7
    // when it receives the AcceptCHFrame.
    EnabledClientHints? enabled_client_hints;
 diff --git a/services/network/public/mojom/url_response_head.mojom b/services/network/public/mojom/url_response_head.mojom
-index 2551c74d161edc11e3d4e95c858c144a063ae80a..a3d1eb8d487a207a5a9c8cdc01ae01dd0073e485 100644
+index 2577f66df1a33ea3951bba1367e1126edfbaf167..3c0b92498e8d357c57cb4b659f99c9c4121f5515 100644
 --- a/services/network/public/mojom/url_response_head.mojom
 +++ b/services/network/public/mojom/url_response_head.mojom
 @@ -16,6 +16,7 @@ import "services/network/public/mojom/fetch_api.mojom";
@@ -112,7 +112,7 @@ index 2551c74d161edc11e3d4e95c858c144a063ae80a..a3d1eb8d487a207a5a9c8cdc01ae01dd
    string mime_type;
  
 diff --git a/services/network/url_loader.cc b/services/network/url_loader.cc
-index 28c3d075403d6c1540670e6daa542ea43b2b625f..30ba3b3dee53c5e000399b80c021fac52610b6d8 100644
+index 672d7be00ec1d732557ab72b40b57e6986ed5a66..5dbffc21e8dd604837e574d3215a099bed2e066b 100644
 --- a/services/network/url_loader.cc
 +++ b/services/network/url_loader.cc
 @@ -382,6 +382,9 @@ URLLoader::URLLoader(

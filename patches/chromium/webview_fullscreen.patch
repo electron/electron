@@ -15,10 +15,10 @@ Note that we also need to manually update embedder's
 `api::WebContents::IsFullscreenForTabOrPending` value.
 
 diff --git a/content/browser/renderer_host/render_frame_host_impl.cc b/content/browser/renderer_host/render_frame_host_impl.cc
-index 97d69f990142796e83c7397906e29829b09335c4..3eba22408d04cb5dedcf9021094d3047dae0352a 100644
+index d1004e696907746310aed83b8eebdeb93e167358..6d13f3adf6ad74690a77633536c2b58e880b4954 100644
 --- a/content/browser/renderer_host/render_frame_host_impl.cc
 +++ b/content/browser/renderer_host/render_frame_host_impl.cc
-@@ -10144,6 +10144,17 @@ void RenderFrameHostImpl::EnterFullscreen(
+@@ -10146,6 +10146,17 @@ void RenderFrameHostImpl::EnterFullscreen(
      }
    }
  
@@ -37,10 +37,10 @@ index 97d69f990142796e83c7397906e29829b09335c4..3eba22408d04cb5dedcf9021094d3047
    // that can destroy this object. For example, focusing the window
    // synchronously notifies window activation observers, which can end up
 diff --git a/content/browser/web_contents/web_contents_impl.cc b/content/browser/web_contents/web_contents_impl.cc
-index 5cfdafa02f489fb451a50688fb9c2675d3a934a0..2ddd0c75b6c439c87178b80d6729f079d289cd84 100644
+index 7a62e0bf008d5f2239f93f060a1062770bd0c5a8..850f9a3e83cd85e53f08dd665a42d2d1fa2dd6a9 100644
 --- a/content/browser/web_contents/web_contents_impl.cc
 +++ b/content/browser/web_contents/web_contents_impl.cc
-@@ -5023,21 +5023,28 @@ KeyboardEventProcessingResult WebContentsImpl::PreHandleKeyboardEvent(
+@@ -5027,21 +5027,28 @@ KeyboardEventProcessingResult WebContentsImpl::PreHandleKeyboardEvent(
      const input::NativeWebKeyboardEvent& event) {
    OPTIONAL_TRACE_EVENT0(TRACE_DISABLED_BY_DEFAULT("content.verbose"),
                          "WebContentsImpl::PreHandleKeyboardEvent");
@@ -84,7 +84,7 @@ index 5cfdafa02f489fb451a50688fb9c2675d3a934a0..2ddd0c75b6c439c87178b80d6729f079
  
  bool WebContentsImpl::PreHandleMouseEvent(const blink::WebMouseEvent& event) {
 diff --git a/third_party/blink/renderer/core/fullscreen/fullscreen.cc b/third_party/blink/renderer/core/fullscreen/fullscreen.cc
-index b3ba93e838ea34aec875de06afdb9497db1f0269..581b36b05b9910eedf03ef8c1d307270e8b35ea4 100644
+index f494c85f8d4f601d3af8ffd6563dda2c442224de..01ce17cbabf2d7e7f9d1131495a1b044eb11e18b 100644
 --- a/third_party/blink/renderer/core/fullscreen/fullscreen.cc
 +++ b/third_party/blink/renderer/core/fullscreen/fullscreen.cc
 @@ -110,7 +110,6 @@ void FullscreenElementChanged(Document& document,

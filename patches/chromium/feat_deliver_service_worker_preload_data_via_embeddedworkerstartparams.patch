@@ -16,10 +16,10 @@ WebServiceWorkerContextProxy::ElectronPreloadData() getter backed by
 WorkerGlobalScope.
 
 diff --git a/content/browser/service_worker/service_worker_version.cc b/content/browser/service_worker/service_worker_version.cc
-index 810a76c17b58a3aa7e776cc3331a0349006fc279..25ad06fe6906509c59cd8d9dab7ef8128c00b715 100644
+index cb162776118614f74480676322af8116390e5ab5..e32b9659ad8b417a84c80d3583c6b77a50c8fdfd 100644
 --- a/content/browser/service_worker/service_worker_version.cc
 +++ b/content/browser/service_worker/service_worker_version.cc
-@@ -3094,6 +3094,12 @@ void ServiceWorkerVersion::StartWorkerInternal() {
+@@ -3096,6 +3096,12 @@ void ServiceWorkerVersion::StartWorkerInternal() {
    params->ukm_source_id = ukm_source_id_;
    params->storage_key = key_;
  
@@ -33,10 +33,10 @@ index 810a76c17b58a3aa7e776cc3331a0349006fc279..25ad06fe6906509c59cd8d9dab7ef812
    if (policy_container_host_) {
      params->policy_container =
 diff --git a/content/public/browser/content_browser_client.cc b/content/public/browser/content_browser_client.cc
-index bf8b72a95d94c9bddb7b74421161b7e8f24c1f27..525ca0bcb364d2a157989507c750ca16c67976fd 100644
+index bb5bcebb5b4bf0e57dfe122652cd09bee616d4f2..fa54035ded417ad2a2e6b0527c34b33ce03436f6 100644
 --- a/content/public/browser/content_browser_client.cc
 +++ b/content/public/browser/content_browser_client.cc
-@@ -855,6 +855,13 @@ ContentBrowserClient::GetExtraCreateNewWindowReplyData(
+@@ -858,6 +858,13 @@ ContentBrowserClient::GetExtraCreateNewWindowReplyData(
    return std::nullopt;
  }
  
@@ -51,10 +51,10 @@ index bf8b72a95d94c9bddb7b74421161b7e8f24c1f27..525ca0bcb364d2a157989507c750ca16
  ContentBrowserClient::CreateSpeechRecognitionManagerDelegate() {
    return nullptr;
 diff --git a/content/public/browser/content_browser_client.h b/content/public/browser/content_browser_client.h
-index fff27490bf3f446036fa74759b3398395e17f6e6..0fb96cb1efd0d622232fb01de6ad1f7d0573a00f 100644
+index 0990aa849f9d4d5ebf52a2b667da795413022509..6563f460cb1f01dccc833515719933ef4801ce2a 100644
 --- a/content/public/browser/content_browser_client.h
 +++ b/content/public/browser/content_browser_client.h
-@@ -1345,6 +1345,17 @@ class CONTENT_EXPORT ContentBrowserClient {
+@@ -1347,6 +1347,17 @@ class CONTENT_EXPORT ContentBrowserClient {
        RenderFrameHost* new_window_main_frame,
        const GURL& target_url);
  
@@ -169,7 +169,7 @@ index 2210162199e6bb8d3450831f29509b3ac6a15aa4..960ea20c1c9bda384b6caf2f8cb49435
        WebFetchClientSettingsObject outside_fetch_client_settings_object)
        : wait_for_debugger_mode(kDontWaitForDebugger),
 diff --git a/third_party/blink/renderer/core/workers/global_scope_creation_params.h b/third_party/blink/renderer/core/workers/global_scope_creation_params.h
-index 96328e4a079daea7add3937f28db6e216ca0f465..08ad0c80ccb3c1ebe4a0b52d70459c74716c2562 100644
+index ac7806ecbdaa909c98860b460e8a690a952b65ab..4966cc7e6497bd9260b8be1143aeb66bce8c5503 100644
 --- a/third_party/blink/renderer/core/workers/global_scope_creation_params.h
 +++ b/third_party/blink/renderer/core/workers/global_scope_creation_params.h
 @@ -13,6 +13,7 @@
@@ -180,7 +180,7 @@ index 96328e4a079daea7add3937f28db6e216ca0f465..08ad0c80ccb3c1ebe4a0b52d70459c74
  #include "mojo/public/cpp/bindings/pending_remote.h"
  #include "net/storage_access_api/status.h"
  #include "services/metrics/public/cpp/ukm_source_id.h"
-@@ -289,6 +290,11 @@ struct CORE_EXPORT GlobalScopeCreationParams final {
+@@ -288,6 +289,11 @@ struct CORE_EXPORT GlobalScopeCreationParams final {
    // Shared and service worker scripts have no ResourceTiming entry.
    KURL dedicated_worker_script_initiator_url;
  
@@ -207,7 +207,7 @@ index 604734634f07fa7e9bf6a69bda03edcd05b5e7b8..d7b6ddc1357220b5841097a5b2ef5550
    TRACE_EVENT_BEGIN(
        "blink.worker", "WorkerGlobalScope setup",
 diff --git a/third_party/blink/renderer/core/workers/worker_global_scope.h b/third_party/blink/renderer/core/workers/worker_global_scope.h
-index d4d0bf0701b45aeaff5c6426700e47f154e293d9..6a28b1e18708013792ebbffb081f21a410fd71a0 100644
+index c8a3614c6f8b57c7bc0534bbc6da8cf1a70008f7..98b90389cb1c633e761bd1a9da051b8e86a60e9f 100644
 --- a/third_party/blink/renderer/core/workers/worker_global_scope.h
 +++ b/third_party/blink/renderer/core/workers/worker_global_scope.h
 @@ -32,6 +32,7 @@

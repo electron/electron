@@ -90,7 +90,7 @@ index 8af69cac78b7488d28f1f05ccb174793fe5148cd..9f74e511c263d147b5fbe81fe100d217
   private:
    const HWND hwnd_;
 diff --git a/components/viz/service/BUILD.gn b/components/viz/service/BUILD.gn
-index 09d69720948967739c12827969f7acdba2dbd0a5..32595a65a3758bdc1fbf32b020b8ca2cd38b2f62 100644
+index b9e52054298b80982449beff08ff276827683c75..ed661f03db51681c9ab1ae7b94b75c8d4ba718a3 100644
 --- a/components/viz/service/BUILD.gn
 +++ b/components/viz/service/BUILD.gn
 @@ -173,6 +173,8 @@ viz_component("service") {
@@ -520,7 +520,7 @@ index 4f9e8946fa02d859e92a6896beba82721914f868..78486eaa993ee7ffd5188b31503de7dd
    waiting_on_draw_ack_ = true;
  
 diff --git a/components/viz/service/frame_sinks/root_compositor_frame_sink_impl.cc b/components/viz/service/frame_sinks/root_compositor_frame_sink_impl.cc
-index e7efb21bf71fb49dc2734bf76eb0c1bbfba68cca..5ea8f10bdf20b4bb8d6b646fbc3a5f5b63d294be 100644
+index 886a75f4dd00eeacbd1c779beafea0f290bbabd2..86872d5efc1d63d0160db26917b39b87c8a608c0 100644
 --- a/components/viz/service/frame_sinks/root_compositor_frame_sink_impl.cc
 +++ b/components/viz/service/frame_sinks/root_compositor_frame_sink_impl.cc
 @@ -135,7 +135,8 @@ RootCompositorFrameSinkImpl::Create(
@@ -595,7 +595,7 @@ index 98ee808df01b37542a92865f1abed263018e4310..f2bfe82f731c95943d956d405a8a4ed6
  
    // Sends the created child window to the browser process so that it can be
 diff --git a/services/viz/privileged/mojom/compositing/frame_sink_manager.mojom b/services/viz/privileged/mojom/compositing/frame_sink_manager.mojom
-index 92c48972d243f18cf4fb28c85fdbc0419154fc31..a89e2fe84f1632f1d80cf08d2e246d0ae13deb5e 100644
+index 29fb57d9858fb24f4fddf443cc12d24183fe1282..56bd92fefb1070d9701e432e96521900d24ecfa3 100644
 --- a/services/viz/privileged/mojom/compositing/frame_sink_manager.mojom
 +++ b/services/viz/privileged/mojom/compositing/frame_sink_manager.mojom
 @@ -40,6 +40,7 @@ struct RootCompositorFrameSinkParams {

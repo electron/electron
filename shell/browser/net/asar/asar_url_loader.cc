@@ -153,7 +153,7 @@ class AsarURLLoader : public network::mojom::URLLoader {
                          request, std::move(loader), std::move(client),
                          std::unique_ptr<content::FileURLLoaderObserver>(),
                          /*allow_directory_listing=*/false,
-                         extra_response_headers));
+                         extra_response_headers, base::FilePath()));
       MaybeDeleteSelf();
       return;
     }

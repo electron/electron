@@ -10,7 +10,7 @@ Subject: chore: "grandfather in" Electron Views and Delegates
 6448510: Lock further access to View::set_owned_by_client(). | https://chromium-review.googlesource.com/c/chromium/src/+/6448510
 
 diff --git a/ui/views/view.h b/ui/views/view.h
-index 670031752683c8c8dfdb7273a6bf114a15b956f1..155d6b75d6720a8d0ff94ed4edc87638160fde44 100644
+index dd8204fbe1a189e587bafb7ac71f25af6d1cd0cb..1b22c77ff879290b3c2c6c2257faae8a3375d33e 100644
 --- a/ui/views/view.h
 +++ b/ui/views/view.h
 @@ -77,6 +77,17 @@ namespace ash {
@@ -45,7 +45,7 @@ index 670031752683c8c8dfdb7273a6bf114a15b956f1..155d6b75d6720a8d0ff94ed4edc87638
      // These existing cases are "grandfathered in", but there shouldn't be more.
      // See comments atop class.
 diff --git a/ui/views/widget/widget_delegate.h b/ui/views/widget/widget_delegate.h
-index 833883b102e54a27bd0a32fe39885c9df336c76c..1219ef943c4cf22f290aaa77af7517033b0e1179 100644
+index b977af7ca038ba0b9ff7b2b86f895e8a299a33ab..0438df67a783e20d51ba80c972795281265d9ff1 100644
 --- a/ui/views/widget/widget_delegate.h
 +++ b/ui/views/widget/widget_delegate.h
 @@ -161,6 +161,12 @@ namespace crostini {
@@ -61,7 +61,7 @@ index 833883b102e54a27bd0a32fe39885c9df336c76c..1219ef943c4cf22f290aaa77af751703
  namespace exo {
  class ShellSurfaceBase;
  }
-@@ -254,6 +260,7 @@ class VIEWS_EXPORT WidgetDelegate {
+@@ -252,6 +258,7 @@ class VIEWS_EXPORT WidgetDelegate {
  
    class OwnedByWidgetPassKey {
     private:
@@ -69,7 +69,7 @@ index 833883b102e54a27bd0a32fe39885c9df336c76c..1219ef943c4cf22f290aaa77af751703
      // DO NOT ADD TO THIS LIST!
      // These existing cases are "grandfathered in", but there shouldn't be more.
      // See comments atop `SetOwnedByWidget()`.
-@@ -336,6 +343,7 @@ class VIEWS_EXPORT WidgetDelegate {
+@@ -334,6 +341,7 @@ class VIEWS_EXPORT WidgetDelegate {
    };
    class RegisterDeleteCallbackPassKey {
     private:
@@ -77,7 +77,7 @@ index 833883b102e54a27bd0a32fe39885c9df336c76c..1219ef943c4cf22f290aaa77af751703
      // DO NOT ADD TO THIS LIST!
      // These existing cases are "grandfathered in", but there shouldn't be more.
      // See comments atop `RegisterDeleteDelegateCallback()`.
-@@ -899,6 +907,7 @@ class VIEWS_EXPORT WidgetDelegateView : public WidgetDelegate, public View {
+@@ -914,6 +922,7 @@ class VIEWS_EXPORT WidgetDelegateView : public WidgetDelegate, public View {
    const View* AsView(AsViewPassKey) const override;
  
   private:
