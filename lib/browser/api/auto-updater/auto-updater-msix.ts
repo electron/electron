@@ -1,3 +1,4 @@
+import { isMsixDownload } from '@electron/internal/browser/api/auto-updater/msix-download';
 import * as msixUpdate from '@electron/internal/browser/api/auto-updater/msix-update-win';
 
 import { app, net } from 'electron/main';
@@ -144,17 +145,9 @@ class AutoUpdater extends EventEmitter implements Electron.AutoUpdater {
         redirect: 'follow' // Follow redirects to get the final URL
       });
 
-      // Get the final URL after redirects (response.url contains the final URL)
-      const finalUrl = response.url || url;
-      const urlObj = new URL(finalUrl);
-      const pathname = urlObj.pathname.toLowerCase();
-
-      // Check if final URL ends with .msix or .msixbundle extension
-      const hasMsixExtension = pathname.endsWith('.msix') || pathname.endsWith('.msixbundle');
-
-      if (!hasMsixExtension) {
+      if (!isMsixDownload(url, response)) {
         throw new Error(
-          `Update URL does not point to an MSIX file. Expected .msix or .msixbundle extension, got final URL: ${finalUrl}`
+          `Update URL does not point to an MSIX file. Expected .msix or .msixbundle extension, got final URL: ${response.url || url}`
         );
       }
     } catch (error) {

@@ -670,6 +670,32 @@ describe('net module (session)', () => {
   });
 
   describe('net.fetch', () => {
+    it('preserves redirects back to the original URL when cloning a response', async () => {
+      let firstRequest = true;
+      const base = await respondOnce.toRoutes({
+        '/start': (_req, res) => {
+          if (firstRequest) {
+            firstRequest = false;
+            res.writeHead(302, { Location: '/next' }).end();
+          } else {
+            res.end('done');
+          }
+        },
+        '/next': (_req, res) => res.writeHead(307, { Location: '/start' }).end()
+      });
+      const ses = session.fromPartition(`redirect-${Math.random()}`);
+      const url = base + '/start';
+      const response = await ses.fetch(url);
+      expect(() => Object.create(response).clone()).toThrow(TypeError);
+      const clone = response.clone();
+      for (const result of [response, clone, clone.clone()]) {
+        expect(result.url).toBe(url);
+        expect(result.redirected).toBe(true);
+        expect(await result.text()).toBe('done');
+      }
+      expect(() => response.clone()).toThrow(TypeError);
+    });
+
     it('should be able to use a session cookie store', async () => {
       const serverUrl = await respondOnce.toSingleURL((request, response) => {
         response.statusCode = 200;

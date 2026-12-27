@@ -30,15 +30,19 @@ const discardableDuplicateHeaders = new Set([
   'expires'
 ]);
 
+export type { IncomingMessage };
+
 class IncomingMessage extends Readable {
+  readonly _finalUrl: string;
   _shouldPush: boolean = false;
   _data: (Buffer | null)[] = [];
   _responseHead: NodeJS.ResponseHead;
   _resume: (() => void) | null = null;
 
-  constructor(responseHead: NodeJS.ResponseHead) {
+  constructor(responseHead: NodeJS.ResponseHead, finalUrl: string) {
     super();
     this._responseHead = responseHead;
+    this._finalUrl = finalUrl;
   }
 
   get statusCode() {
@@ -461,7 +465,7 @@ export class ClientRequest extends Writable implements Electron.ClientRequest {
     const opts = { ...this._urlLoaderOptions, extraHeaders: stringifyValues(this._urlLoaderOptions.headers) };
     this._urlLoader = createURLLoader(opts);
     this._urlLoader.on('response-started', (event, finalUrl, responseHead) => {
-      const response = (this._response = new IncomingMessage(responseHead));
+      const response = (this._response = new IncomingMessage(responseHead, finalUrl));
       this.emit('response', response);
     });
     this._urlLoader.on('data', (event, data, resume) => {

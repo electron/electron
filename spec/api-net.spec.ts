@@ -1911,9 +1911,30 @@ describe('net module', () => {
           const serverUrl = await respondOnce.toSingleURL((request, response) => {
             response.end('test');
           });
-          const resp = await net.fetch(serverUrl);
+          const resp = await net.fetch(serverUrl + '#fragment');
           expect(resp.ok).toBe(true);
+          expect(resp.url).toBe(serverUrl);
+          expect(resp.redirected).toBe(false);
           expect(await resp.text()).toBe('test');
+        });
+
+        test('can clone a response after the global Response constructor changes', async () => {
+          const url = await respondOnce.toSingleURL((_req, res) => res.end());
+          const response = await net.fetch(url, { method: 'HEAD' });
+          const original = globalThis.Response;
+          try {
+            globalThis.Response = class extends original {
+              clone(): Response {
+                throw new Error('Unexpected call to the replacement clone method');
+              }
+            };
+            const clone = response.clone();
+            expect(clone.url).toBe(url);
+            expect(clone.redirected).toBe(false);
+            expect(clone.body).toBeNull();
+          } finally {
+            globalThis.Response = original;
+          }
         });
 
         test('can upload a string body', async () => {
@@ -2016,11 +2037,17 @@ describe('net module', () => {
           });
           const serverUrl = await respondOnce.toSingleURL((req, res) => {
             res.statusCode = 302;
-            res.setHeader('Location', targetUrl);
+            res.setHeader('Location', targetUrl + '#fragment');
             res.end();
           });
           const resp = await net.fetch(serverUrl);
           expect(resp.status).toBe(200);
+          expect(resp.redirected).toBe(true);
+          expect(resp.url).toBe(targetUrl);
+          const clone = resp.clone();
+          expect(clone.url).toBe(targetUrl);
+          expect(clone.redirected).toBe(true);
+          expect(await clone.text()).toBe('redirected');
           expect(await resp.text()).toBe('redirected');
         });
 
