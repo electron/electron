@@ -1975,13 +1975,13 @@ describe('cpp heap', { retry: 0 }, () => {
       expect(result.frameError).toContain('Render frame was disposed');
     });
 
-    it('retains WebContents through their WebContentsView until native destruction', async () => {
+    it('retains WebContents through their WebContentsView after native destruction', async () => {
       const { remotely } = await startRemoteControlApp(['--js-flags=--expose-gc']);
       const result = await remotely(async (snapshotHelper: string) => {
         const { WebContentsView } = require('electron');
         const { once } = require('node:events');
         const { collectGarbage, snapshotContainsRetainingPath, takeHeapSnapshot } = require(snapshotHelper);
-        const view = new WebContentsView();
+        let view = new WebContentsView();
         const ref = new WeakRef(view.webContents);
 
         await collectGarbage(undefined, 5);
@@ -1998,12 +1998,16 @@ describe('cpp heap', { retry: 0 }, () => {
         await destroyed;
         console.error('WebContentsView retention: destroyed received');
 
+        await collectGarbage(undefined, 5);
+        const retainedAfterClose = ref.deref() === view.webContents && view.webContents.isDestroyed();
+        view = null;
         const released = await collectGarbage(() => !ref.deref());
-        return { retained, retainedByView, released };
+        return { retained, retainedByView, retainedAfterClose, released };
       }, snapshotHelperPath);
 
       expect(result.retained).toBe(true);
       expect(result.retainedByView).toBe(true);
+      expect(result.retainedAfterClose).toBe(true);
       expect(result.released).toBe(true);
     });
 

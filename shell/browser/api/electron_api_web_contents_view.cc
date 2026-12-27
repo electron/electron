@@ -159,11 +159,6 @@ class WebContentsViewHost final : public View::Host,
  private:
   ~WebContentsViewHost() override;
 
-  // The wrapper of a WebContentsViewHost is always a WebContentsView.
-  static WebContentsView* AsWebContentsView(const WrapperRef<View>& api_view) {
-    return static_cast<WebContentsView*>(api_view.operator->());
-  }
-
   // NativePeer:
   void OnShutdown() override;
   void TearDownNative() override;
@@ -323,8 +318,6 @@ int WebContentsViewHost::NonClientHitTest(const gfx::Point& point) {
 
 void WebContentsViewHost::WebContentsDestroyed() {
   api_web_contents_.Clear();
-  if (auto api_view = wrapper())
-    AsWebContentsView(api_view)->OnWebContentsDestroyed();
   RemoveFromParent();
 }
 
@@ -454,10 +447,6 @@ WebContents* WebContentsView::GetLiveWebContents() const {
                  web_contents->web_contents()
              ? web_contents
              : nullptr;
-}
-
-void WebContentsView::OnWebContentsDestroyed() {
-  api_web_contents_ = nullptr;
 }
 
 bool WebContentsView::IsUsable() const {

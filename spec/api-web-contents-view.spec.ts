@@ -3,7 +3,7 @@ import { BaseWindow, BrowserWindow, View, WebContentsView, webContents, screen }
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import { once } from 'node:events';
-import { setTimeout as setTimeoutAsync } from 'node:timers/promises';
+import { setImmediate, setTimeout as setTimeoutAsync } from 'node:timers/promises';
 
 import { HexColors, ScreenCapture, hasCapturableScreen, nextFrameTime } from './lib/screen-helpers.ts';
 import { defer, ifdescribe, waitUntil } from './lib/spec-helpers.ts';
@@ -44,6 +44,19 @@ describe('WebContentsView', () => {
       webContents.getAllWebContents().filter((contents) => !existingWebContents.has(contents)),
       'expected only single webcontents to be created'
     ).toEqual([wc]);
+  });
+
+  it('keeps the webContents wrapper accessible after close', async () => {
+    const view = new WebContentsView();
+    const contents = view.webContents;
+    const destroyed = once(contents, 'destroyed');
+    contents.close();
+    await destroyed;
+    // Let the remaining native observers run after the destroyed event.
+    await setImmediate();
+
+    expect(view.webContents).toBe(contents);
+    expect(view.webContents.isDestroyed()).toBe(true);
   });
 
   it('ignores native updates after an externally owned webContents is destroyed', async () => {

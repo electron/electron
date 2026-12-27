@@ -62,15 +62,14 @@ class WebContentsView final : public View {
   void RegisterDraggableRegionProvider(NativeWindow* window);
 
  private:
-  friend class WebContentsViewHost;
-
   // View:
   bool IsUsable() const override;
 
   WebContentsViewHost* web_contents_view_host() const;
   WebContents* GetLiveWebContents() const;
-  void OnWebContentsDestroyed();
 
+  // Keep the wrapper available to JS for view.webContents.isDestroyed().
+  // Native operations must use GetLiveWebContents() instead.
   cppgc::Member<WebContents> api_web_contents_;
 };
 
