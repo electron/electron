@@ -2024,6 +2024,30 @@ describe('net module', () => {
           expect(await resp.text()).toBe('redirected');
         });
 
+        test('returns the first redirect without following it in manual mode', async () => {
+          const requests: string[] = [];
+          const serverUrl = await respondOnce((req, res) => {
+            requests.push(req.url!);
+            if (req.url === '/start') {
+              res.writeHead(302, { Location: '/next', 'X-Test': ['one', 'two'] });
+            }
+            res.end('body');
+          });
+          const resp = await net.fetch(serverUrl + '/start', { redirect: 'manual' });
+          expect(resp.status).toBe(302);
+          expect(resp.headers.get('location')).toBe('/next');
+          expect(resp.headers.get('x-test')).toBe('one, two');
+          expect(resp.body).toBeNull();
+          expect(requests).toEqual(['/start']);
+        });
+
+        test('returns the response body in manual mode when there is no redirect', async () => {
+          const serverUrl = await respondOnce.toSingleURL((req, res) => res.end('ok'));
+          const resp = await net.fetch(serverUrl, { redirect: 'manual' });
+          expect(resp.status).toBe(200);
+          expect(await resp.text()).toBe('ok');
+        });
+
         test('should reject a redirect from http to file:', async () => {
           const serverUrl = await respondOnce.toSingleURL((req, res) => {
             res.statusCode = 302;
