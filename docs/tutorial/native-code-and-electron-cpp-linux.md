@@ -9,7 +9,7 @@ Specifically, we'll be using GTK3 for our GUI interface, which provides:
 * Integration with the native theming and accessibility features of Linux desktops
 
 > [!NOTE]
-> We specifically use GTK3 because that's what Chromium (and by extension, Electron) uses internally. Using GTK4 would cause runtime conflicts since both GTK3 and GTK4 would be loaded in the same process. If and when Chromium upgrades to GTK4, you will likely be able to easily upgrade your native code to GTK4, too.
+> This addon links against GTK3. Electron can load GTK3 or GTK4, but the two versions cannot run in the same process. If Electron [defaults to GTK4](../breaking-changes.md#changed-gtk-4-is-default-when-running-gnome), start your app with `electron --gtk-version=3 .` to use this addon. Switching to GTK4 requires porting the addon as well.
 
 This tutorial will be most useful to those who already have some familiarity with GTK development on Linux. You should have experience with basic GTK concepts like widgets, signals, and the main event loop. In the interest of brevity, we're not spending too much time explaining the individual GTK elements we're using or the code we're writing for them. This allows this tutorial to be really helpful for those who already know GTK development and want to use their skills with Electron - without having to also be an entire GTK documentation.
 
@@ -1656,7 +1656,6 @@ You've now built a complete native Node.js addon for Linux using C++ and GTK3. T
 1. Provides a bidirectional bridge between JavaScript and C++
 1. Creates a native GTK3 GUI that runs in its own thread
 1. Implements a simple Todo application with add functionality
-1. Uses GTK3, which is compatible with Electron's Chromium runtime
 1. Handles callbacks from C++ to JavaScript safely
 
 This foundation can be extended to implement more complex Linux-specific features in your Electron applications. You can access system features, integrate with Linux-specific libraries, or create performant native UIs while maintaining the flexibility and ease of development that Electron provides.
