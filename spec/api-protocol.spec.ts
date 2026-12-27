@@ -2811,6 +2811,34 @@ describe('protocol module', () => {
       expect(await contents.executeJavaScript('document.documentElement.textContent')).toBe('hello');
     });
 
+    it('lets Chromium follow a cross-origin redirect returned by a protocol handler', async () => {
+      let targetRequests = 0;
+      const target = http.createServer((req, res) => {
+        if (req.url !== '/login') return res.writeHead(404).end();
+        targetRequests++;
+        res.end('redirected');
+      });
+      defer(() => target.close());
+      const targetUrl = (await listen(target)).url + '/login';
+      const start = http.createServer((req, res) => {
+        if (req.url !== '/start') return res.writeHead(404).end();
+        res.writeHead(302, { Location: targetUrl }).end();
+      });
+      defer(() => start.close());
+      const startUrl = (await listen(start)).url + '/start';
+
+      const ses = session.fromPartition(`protocol-redirect-${randomUUID()}`);
+      ses.protocol.handle('http', (req) => ses.fetch(req, { bypassCustomProtocolHandlers: true, redirect: 'manual' }));
+      defer(() => ses.protocol.unhandle('http'));
+
+      const w = new BrowserWindow({ show: false, webPreferences: { session: ses } });
+      await w.loadURL(startUrl);
+      expect(w.webContents.getURL()).toBe(targetUrl);
+      expect(await w.webContents.executeJavaScript('window.location.href')).toBe(targetUrl);
+      expect(await w.webContents.executeJavaScript('document.body.innerText')).toBe('redirected');
+      expect(targetRequests).toBe(1);
+    });
+
     it('supports sniffing mime type', async () => {
       protocol.handle('http', async (req) => {
         return net.fetch(req, { bypassCustomProtocolHandlers: true });

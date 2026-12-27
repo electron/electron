@@ -1241,12 +1241,26 @@ custom protocol handlers will not be called for this request. This allows forwar
 intercepted request to the built-in handler. [webRequest](web-request.md)
 handlers will still be triggered when bypassing custom protocols.
 
+By default, `ses.fetch()` follows redirects. With `redirect: 'manual'`, it
+returns the first redirect's status and available headers, including
+`Location`, without following the redirect. The redirect response has a
+null body and an empty `statusText`. Chromium handles cookies according to
+the request's credentials mode, but omits `Set-Cookie` from the redirect
+response headers.
+
+When forwarding requests from a protocol handler, use `redirect: 'manual'`
+if you want Chromium to follow redirects and update the navigation URL.
+
 ```js
-protocol.handle('https', (req) => {
-  if (req.url === 'https://my-app.com') {
+const ses = session.defaultSession
+ses.protocol.handle('https', (req) => {
+  if (req.url === 'https://my-app.com/') {
     return new Response('<body>my app</body>')
   } else {
-    return net.fetch(req, { bypassCustomProtocolHandlers: true })
+    return ses.fetch(req, {
+      bypassCustomProtocolHandlers: true,
+      redirect: 'manual'
+    })
   }
 })
 ```

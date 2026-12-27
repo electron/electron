@@ -4,6 +4,20 @@ import { ClientRequestConstructorOptions, ClientRequest, IncomingMessage, Sessio
 
 import { Readable, Writable, isReadable } from 'stream';
 
+function toResponseHeaders(values: Record<string, string | string[]>) {
+  const headers = new Headers();
+  for (const [name, value] of Object.entries(values)) {
+    if (Array.isArray(value)) {
+      for (const item of value) {
+        headers.append(name, toByteString(item));
+      }
+    } else if (typeof value === 'string') {
+      headers.set(name, toByteString(value));
+    }
+  }
+  return headers;
+}
+
 function createDeferredPromise<T, E extends Error = Error>(): {
   promise: Promise<T>;
   resolve: (x: T) => void;
@@ -108,19 +122,24 @@ export function fetchWithSession(
     r.setHeader(k, v);
   }
 
+  if (req.redirect === 'manual') {
+    r.once('redirect', (status, _method, _url, headers) => {
+      if (locallyAborted) return;
+      // Stop the loader synchronously before ClientRequest treats the
+      // unfollowed redirect as an error. The redirect event has no body.
+      r.abort();
+      try {
+        p.resolve(new Response(null, { status, headers: toResponseHeaders(headers) }));
+      } catch (err: any) {
+        p.reject(err);
+      }
+    });
+  }
+
   r.on('response', (resp: IncomingMessage) => {
     if (locallyAborted) return;
     try {
-      const headers = new Headers();
-      for (const [k, v] of Object.entries(resp.headers)) {
-        if (Array.isArray(v)) {
-          for (const item of v) {
-            headers.append(k, toByteString(item));
-          }
-        } else if (typeof v === 'string') {
-          headers.set(k, toByteString(v));
-        }
-      }
+      const headers = toResponseHeaders(resp.headers);
       const nullBodyStatus = [101, 204, 205, 304];
       const body =
         nullBodyStatus.includes(resp.statusCode) || req.method === 'HEAD'

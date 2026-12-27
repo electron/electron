@@ -690,6 +690,19 @@ describe('net module (session)', () => {
       expect(response.headers.get('x-cookie')).toBe(`wild_cookie=${cookieVal}`);
     });
 
+    it('stores cookies from a manual redirect in the requesting session', async () => {
+      const ses = session.fromPartition(`cookie-tests-${Math.random()}`);
+      const url = await respondOnce.toSingleURL((req, res) => {
+        res.writeHead(302, { Location: '/next', 'Set-Cookie': ['a=1; Path=/', 'b=2; Path=/'] }).end();
+      });
+      const request = new Request(url, { redirect: 'manual', credentials: 'include' });
+      const response = await ses.fetch(request);
+      expect(response.status).toBe(302);
+      expect(response.headers.get('location')).toBe('/next');
+      const cookies = await ses.cookies.get({ url });
+      expect(cookies.map((cookie) => cookie.name).sort()).toEqual(['a', 'b']);
+    });
+
     describe('webRequest', () => {
       afterEach(() => {
         session.defaultSession.webRequest.onBeforeRequest(null);
