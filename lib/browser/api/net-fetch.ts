@@ -1,8 +1,28 @@
-import { allowAnyProtocol, toByteString } from '@electron/internal/common/api/net-client-request';
+import { allowAnyProtocol, type IncomingMessage, toByteString } from '@electron/internal/common/api/net-client-request';
 
-import { ClientRequestConstructorOptions, ClientRequest, IncomingMessage, Session as SessionT } from 'electron/main';
+import { ClientRequestConstructorOptions, ClientRequest, Session as SessionT } from 'electron/main';
 
 import { Readable, Writable, isReadable } from 'stream';
+
+// ResponseInit cannot supply the URL list. Let Undici clone the body and
+// headers, then restore the URL information on the new Response as well.
+function cloneResponse(this: Response) {
+  // The global Response constructor may have changed since the fetch.
+  const clone = Object.getPrototypeOf(this)?.clone;
+  // An object inheriting from this response would recurse into this method.
+  if (typeof clone !== 'function' || clone === cloneResponse) {
+    throw new TypeError('Illegal invocation');
+  }
+  return setResponseURL(clone.call(this), this.url, this.redirected);
+}
+
+function setResponseURL(response: Response, url: string, redirected: boolean) {
+  return Object.defineProperties(response, {
+    url: { value: url, configurable: true },
+    redirected: { value: redirected, configurable: true },
+    clone: { value: cloneResponse, writable: true, configurable: true }
+  });
+}
 
 function createDeferredPromise<T, E extends Error = Error>(): {
   promise: Promise<T>;
@@ -108,9 +128,15 @@ export function fetchWithSession(
     r.setHeader(k, v);
   }
 
-  r.on('response', (resp: IncomingMessage) => {
+  let redirected = false;
+  r.once('redirect', () => {
+    redirected = true;
+  });
+
+  r.on('response', (message) => {
     if (locallyAborted) return;
     try {
+      const resp = message as IncomingMessage;
       const headers = new Headers();
       for (const [k, v] of Object.entries(resp.headers)) {
         if (Array.isArray(v)) {
@@ -125,12 +151,13 @@ export function fetchWithSession(
       const body =
         nullBodyStatus.includes(resp.statusCode) || req.method === 'HEAD'
           ? null
-          : (Readable.toWeb(resp as unknown as Readable) as ReadableStream);
+          : (Readable.toWeb(resp) as ReadableStream);
       const rResp = new Response(body, {
         headers,
         status: resp.statusCode,
         statusText: resp.statusMessage
       });
+      setResponseURL(rResp, resp._finalUrl.split('#', 1)[0], redirected);
       (rResp as any).__original_resp = resp;
       // protocol.handle relays a Response that comes back untouched without
       // pumping its body through JS; it needs the loader and the exact stream.

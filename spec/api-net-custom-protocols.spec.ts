@@ -117,8 +117,10 @@ describe('net module custom protocols', () => {
     defer(() => {
       protocol.unregisterProtocol('electron-test');
     });
-    const body = await net.fetch('http://foo').then((r) => r.text());
-    expect(body).toBe('hello electron-test://bar');
+    const response = await net.fetch('http://foo');
+    expect(response.url).toBe('electron-test://bar');
+    expect(response.redirected).toBe(true);
+    expect(await response.text()).toBe('hello electron-test://bar');
   });
 
   it('can be redirected from file to file', async () => {
