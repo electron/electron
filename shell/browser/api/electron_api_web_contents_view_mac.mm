@@ -8,83 +8,78 @@
 
 #import <Cocoa/Cocoa.h>
 #include <objc/runtime.h>
-#include <string>
 
-#include "base/strings/string_util.h"
-#include "base/strings/stringprintf.h"
+#include "base/check.h"
 
 namespace {
 
-// Suffix appended to a view's real class name to form our synthesized
-// non-interactive subclass, e.g.
-// "RenderWidgetHostViewCocoa_ElectronNonInteractive".
-constexpr char kSubclassSuffix[] = "_ElectronNonInteractive";
+// Key for the associated object that marks a view as ignoring mouse events.
+char kIgnoreMouseEventsKey;
 
-// -hitTest: override installed on the synthesized subclass only. Returning nil
-// is AppKit's "this point isn't mine" signal: the superview's default
-// implementation keeps walking its remaining subviews, so the click falls
-// through to whatever sibling is underneath — the Cocoa analogue of
-// aura's EventTargetingPolicy::kNone.
-NSView* NonInteractiveHitTest(id self_view, SEL _cmd, NSPoint point) {
-  return nil;
+NSView* IgnoringHitTest(id self_view, SEL _cmd, NSPoint point);
+
+bool IsIgnoringMouseEvents(NSView* view) {
+  return [objc_getAssociatedObject(view, &kIgnoreMouseEventsKey) boolValue];
 }
 
-// Returns (creating on first use) the non-interactive subclass of `base_class`.
-// Cached per base class, since registering the same name twice fails.
-Class GetOrCreateNonInteractiveSubclass(Class base_class) {
-  const std::string subclass_name =
-      base::StringPrintf("%s%s", class_getName(base_class), kSubclassSuffix);
-
-  if (Class existing = objc_lookUpClass(subclass_name.c_str()))
-    return existing;
-
-  // Look this up before allocating the class pair so that bailing out on a
-  // missing method doesn't leave an allocated-but-unregistered class behind.
-  Method hit_test = class_getInstanceMethod(base_class, @selector(hitTest:));
-  if (!hit_test)
-    return nil;
-
-  Class subclass = objc_allocateClassPair(base_class, subclass_name.c_str(), 0);
-  if (!subclass)
-    return nil;
-
-  class_addMethod(subclass, @selector(hitTest:),
-                  reinterpret_cast<IMP>(NonInteractiveHitTest),
-                  method_getTypeEncoding(hit_test));
-
-  class_addMethod(subclass, @selector(class),
-                  imp_implementationWithBlock(^Class(id _self) {
-                    return base_class;
-                  }),
-                  "#@:");
-
-  objc_registerClassPair(subclass);
-  return subclass;
+// Returns the -hitTest: implementation below our override. Skipping our IMP
+// also avoids recursing into KVO subclasses that inherit it.
+IMP OriginalHitTest(Class cls) {
+  SEL hit_test = @selector(hitTest:);
+  for (Class superclass = class_getSuperclass(cls); superclass;
+       superclass = class_getSuperclass(superclass)) {
+    IMP implementation = class_getMethodImplementation(superclass, hit_test);
+    if (implementation != reinterpret_cast<IMP>(IgnoringHitTest))
+      return implementation;
+  }
+  return nullptr;
 }
 
-bool IsNonInteractive(NSView* view) {
-  const char* name = class_getName(object_getClass(view));
-  return base::EndsWith(name,
-                        kSubclassSuffix);  // from base/strings/string_util.h
+// -hitTest: override installed on classes of views that ignore mouse events.
+// Returning nil is AppKit's "this point isn't mine" signal, so the superview
+// keeps walking its other subviews, like aura's EventTargetingPolicy::kNone.
+NSView* IgnoringHitTest(id self_view, SEL _cmd, NSPoint point) {
+  if (IsIgnoringMouseEvents(self_view))
+    return nil;
+
+  IMP original = OriginalHitTest(object_getClass(self_view));
+  if (!original)
+    return nil;
+  using HitTestImpl = NSView* (*)(id, SEL, NSPoint);
+  return reinterpret_cast<HitTestImpl>(original)(self_view, _cmd, point);
+}
+
+// Installs the -hitTest: override on |view|'s class once, leaving the
+// implementation inherited by other views and the object's class untouched.
+void InstallIgnoringHitTest(NSView* view) {
+  Class cls = object_getClass(view);
+  if (class_getMethodImplementation(cls, @selector(hitTest:)) ==
+      reinterpret_cast<IMP>(IgnoringHitTest)) {
+    return;  // Already installed, here or on a subclass.
+  }
+
+  Method inherited = class_getInstanceMethod(cls, @selector(hitTest:));
+  if (!inherited)
+    return;
+  // Fails only if the class implements -hitTest: itself; fail loudly rather
+  // than silently not ignoring if a Chromium class starts overriding it.
+  const BOOL added = class_addMethod(cls, @selector(hitTest:),
+                                     reinterpret_cast<IMP>(IgnoringHitTest),
+                                     method_getTypeEncoding(inherited));
+  CHECK(added) << "class already implements -hitTest: " << class_getName(cls);
 }
 
 void SetViewHitTestable(NSView* view, bool hit_testable) {
-  Class current = object_getClass(view);
-  const bool currently_swizzled = IsNonInteractive(view);
-
   if (hit_testable) {
-    if (currently_swizzled) {
-      if (Class superclass = class_getSuperclass(current))
-        object_setClass(view, superclass);
-    }
+    // The override stays on the class; hit testing behaves normally again.
+    objc_setAssociatedObject(view, &kIgnoreMouseEventsKey, nil,
+                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     return;
   }
 
-  if (currently_swizzled)
-    return;
-
-  if (Class subclass = GetOrCreateNonInteractiveSubclass(current))
-    object_setClass(view, subclass);
+  InstallIgnoringHitTest(view);
+  objc_setAssociatedObject(view, &kIgnoreMouseEventsKey, @YES,
+                           OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 
 }  // namespace
@@ -92,6 +87,10 @@ void SetViewHitTestable(NSView* view, bool hit_testable) {
 namespace electron::api {
 
 void WebContentsViewHost::ApplyIgnoreMouseEvents(bool ignore) {
+  // Another WebContentsView may have adopted the webContents, so only the
+  // owner applies the setting.
+  if (!GetOwnedInspectableView())
+    return;
   if (!api_web_contents_ || !api_web_contents_->web_contents())
     return;
 

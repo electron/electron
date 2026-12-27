@@ -56,7 +56,6 @@ class WebContentsView final : public View {
   WebContents* GetWebContents();
   void SetBackgroundColor(std::optional<WrappedSkColor> color);
   void SetBorderRadius(int radius);
-  void SetIgnoreMouseEvents(bool ignore) override;
 
   // Lets |window| hit test this view's draggable regions until the view is
   // removed from it or its native peer is released.
@@ -67,6 +66,7 @@ class WebContentsView final : public View {
 
   // View:
   bool IsUsable() const override;
+  void OnIgnoreMouseEventsChanged(bool ignore) override;
 
   WebContentsViewHost* web_contents_view_host() const;
   WebContents* GetLiveWebContents() const;

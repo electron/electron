@@ -56,6 +56,53 @@
 
 namespace electron::api {
 
+// The native view of a WebContentsView. It holds the webContents'
+// InspectableWebContentsView, which the webContents owns and deletes with
+// itself, so that the WebContentsView keeps one native view, and its place in
+// the view tree, for its whole life. The inspectable view fills it and stays
+// its last child. Child views added from JavaScript go before it, where they
+// went when they were added to the inspectable view itself.
+class WebContentsContainerView : public views::View,
+                                 public views::ViewObserver {
+  METADATA_HEADER(WebContentsContainerView, views::View)
+
+ public:
+  WebContentsContainerView();
+  ~WebContentsContainerView() override;
+
+  void TakeInspectableView(InspectableWebContentsView* inspectable_view);
+
+  // The inspectable view, while it is still here. Null once another
+  // WebContentsView has adopted the webContents, or the webContents has
+  // deleted it.
+  InspectableWebContentsView* GetOwnedInspectableView();
+
+  // Whether |child| is the inspectable view and was removed because the
+  // webContents is deleting it, rather than because another WebContentsView
+  // adopted the webContents.
+  bool IsInspectableViewBeingDeleted(const views::View* child) const;
+
+  // Invoked when this view's bounds have changed, including a move that keeps
+  // its size, but before its children (and therefore the page's
+  // RenderWidgetHostView) have been laid out to match.
+  void SetBoundsChangedCallback(base::RepeatingClosure callback);
+
+  // views::View:
+  void OnBoundsChanged(const gfx::Rect& previous_bounds) override;
+  void Layout(PassKey) override;
+
+ private:
+  // views::ViewObserver:
+  void OnViewHierarchyWillBeDeleted(views::View* observed_view) override;
+  void OnViewIsDeleting(views::View* observed_view) override;
+
+  views::ViewTracker inspectable_view_;
+  bool inspectable_view_deleting_ = false;
+  base::RepeatingClosure bounds_changed_callback_;
+  base::ScopedObservation<views::View, views::ViewObserver>
+      inspectable_view_observation_{this};
+};
+
 BEGIN_METADATA(WebContentsContainerView)
 END_METADATA
 
@@ -205,6 +252,10 @@ void WebContentsViewHost::UnregisterDraggableRegionProvider() {
 
 #if !BUILDFLAG(IS_MAC)
 void WebContentsViewHost::ApplyIgnoreMouseEvents(bool ignore) {
+  // Another WebContentsView may have adopted the webContents, so only the
+  // owner applies the setting.
+  if (!GetOwnedInspectableView())
+    return;
   if (!api_web_contents_ || !api_web_contents_->web_contents())
     return;
 
@@ -235,7 +286,7 @@ int WebContentsViewHost::NonClientHitTest(const gfx::Point& point) {
   if (!inspectable_view || !view()->GetVisible())
     return HTNOWHERE;
   if (auto api_view = wrapper())
-    if (api_view->GetIgnoreMouseEvents())
+    if (api_view->ShouldIgnoreMouseEvents())
       return HTNOWHERE;
   if (auto* web_contents = GetLiveWebContents()) {
     // Convert the point to the contents view's coordinate space rather than
@@ -270,25 +321,6 @@ void WebContentsViewHost::WebContentsDestroyed() {
   RemoveFromParent();
 }
 
-void WebContentsViewHost::RenderViewHostChanged(
-    content::RenderViewHost* old_host,
-    content::RenderViewHost* new_host) {
-  if (!new_host)
-    return;
-  // A new RenderViewHost brings a new RenderWidgetHostView whose native view
-  // does not carry the stored interactive state, and it may not exist yet, so
-  // re-apply on a later task. ReapplyIgnoreMouseEvents targets the current
-  // native view, making this idempotent across further swaps.
-  base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
-      FROM_HERE, base::BindOnce(&WebContentsViewHost::ReapplyIgnoreMouseEvents,
-                                weak_factory_.GetWeakPtr()));
-}
-
-void WebContentsViewHost::ReapplyIgnoreMouseEvents() {
-  if (auto api_view = wrapper())
-    ApplyIgnoreMouseEvents(api_view->GetIgnoreMouseEvents());
-}
-
 void WebContentsViewHost::OnChildViewRemoved(views::View* observed_view,
                                              views::View* child) {
   View::Host::OnChildViewRemoved(observed_view, child);
@@ -318,7 +350,7 @@ void WebContentsViewHost::OnViewAddedToWidget(views::View* observed_view) {
   native_window->AddObserver(this);
   if (auto api_view = wrapper()) {
     ApplyBorderRadius(api_view->border_radius());
-    ApplyIgnoreMouseEvents(api_view->GetIgnoreMouseEvents());
+    ApplyIgnoreMouseEvents(api_view->ShouldIgnoreMouseEvents());
   }
   if (HasLivePage())
     ScheduleWindowControlsOverlayUpdate();
@@ -446,10 +478,9 @@ void WebContentsView::SetBorderRadius(int radius) {
   web_contents_view_host()->ApplyBorderRadius(border_radius());
 }
 
-void WebContentsView::SetIgnoreMouseEvents(bool ignore) {
-  View::SetIgnoreMouseEvents(ignore);
-  web_contents_view_host()->ApplyIgnoreMouseEvents(
-      View::GetIgnoreMouseEvents());
+void WebContentsView::OnIgnoreMouseEventsChanged(bool ignore) {
+  if (WebContentsViewHost* host = web_contents_view_host())
+    host->ApplyIgnoreMouseEvents(ignore);
 }
 
 void WebContentsView::RegisterDraggableRegionProvider(NativeWindow* window) {
@@ -554,7 +585,6 @@ void WebContentsView::FillObjectTemplate(v8::Isolate* isolate,
   gin_helper::ObjectTemplateBuilder(isolate, templ)
       .SetMethod<&WebContentsView::SetBackgroundColor>("setBackgroundColor")
       .SetMethod<&WebContentsView::SetBorderRadius>("setBorderRadius")
-      .SetMethod<&WebContentsView::SetIgnoreMouseEvents>("setIgnoreMouseEvents")
       .SetProperty<&WebContentsView::GetWebContents>("webContents");
 }
 
