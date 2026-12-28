@@ -94,6 +94,13 @@ class View : public gin::Wrappable<View>,
   void SetBackgroundColor(std::optional<WrappedSkColor> color);
   void SetBorderRadius(int radius);
   void SetBackgroundBlur(int blur_radius);
+  virtual void SetIgnoreMouseEvents(bool ignore);
+  // The value set on this view; does not include an ancestor's setting.
+  bool GetIgnoreMouseEvents() const { return ignore_mouse_events_; }
+  // Whether this view or an ancestor ignores mouse events.
+  bool ShouldIgnoreMouseEvents() const {
+    return ignore_mouse_events_ || ignore_mouse_events_inherited_;
+  }
   void SetVisible(bool visible);
   bool GetVisible() const;
 
@@ -110,7 +117,12 @@ class View : public gin::Wrappable<View>,
 
   virtual bool IsUsable() const;
 
+  // Applies the effective state to this view's native resources, such as a
+  // WebContentsView's page. Descendants are updated separately.
+  virtual void OnIgnoreMouseEventsChanged(bool ignore) {}
+
  private:
+  friend class BaseWindow;
   friend class Host;
 
   // A node in the singly linked list of child views, in z-order.
@@ -142,9 +154,17 @@ class View : public gin::Wrappable<View>,
   ui::Layer* GetLayer();
   void ApplyBorderRadius();
 
+  // Pushes the effective state to the native view and descendants.
+  void UpdateIgnoreMouseEvents();
+  // Updates the state inherited from an ancestor.
+  void SetIgnoreMouseEventsInherited(bool inherited);
+
   cppgc::Member<ChildEntry> first_child_;
   v8::TracedReference<v8::Function> layout_callback_;
   std::optional<int> border_radius_;
+  bool ignore_mouse_events_ = false;
+  bool ignore_mouse_events_inherited_ = false;
+  bool applied_ignore_mouse_events_ = false;
   std::unique_ptr<Host, NativePeerBase::Deleter> host_;
 };
 

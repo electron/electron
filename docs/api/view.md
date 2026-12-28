@@ -187,6 +187,47 @@ added:
 > [!NOTE]
 > You must set a background color with an alpha channel (e.g. `#80ffffff`) in order for the blur effect to be visible.
 
+#### `view.setIgnoreMouseEvents(ignore)`
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/53841
+```
+-->
+
+* `ignore` boolean - If true, the view will not receive mouse events. Events will fall-through to views below. Defaults to `false`.
+
+The setting covers the view and its descendant views, including the page of a
+child `WebContentsView`.
+
+The events fall through to the views below the ignoring one in the same window.
+Unlike `win.setIgnoreMouseEvents(ignore[, options])` there is no `forward`
+option: events are never forwarded to other applications, and when no view is
+below them they are still consumed by the same window.
+
+Focus and keyboard input are unaffected: the view's page can still be focused and
+receive key events, and `webContents.sendInputEvent()` still works. A docked
+DevTools window stays interactive.
+
+> [!NOTE]
+> While a view is ignoring mouse events, its draggable regions
+> (`-webkit-app-region: drag`) no longer drag the window, because the view no
+> longer answers hit tests.
+
+#### `view.getIgnoreMouseEvents()`
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/53841
+```
+-->
+
+Returns `boolean` - Whether this view is set to ignore mouse events. This is the
+view's own setting: a view also ignores mouse events while one of its parents
+does, but that is **not** reflected here.
+
 #### `view.setVisible(visible)`
 
 <!--

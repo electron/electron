@@ -19,6 +19,7 @@
 #include "content/public/browser/web_contents_observer.h"
 #include "gin/data_object_builder.h"
 #include "shell/browser/api/electron_api_web_contents.h"
+#include "shell/browser/api/electron_api_web_contents_view_host.h"
 #include "shell/browser/draggable_region_provider.h"
 #include "shell/browser/javascript_environment.h"
 #include "shell/browser/native_window.h"
@@ -49,9 +50,11 @@
 #include "v8/include/cppgc/persistent.h"
 #include "v8/include/v8-cppgc.h"
 
-namespace electron::api {
+#if defined(USE_AURA)
+#include "ui/aura/window.h"
+#endif
 
-namespace {
+namespace electron::api {
 
 // The native view of a WebContentsView. It holds the webContents'
 // InspectableWebContentsView, which the webContents owns and deletes with
@@ -64,71 +67,34 @@ class WebContentsContainerView : public views::View,
   METADATA_HEADER(WebContentsContainerView, views::View)
 
  public:
-  WebContentsContainerView() {
-    // Lets a flex layout in the parent size the view, as it did the
-    // inspectable view.
-    SetProperty(
-        views::kFlexBehaviorKey,
-        views::FlexSpecification(views::MinimumFlexSizeRule::kScaleToMinimum,
-                                 views::MaximumFlexSizeRule::kUnbounded));
-    GetViewAccessibility().SetIsIgnored(true);
-  }
+  WebContentsContainerView();
+  ~WebContentsContainerView() override;
 
-  void TakeInspectableView(InspectableWebContentsView* inspectable_view) {
-    // Layouts set from JavaScript arrange only the JavaScript children.
-    inspectable_view->SetProperty(views::kViewIgnoredByLayoutKey, true);
-    AddChildViewRaw(static_cast<views::View*>(inspectable_view));
-    inspectable_view->SetBoundsRect(GetLocalBounds());
-    inspectable_view_.SetView(inspectable_view);
-    inspectable_view_deleting_ = false;
-    inspectable_view_observation_.Reset();
-    inspectable_view_observation_.Observe(inspectable_view);
-  }
+  void TakeInspectableView(InspectableWebContentsView* inspectable_view);
 
   // The inspectable view, while it is still here. Null once another
   // WebContentsView has adopted the webContents, or the webContents has
   // deleted it.
-  InspectableWebContentsView* GetOwnedInspectableView() {
-    views::View* view = inspectable_view_.view();
-    return view && view->parent() == this
-               ? static_cast<InspectableWebContentsView*>(view)
-               : nullptr;
-  }
+  InspectableWebContentsView* GetOwnedInspectableView();
 
   // Whether |child| is the inspectable view and was removed because the
   // webContents is deleting it, rather than because another WebContentsView
   // adopted the webContents.
-  bool IsInspectableViewBeingDeleted(const views::View* child) const {
-    return inspectable_view_deleting_ && child == inspectable_view_.view();
-  }
+  bool IsInspectableViewBeingDeleted(const views::View* child) const;
 
   // Invoked when this view's bounds have changed, including a move that keeps
   // its size, but before its children (and therefore the page's
   // RenderWidgetHostView) have been laid out to match.
-  void SetBoundsChangedCallback(base::RepeatingClosure callback) {
-    bounds_changed_callback_ = std::move(callback);
-  }
+  void SetBoundsChangedCallback(base::RepeatingClosure callback);
 
   // views::View:
-  void OnBoundsChanged(const gfx::Rect& previous_bounds) override {
-    if (bounds_changed_callback_)
-      bounds_changed_callback_.Run();
-  }
-
-  void Layout(PassKey) override {
-    LayoutSuperclass<views::View>(this);
-    if (InspectableWebContentsView* view = GetOwnedInspectableView())
-      view->SetBoundsRect(GetLocalBounds());
-  }
+  void OnBoundsChanged(const gfx::Rect& previous_bounds) override;
+  void Layout(PassKey) override;
 
  private:
   // views::ViewObserver:
-  void OnViewHierarchyWillBeDeleted(views::View* observed_view) override {
-    inspectable_view_deleting_ = true;
-  }
-  void OnViewIsDeleting(views::View* observed_view) override {
-    inspectable_view_observation_.Reset();
-  }
+  void OnViewHierarchyWillBeDeleted(views::View* observed_view) override;
+  void OnViewIsDeleting(views::View* observed_view) override;
 
   views::ViewTracker inspectable_view_;
   bool inspectable_view_deleting_ = false;
@@ -140,68 +106,68 @@ class WebContentsContainerView : public views::View,
 BEGIN_METADATA(WebContentsContainerView)
 END_METADATA
 
-}  // namespace
+WebContentsContainerView::WebContentsContainerView() {
+  // Lets a flex layout in the parent size the view, as it did the
+  // inspectable view.
+  SetProperty(
+      views::kFlexBehaviorKey,
+      views::FlexSpecification(views::MinimumFlexSizeRule::kScaleToMinimum,
+                               views::MaximumFlexSizeRule::kUnbounded));
+  GetViewAccessibility().SetIsIgnored(true);
+}
 
-class WebContentsViewHost final : public View::Host,
-                                  public content::WebContentsObserver,
-                                  public NativeWindowObserver,
-                                  public DraggableRegionProvider {
- public:
-  WebContentsViewHost(WebContentsView* wrapper, WebContents* web_contents);
+WebContentsContainerView::~WebContentsContainerView() = default;
 
-  void RegisterDraggableRegionProvider(NativeWindow* window);
-  void ApplyBorderRadius(std::optional<int> radius);
+void WebContentsContainerView::TakeInspectableView(
+    InspectableWebContentsView* inspectable_view) {
+  // Layouts set from JavaScript arrange only the JavaScript children.
+  inspectable_view->SetProperty(views::kViewIgnoredByLayoutKey, true);
+  AddChildViewRaw(static_cast<views::View*>(inspectable_view));
+  inspectable_view->SetBoundsRect(GetLocalBounds());
+  inspectable_view_.SetView(inspectable_view);
+  inspectable_view_deleting_ = false;
+  inspectable_view_observation_.Reset();
+  inspectable_view_observation_.Observe(inspectable_view);
+}
 
-  // DraggableRegionProvider:
-  views::View* GetDraggableRegionView() override { return view(); }
-  int NonClientHitTest(const gfx::Point& point) override;
+InspectableWebContentsView*
+WebContentsContainerView::GetOwnedInspectableView() {
+  views::View* view = inspectable_view_.view();
+  return view && view->parent() == this
+             ? static_cast<InspectableWebContentsView*>(view)
+             : nullptr;
+}
 
- private:
-  ~WebContentsViewHost() override;
+bool WebContentsContainerView::IsInspectableViewBeingDeleted(
+    const views::View* child) const {
+  return inspectable_view_deleting_ && child == inspectable_view_.view();
+}
 
-  // The wrapper of a WebContentsViewHost is always a WebContentsView.
-  static WebContentsView* AsWebContentsView(const WrapperRef<View>& api_view) {
-    return static_cast<WebContentsView*>(api_view.operator->());
-  }
+void WebContentsContainerView::SetBoundsChangedCallback(
+    base::RepeatingClosure callback) {
+  bounds_changed_callback_ = std::move(callback);
+}
 
-  // NativePeer:
-  void OnShutdown() override;
-  void TearDownNative() override;
+void WebContentsContainerView::OnBoundsChanged(
+    const gfx::Rect& previous_bounds) {
+  if (bounds_changed_callback_)
+    bounds_changed_callback_.Run();
+}
 
-  // views::ViewObserver:
-  void OnViewAddedToWidget(views::View* observed_view) override;
-  void OnViewRemovedFromWidget(views::View* observed_view) override;
-  void OnChildViewRemoved(views::View* observed_view,
-                          views::View* child) override;
+void WebContentsContainerView::Layout(PassKey) {
+  LayoutSuperclass<views::View>(this);
+  if (InspectableWebContentsView* view = GetOwnedInspectableView())
+    view->SetBoundsRect(GetLocalBounds());
+}
 
-  // content::WebContentsObserver:
-  void WebContentsDestroyed() override;
+void WebContentsContainerView::OnViewHierarchyWillBeDeleted(
+    views::View* observed_view) {
+  inspectable_view_deleting_ = true;
+}
 
-  // NativeWindowObserver:
-  void UpdateWindowControlsOverlay(const gfx::Rect& bounding_rect) override;
-
-  WebContents* GetLiveWebContents() const;
-  WebContentsContainerView* container() const;
-  InspectableWebContentsView* GetOwnedInspectableView() const;
-  void RemoveFromParent();
-  void StopObservingWindow();
-  void UnregisterDraggableRegionProvider();
-  void OnContentsBoundsChanging();
-  bool HasLivePage();
-  void ScheduleWindowControlsOverlayUpdate();
-  void SendWindowControlsOverlay();
-
-  // The wrapper holds the strong edge. This one lets the host destroy
-  // the WebContents after the wrapper has been collected.
-  cppgc::WeakPersistent<WebContents> api_web_contents_;
-  base::WeakPtr<NativeWindow> observed_window_;
-  base::WeakPtr<NativeWindow> draggable_region_window_;
-  bool window_controls_overlay_update_pending_ = false;
-  // Cleared at shutdown, where the WebContents disposes itself.
-  bool destroy_web_contents_on_release_ = true;
-
-  base::WeakPtrFactory<WebContentsViewHost> weak_factory_{this};
-};
+void WebContentsContainerView::OnViewIsDeleting(views::View* observed_view) {
+  inspectable_view_observation_.Reset();
+}
 
 WebContentsViewHost::WebContentsViewHost(WebContentsView* wrapper,
                                          WebContents* web_contents)
@@ -284,6 +250,26 @@ void WebContentsViewHost::UnregisterDraggableRegionProvider() {
   draggable_region_window_ = nullptr;
 }
 
+#if !BUILDFLAG(IS_MAC)
+void WebContentsViewHost::ApplyIgnoreMouseEvents(bool ignore) {
+  // Another WebContentsView may have adopted the webContents, so only the
+  // owner applies the setting.
+  if (!GetOwnedInspectableView())
+    return;
+  if (!api_web_contents_ || !api_web_contents_->web_contents())
+    return;
+
+#if defined(USE_AURA)
+  if (gfx::NativeView native_view =
+          api_web_contents_->web_contents()->GetNativeView()) {
+    native_view->SetEventTargetingPolicy(
+        ignore ? aura::EventTargetingPolicy::kNone
+               : aura::EventTargetingPolicy::kTargetAndDescendants);
+  }
+#endif
+}
+#endif  // !BUILDFLAG(IS_MAC)
+
 void WebContentsViewHost::ApplyBorderRadius(std::optional<int> radius) {
   InspectableWebContentsView* inspectable_view = GetOwnedInspectableView();
   if (!radius.has_value() || !inspectable_view || !view()->GetWidget())
@@ -291,10 +277,17 @@ void WebContentsViewHost::ApplyBorderRadius(std::optional<int> radius) {
   inspectable_view->SetCornerRadii(gfx::RoundedCornersF(radius.value()));
 }
 
+views::View* WebContentsViewHost::GetDraggableRegionView() {
+  return view();
+}
+
 int WebContentsViewHost::NonClientHitTest(const gfx::Point& point) {
   InspectableWebContentsView* inspectable_view = GetOwnedInspectableView();
   if (!inspectable_view || !view()->GetVisible())
     return HTNOWHERE;
+  if (auto api_view = wrapper())
+    if (api_view->ShouldIgnoreMouseEvents())
+      return HTNOWHERE;
   if (auto* web_contents = GetLiveWebContents()) {
     // Convert the point to the contents view's coordinate space rather than
     // the InspectableWebContentsView's coordinate space, because the draggable
@@ -355,8 +348,10 @@ void WebContentsViewHost::OnViewAddedToWidget(views::View* observed_view) {
   StopObservingWindow();
   observed_window_ = native_window->GetWeakPtr();
   native_window->AddObserver(this);
-  if (auto api_view = wrapper())
+  if (auto api_view = wrapper()) {
     ApplyBorderRadius(api_view->border_radius());
+    ApplyIgnoreMouseEvents(api_view->ShouldIgnoreMouseEvents());
+  }
   if (HasLivePage())
     ScheduleWindowControlsOverlayUpdate();
 }
@@ -481,6 +476,11 @@ void WebContentsView::SetBackgroundColor(std::optional<WrappedSkColor> color) {
 void WebContentsView::SetBorderRadius(int radius) {
   View::SetBorderRadius(radius);
   web_contents_view_host()->ApplyBorderRadius(border_radius());
+}
+
+void WebContentsView::OnIgnoreMouseEventsChanged(bool ignore) {
+  if (WebContentsViewHost* host = web_contents_view_host())
+    host->ApplyIgnoreMouseEvents(ignore);
 }
 
 void WebContentsView::RegisterDraggableRegionProvider(NativeWindow* window) {

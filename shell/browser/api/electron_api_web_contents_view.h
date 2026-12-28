@@ -66,6 +66,7 @@ class WebContentsView final : public View {
 
   // View:
   bool IsUsable() const override;
+  void OnIgnoreMouseEventsChanged(bool ignore) override;
 
   WebContentsViewHost* web_contents_view_host() const;
   WebContents* GetLiveWebContents() const;

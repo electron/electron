@@ -1,0 +1,19 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>click</title>
+</head>
+<body style="margin: 0; width: 100vw; height: 100vh; background: red;">
+  <script>
+    // Counts clicks so a spec can tell which overlapping page received input.
+    let clicks = 0
+
+    document.body.addEventListener('click', () => {
+      clicks++
+    })
+
+    window.getClickCount = () => clicks
+  </script>
+</body>
+</html>

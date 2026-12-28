@@ -366,6 +366,8 @@ void View::AddChildViewAt(gin_helper::ErrorThrower thrower,
   }
 
   InsertChild(child, index);
+  // Propagate before attaching so the native view never takes a stray event.
+  child->SetIgnoreMouseEventsInherited(ShouldIgnoreMouseEvents());
 #if BUILDFLAG(IS_MAC)
   // Disable the implicit CALayer animations that happen by default when adding
   // or removing sublayers.
@@ -393,6 +395,8 @@ void View::RemoveChildView(View* child) {
   ScopedCAActionDisabler disable_animations;
 #endif
   view->RemoveChildView(child_view);
+  // No longer covered by this view's setting.
+  child->SetIgnoreMouseEventsInherited(false);
 }
 
 void View::OnChildViewRemoved(views::View* child) {
@@ -663,6 +667,32 @@ void View::SetBackgroundBlur(int blur_radius) {
   layer->SetBackgroundBlur(blur_radius);
 }
 
+void View::SetIgnoreMouseEvents(bool ignore) {
+  ignore_mouse_events_ = ignore;
+  UpdateIgnoreMouseEvents();
+}
+
+void View::SetIgnoreMouseEventsInherited(bool inherited) {
+  if (ignore_mouse_events_inherited_ == inherited)
+    return;
+  ignore_mouse_events_inherited_ = inherited;
+  UpdateIgnoreMouseEvents();
+}
+
+void View::UpdateIgnoreMouseEvents() {
+  const bool ignore = ShouldIgnoreMouseEvents();
+  if (ignore == applied_ignore_mouse_events_)
+    return;
+  applied_ignore_mouse_events_ = ignore;
+  if (views::View* view = live_view())
+    view->SetCanProcessEventsWithinSubtree(!ignore);
+  OnIgnoreMouseEventsChanged(ignore);
+  // Descendants ignore along with this view, including native children such
+  // as a WebContentsView's page.
+  for (ChildEntry* entry = first_child_; entry; entry = entry->next)
+    entry->view->SetIgnoreMouseEventsInherited(ignore);
+}
+
 void View::SetVisible(bool visible) {
   if (views::View* view = live_view())
     view->SetVisible(visible);
@@ -722,6 +752,8 @@ void View::FillObjectTemplate(v8::Isolate* isolate,
       .SetMethod<&View::SetBackgroundColor>("setBackgroundColor")
       .SetMethod<&View::SetBorderRadius>("setBorderRadius")
       .SetMethod<&View::SetBackgroundBlur>("setBackgroundBlur")
+      .SetMethod<&View::SetIgnoreMouseEvents>("setIgnoreMouseEvents")
+      .SetMethod<&View::GetIgnoreMouseEvents>("getIgnoreMouseEvents")
       .SetMethod<&View::SetLayout>("setLayout")
       .SetMethod<&View::SetVisible>("setVisible")
       .SetMethod<&View::GetVisible>("getVisible");
