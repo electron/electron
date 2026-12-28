@@ -1079,7 +1079,10 @@ describe('WebContentsView', () => {
           expect(await clickCount(bottom)).toBe(1);
         });
 
-        it('restores a child removed from an ignoring view', async () => {
+        it.each([
+          { removal: 'explicit', detachFirst: true },
+          { removal: 'implicit', detachFirst: false }
+        ])('restores input after $removal removal from an ignoring view', async ({ detachFirst }) => {
           const w = showClickWindow();
           const fill = { x: 0, y: 0, width: 400, height: 400 };
 
@@ -1096,9 +1099,8 @@ describe('WebContentsView', () => {
           await waitUntil(async () => (await clickCount(bottom)) === 1);
           expect(await clickCount(child)).toBe(0);
 
-          parent.removeChildView(child);
-          // setContentView bypasses AddChildView, so this only works if
-          // removal cleared the inherited state.
+          // Without explicit removal, setContentView reparents the child.
+          if (detachFirst) parent.removeChildView(child);
           w.setContentView(child);
           await nextFrameTime();
 

@@ -415,6 +415,10 @@ void BaseWindow::OnWindowMessage(UINT message, WPARAM w_param, LPARAM l_param) {
 #endif
 
 void BaseWindow::SetContentView(View* view) {
+  // The window's content view has no API view parent. Native attachment can
+  // reparent it without going through View::RemoveChildView.
+  view->SetIgnoreMouseEventsInherited(false);
+
   content_view_ = view;
   window_->SetContentView(view->view());
 }

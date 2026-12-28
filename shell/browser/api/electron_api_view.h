@@ -122,6 +122,7 @@ class View : public gin::Wrappable<View>,
   virtual void OnIgnoreMouseEventsChanged(bool ignore) {}
 
  private:
+  friend class BaseWindow;
   friend class Host;
 
   // A node in the singly linked list of child views, in z-order.
