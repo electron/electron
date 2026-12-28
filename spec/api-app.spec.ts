@@ -596,6 +596,43 @@ describe('app module', () => {
       });
     });
 
+    // X11 only, where the activated window has the token as its startup ID. The
+    // compositor of the Wayland tests in CI does not support activation tokens.
+    ifit(process.platform === 'linux' && !isWayland)(
+      'passes the activation token to the first instance',
+      async (ctx) => {
+        if (cp.spawnSync('xprop', ['-version']).error) ctx.skip();
+
+        const appPath = path.join(fixturesPath, 'api', 'singleton-activation-token');
+        const first = cp.spawn(process.execPath, [appPath], { stdio: ['ignore', 'pipe', 'inherit'] });
+        const firstExited = once(first, 'exit');
+        defer(async () => {
+          if (first.exitCode === null && first.signalCode === null) {
+            first.kill();
+            await firstExited;
+          }
+        });
+        let firstOutput = '';
+        first.stdout.on('data', (chunk) => {
+          firstOutput += chunk;
+        });
+        await waitUntil(() => /window \d+\n/.test(firstOutput));
+        const [, windowId] = firstOutput.match(/window (\d+)\n/)!;
+
+        const { code } = await spawnAndWait(process.execPath, [appPath], {
+          env: { ...process.env, XDG_ACTIVATION_TOKEN: 'electron-test-token' },
+          timeout: 20_000
+        });
+        expect(code).toBe(1);
+
+        await expect
+          .poll(() => cp.execFileSync('xprop', ['-id', windowId, '_NET_STARTUP_ID'], { encoding: 'utf8' }), {
+            timeout: 10_000
+          })
+          .toContain('"electron-test-token"');
+      }
+    );
+
     it('sends and receives numerical data', async () => {
       await testArgumentPassing({
         args: ['--send-data', '--data-content=2'],
