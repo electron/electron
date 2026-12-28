@@ -1,0 +1,6 @@
+{
+  "manifest_version": 3,
+  "name": "WebAuthn Extension ID Repro",
+  "version": "1.0.0",
+  "description": "Minimal MV3 extension to test WebAuthn create/get with rp.id = location.hostname"
+}
