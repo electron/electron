@@ -660,7 +660,7 @@ index f941c893508d527d93e462a266c2ab63befa167c..92de77da4e9cca45f022d9012b1fa873
  // The NSWindow used by BridgedNativeWidget. Provides hooks into AppKit that
  // can only be accomplished by overriding methods.
 diff --git a/components/remote_cocoa/app_shim/native_widget_mac_nswindow.mm b/components/remote_cocoa/app_shim/native_widget_mac_nswindow.mm
-index ac535c240e9b31572494dc26899ea1ae6f127a79..d813e818d0b0a873b497de8756ef0f0a5d2bc2e8 100644
+index 1118545dd6c39082c6804af6988e886c9f91f7eb..b472f48876f5f459ff4d67727bc0eb0e021c7b56 100644
 --- a/components/remote_cocoa/app_shim/native_widget_mac_nswindow.mm
 +++ b/components/remote_cocoa/app_shim/native_widget_mac_nswindow.mm
 @@ -24,6 +24,7 @@
@@ -671,7 +671,7 @@ index ac535c240e9b31572494dc26899ea1ae6f127a79..d813e818d0b0a873b497de8756ef0f0a
  #include "ui/accessibility/platform/ax_platform_node.h"
  #import "ui/base/cocoa/default_command_dispatcher_delegate.h"
  #import "ui/base/cocoa/user_interface_item_command_handler.h"
-@@ -129,15 +130,17 @@ void OrderChildWindow(NSWindow* child_window,
+@@ -137,15 +138,17 @@ void RemoveActiveSpaceObserver(id __strong& observer) {
  
  }  // namespace
  
@@ -690,7 +690,7 @@ index ac535c240e9b31572494dc26899ea1ae6f127a79..d813e818d0b0a873b497de8756ef0f0a
  - (long long)_resizeDirectionForMouseLocation:(CGPoint)location;
  - (BOOL)_isConsideredOpenForPersistentState;
  - (void)_zoomToScreenEdge:(NSUInteger)edge;
-@@ -148,6 +151,8 @@ - (void)_setFrame:(NSRect)frameRect
+@@ -156,6 +159,8 @@ - (void)_setFrame:(NSRect)frameRect
                     animate:(BOOL)animate;
  - (void)_setFrameAfterMove:(NSRect)frameRect;
  - (BOOL)_isNonactivatingPanel;
@@ -699,7 +699,7 @@ index ac535c240e9b31572494dc26899ea1ae6f127a79..d813e818d0b0a873b497de8756ef0f0a
  @end
  
  struct NSEdgeAndCornerThicknesses {
-@@ -196,13 +201,30 @@ - (void)cr_mouseDownOnFrameView:(NSEvent*)event;
+@@ -204,13 +209,30 @@ - (void)cr_mouseDownOnFrameView:(NSEvent*)event;
  @implementation NSView (CRFrameViewAdditions)
  // If a mouseDown: falls through to the frame view, turn it into a window drag.
  - (void)cr_mouseDownOnFrameView:(NSEvent*)event {
@@ -730,7 +730,7 @@ index ac535c240e9b31572494dc26899ea1ae6f127a79..d813e818d0b0a873b497de8756ef0f0a
  @implementation NativeWidgetMacNSWindowTitledFrame
  - (void)mouseDown:(NSEvent*)event {
    if (self.window.movable) {
-@@ -231,6 +253,8 @@ - (BOOL)usesCustomDrawing {
+@@ -239,6 +261,8 @@ - (BOOL)usesCustomDrawing {
  }
  @end
  
@@ -739,7 +739,7 @@ index ac535c240e9b31572494dc26899ea1ae6f127a79..d813e818d0b0a873b497de8756ef0f0a
  @implementation NativeWidgetMacNSWindow {
   @private
    CommandDispatcher* __strong _commandDispatcher;
-@@ -326,6 +350,7 @@ - (BOOL)wantsMouseEmulationForDirectTouchAtPoint:(NSPoint)windowPoint {
+@@ -335,6 +359,7 @@ - (BOOL)wantsMouseEmulationForDirectTouchAtPoint:(NSPoint)windowPoint {
  // bubbles and the find bar, but these should not be movable.
  // Instead, let's push this up to the parent window which should be
  // the browser.
@@ -747,7 +747,7 @@ index ac535c240e9b31572494dc26899ea1ae6f127a79..d813e818d0b0a873b497de8756ef0f0a
  - (void)_zoomToScreenEdge:(NSUInteger)edge {
    if (self.parentWindow) {
      [self.parentWindow _zoomToScreenEdge:edge];
-@@ -333,6 +358,7 @@ - (void)_zoomToScreenEdge:(NSUInteger)edge {
+@@ -342,6 +367,7 @@ - (void)_zoomToScreenEdge:(NSUInteger)edge {
      [super _zoomToScreenEdge:edge];
    }
  }
@@ -755,7 +755,7 @@ index ac535c240e9b31572494dc26899ea1ae6f127a79..d813e818d0b0a873b497de8756ef0f0a
  
  // This override helps diagnose lifetime issues in crash stacktraces by
  // inserting a symbol on NativeWidgetMacNSWindow and should be kept even if it
-@@ -507,6 +533,8 @@ - (NSAccessibilityRole)accessibilityRole {
+@@ -522,6 +548,8 @@ - (NSAccessibilityRole)accessibilityRole {
  
  // NSWindow overrides.
  
@@ -764,7 +764,7 @@ index ac535c240e9b31572494dc26899ea1ae6f127a79..d813e818d0b0a873b497de8756ef0f0a
  + (Class)frameViewClassForStyleMask:(NSWindowStyleMask)windowStyle {
    if (windowStyle & NSWindowStyleMaskTitled) {
      if (Class customFrame = [NativeWidgetMacNSWindowTitledFrame class])
-@@ -518,6 +546,8 @@ + (Class)frameViewClassForStyleMask:(NSWindowStyleMask)windowStyle {
+@@ -533,6 +561,8 @@ + (Class)frameViewClassForStyleMask:(NSWindowStyleMask)windowStyle {
    return [super frameViewClassForStyleMask:windowStyle];
  }
  
@@ -773,7 +773,7 @@ index ac535c240e9b31572494dc26899ea1ae6f127a79..d813e818d0b0a873b497de8756ef0f0a
  // Constrains the frame rect during an active window move loop so that the top
  // of the window does not exceed the menu bar / visible top of the display,
  // while allowing smooth unrestricted dragging across display boundaries without
-@@ -646,6 +676,8 @@ - (NSRect)constrainFrameRect:(NSRect)frameRect toScreen:(NSScreen*)screen {
+@@ -661,6 +691,8 @@ - (NSRect)constrainFrameRect:(NSRect)frameRect toScreen:(NSScreen*)screen {
    return [super constrainFrameRect:frameRect toScreen:screen];
  }
  
@@ -782,7 +782,7 @@ index ac535c240e9b31572494dc26899ea1ae6f127a79..d813e818d0b0a873b497de8756ef0f0a
  // AppKit's internal screen layout manager invokes
  // _setFrame:fromAdjustmentToScreen: and _setFrameAfterMove: asynchronously
  // during screen layout changes or display boundary transitions to adjust the
-@@ -690,6 +722,8 @@ - (void)_setFrameAfterMove:(NSRect)frameRect {
+@@ -705,6 +737,8 @@ - (void)_setFrameAfterMove:(NSRect)frameRect {
    }
  }
  
@@ -791,7 +791,7 @@ index ac535c240e9b31572494dc26899ea1ae6f127a79..d813e818d0b0a873b497de8756ef0f0a
  - (NSWindow*)topmostVisibleChildModalWindow {
    if (!_bridge) {
      return nil;
-@@ -752,12 +786,14 @@ - (BOOL)_usesCustomDrawing {
+@@ -767,12 +801,14 @@ - (BOOL)_usesCustomDrawing {
  // if it were valid to set that style for windows, setting the window style
  // recalculates and re-caches a bunch of stuff, so a surgical override is the
  // cleanest approach.
@@ -806,7 +806,7 @@ index ac535c240e9b31572494dc26899ea1ae6f127a79..d813e818d0b0a873b497de8756ef0f0a
  
  + (void)_getExteriorResizeEdgeThicknesses:
              (NSEdgeAndCornerThicknesses*)outThicknesses
-@@ -1074,9 +1110,11 @@ - (id)archiver:(NSKeyedArchiver*)archiver willEncodeObject:(id)object {
+@@ -1089,9 +1125,11 @@ - (id)archiver:(NSKeyedArchiver*)archiver willEncodeObject:(id)object {
  }
  
  - (void)saveRestorableState {
@@ -818,7 +818,7 @@ index ac535c240e9b31572494dc26899ea1ae6f127a79..d813e818d0b0a873b497de8756ef0f0a
  
    // Certain conditions, such as in the Speedometer 3 benchmark, can trigger a
    // rapid succession of calls to saveRestorableState. If there's no pending
-@@ -1143,6 +1181,7 @@ - (void)reallySaveRestorableState {
+@@ -1158,6 +1196,7 @@ - (void)reallySaveRestorableState {
  // affects its restorable state changes.
  - (void)invalidateRestorableState {
    [super invalidateRestorableState];
@@ -826,7 +826,7 @@ index ac535c240e9b31572494dc26899ea1ae6f127a79..d813e818d0b0a873b497de8756ef0f0a
    if ([self _isConsideredOpenForPersistentState]) {
      if (_willUpdateRestorableState)
        return;
-@@ -1155,6 +1194,7 @@ - (void)invalidateRestorableState {
+@@ -1170,6 +1209,7 @@ - (void)invalidateRestorableState {
      _willUpdateRestorableState = NO;
      [NSObject cancelPreviousPerformRequestsWithTarget:self];
    }
@@ -834,7 +834,7 @@ index ac535c240e9b31572494dc26899ea1ae6f127a79..d813e818d0b0a873b497de8756ef0f0a
  }
  
  // On newer SDKs, _canMiniaturize respects NSWindowStyleMaskMiniaturizable in
-@@ -1333,6 +1373,7 @@ - (void)maybeRemoveTreeFromOrderingGroups {
+@@ -1348,6 +1388,7 @@ - (void)maybeRemoveTreeFromOrderingGroups {
    // Since _removeFromGroups: is not documented it could go away in newer
    // versions of macOS. If the selector does not exist, DumpWithoutCrashing() so
    // we hear about the change.
@@ -842,7 +842,7 @@ index ac535c240e9b31572494dc26899ea1ae6f127a79..d813e818d0b0a873b497de8756ef0f0a
    if (![NSWindow instancesRespondToSelector:@selector(_removeFromGroups:)]) {
      base::debug::DumpWithoutCrashing();
      return;
-@@ -1350,6 +1391,7 @@ - (void)maybeRemoveTreeFromOrderingGroups {
+@@ -1365,6 +1406,7 @@ - (void)maybeRemoveTreeFromOrderingGroups {
        [currentWindow _removeFromGroups:child];
      }
    }
@@ -979,7 +979,7 @@ index 010c713090e5038dc90db131c8f621422d30c03b..20c35e887a0496ee609c077e3b0494bd
  
    void ForwardKeyboardEvent(const input::NativeWebKeyboardEvent& key_event,
 diff --git a/content/app_shim_remote_cocoa/render_widget_host_view_cocoa.mm b/content/app_shim_remote_cocoa/render_widget_host_view_cocoa.mm
-index ef26b10793bbc3faa65249216972b07fba62797b..8467f01008209121d842b9315cbc6041516dc63e 100644
+index e5e0f14d97ea72d523330c532ded18102c37472e..5812834c80c3f44b9eb27b5d036e07ba3bfbb2f0 100644
 --- a/content/app_shim_remote_cocoa/render_widget_host_view_cocoa.mm
 +++ b/content/app_shim_remote_cocoa/render_widget_host_view_cocoa.mm
 @@ -44,6 +44,7 @@
@@ -990,7 +990,7 @@ index ef26b10793bbc3faa65249216972b07fba62797b..8467f01008209121d842b9315cbc6041
  #include "skia/ext/skia_utils_mac.h"
  #include "third_party/blink/public/common/features.h"
  #include "third_party/blink/public/mojom/input/input_handler.mojom.h"
-@@ -3081,15 +3082,21 @@ - (NSAccessibilityRole)accessibilityRole {
+@@ -3092,15 +3093,21 @@ - (NSAccessibilityRole)accessibilityRole {
  // Since this implementation doesn't have to wait any IPC calls, this doesn't
  // make any key-typing jank. --hbono 7/23/09
  //
