@@ -1,0 +1,71 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Evan Stade <evanstade@microsoft.com>
+Date: Tue, 15 Dec 2026 14:29:42 -0800
+Subject: [M156] LevelDB: disable reuse_logs
+
+Original change's description:
+> LevelDB: disable reuse_logs
+>
+> This "experimental" feature has known bugs and causes higher corruption
+> rates across all OSes. Disable at least until LevelDB can be updated.
+>
+> This was already disabled for CrOS (due to corruption rates), low-end
+> devices, and certain LevelDB instances (due to increased memory usage).
+>
+> This is expected to cause a minor performance hit on db open.
+>
+> Bug: 595148355,590196187
+> Change-Id: Ie2b40d2b3e429f94a0341d4fd91e968a2f0637b2
+> Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8943465
+> Auto-Submit: Evan Stade <evanstade@microsoft.com>
+> Reviewed-by: Fergal Daly <fergal@chromium.org>
+> Commit-Queue: Christian Dullweber <dullweber@chromium.org>
+> Reviewed-by: Christian Dullweber <dullweber@chromium.org>
+> Reviewed-by: Steve Becker <stevebe@microsoft.com>
+> Cr-Commit-Position: refs/heads/main@{#1769644}
+
+(cherry picked from commit 992b2cd6b00ed9ac5a25de7ea155ccd76ada6818)
+
+Bug: 597379632,595148355,590196187
+Change-Id: Ie2b40d2b3e429f94a0341d4fd91e968a2f0637b2
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8992173
+Pure-Cherry-Pick: rubber-stamper@appspot.gserviceaccount.com <rubber-stamper@appspot.gserviceaccount.com>
+Commit-Queue: rubber-stamper@appspot.gserviceaccount.com <rubber-stamper@appspot.gserviceaccount.com>
+Auto-Submit: chrome-cherry-picker@chops-service-accounts.iam.gserviceaccount.com <chrome-cherry-picker@chops-service-accounts.iam.gserviceaccount.com>
+Cr-Commit-Position: refs/branch-heads/8078@{#2765}
+Cr-Branched-From: c50edc4214d81e4f944c3415d55104a49e46d214-refs/heads/main@{#1706539}
+
+Electron adaptation notes (44-x-y): Picked the [M156] merge https://chromium-review.googlesource.com/c/chromium/src/+/8992173 of https://chromium-review.googlesource.com/c/chromium/src/+/8943465. env_chromium.cc merged cleanly. The chrome/browser/browsing_data/browsing_data_remover_browsertest_base.cc hunk (a Chrome-only browsertest base that Electron does not compile) conflicted on unrelated context drift and was left out of this pick.
+
+diff --git a/third_party/leveldatabase/env_chromium.cc b/third_party/leveldatabase/env_chromium.cc
+index 393c170608d0a486d53f816076524f2057370304..83e8cdb5a28160c88e52e4a629badd7096d5043e 100644
+--- a/third_party/leveldatabase/env_chromium.cc
++++ b/third_party/leveldatabase/env_chromium.cc
+@@ -15,6 +15,7 @@
+ #include "base/check_op.h"
+ #include "base/compiler_specific.h"
+ #include "base/containers/span.h"
++#include "base/feature_list.h"
+ #include "base/files/file_error_or.h"
+ #include "base/files/file_util.h"
+ #include "base/format_macros.h"
+@@ -59,6 +60,9 @@ using leveldb::Status;
+ namespace leveldb_env {
+ namespace {
+ 
++// `reuse_logs` leads to higher corruption rates. See crbug.com/1456246
++BASE_FEATURE(kLevelDbDisableReuseLogs, base::FEATURE_ENABLED_BY_DEFAULT);
++
+ template <typename ValueType>
+ using FileErrorOr = base::FileErrorOr<ValueType>;
+ 
+@@ -494,6 +498,9 @@ Options::Options() {
+   // is that databases opens take longer as the open is blocked on compaction.
+   reuse_logs = !base::SysInfo::IsLowEndDeviceOrPartialLowEndModeEnabled();
+ #endif
++  if (base::FeatureList::IsEnabled(kLevelDbDisableReuseLogs)) {
++    reuse_logs = false;
++  }
+   // By default use a single shared block cache to conserve memory. The owner of
+   // this object can create their own, or set to NULL to have leveldb create a
+   // new db-specific block cache.

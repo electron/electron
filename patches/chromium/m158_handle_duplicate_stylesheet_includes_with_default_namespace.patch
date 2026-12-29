@@ -1,0 +1,521 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: David Grogan <dgrogan@chromium.org>
+Date: Tue, 15 Dec 2026 14:25:51 -0800
+Subject: [M158] Handle duplicate stylesheet includes with default namespace
+ aliases
+
+Original change's description:
+> Handle duplicate stylesheet includes with default namespace aliases
+>
+> When an XSLT stylesheet includes the same sub-stylesheet multiple times
+> at the same import precedence level, previously compiled document nodes
+> could be re-traversed during compilation. In the presence of a default
+> namespace alias, elements in the template subtree were modified in place
+> during the initial pass, which caused subsequent compilation passes on
+> the cached document to misidentify node namespaces and incorrectly alter
+> DOM node ownership.
+>
+> Ensure that previously compiled include documents are not re-processed
+> with redundant in-place AST mutations. Add a unit test verifying that
+> duplicate stylesheet includes with default namespace aliases and
+> non-numeric template priorities parse and evaluate correctly.
+>
+> The change identified a leak within the ClearDocuments method of
+> XSLTStylesheet, where the stylesheet document pointer was cleared
+> without freeing the associated data structure.
+>
+> TAG=agy
+>
+> Change-Id: I6d28c0de8fa5d53b45718a8f5d75a50198d2adef
+> Fixed: 573566109
+> Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8816185
+> Owners-Override: David Grogan <dgrogan@chromium.org>
+> Reviewed-by: David Baron <dbaron@chromium.org>
+> Commit-Queue: David Grogan <dgrogan@chromium.org>
+> Reviewed-by: David Grogan <dgrogan@chromium.org>
+> Cr-Commit-Position: refs/heads/main@{#1770559}
+
+(cherry picked from commit 4c81e904b7fc5f3f71397cd94b4a4f2b4a8b11a7)
+
+Bug: 573566109
+Fixed: 597382085
+Change-Id: I6d28c0de8fa5d53b45718a8f5d75a50198d2adef
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8987860
+Commit-Queue: David Grogan <dgrogan@chromium.org>
+Commit-Queue: Joey Arhar <jarhar@chromium.org>
+Auto-Submit: David Grogan <dgrogan@chromium.org>
+Reviewed-by: Joey Arhar <jarhar@chromium.org>
+Cr-Commit-Position: refs/branch-heads/8127@{#3704}
+Cr-Branched-From: df5c5abe6527926adf7ebf8540a8e6a0f9df7945-refs/heads/main@{#1727472}
+
+Electron adaptation notes (44-x-y): Picked the [M158] merge https://chromium-review.googlesource.com/c/chromium/src/+/8987860 of https://chromium-review.googlesource.com/c/chromium/src/+/8816185. libxslt sources, the new chromium/0014 patch file and xsl_style_sheet_libxslt.cc merged cleanly. Test/tooling conflicts resolved: roll.py keeps this branch's 0009-0011 entries and appends 0014; TestExpectations gains only the new xslt-repeated-include-crash.html line; xml_document_parser_sim_test.cc keeps this branch's includes plus url_test_helpers.h and gains only the two new tests.
+
+diff --git a/third_party/blink/renderer/core/testing/data/core_test_bundle_data.filelist b/third_party/blink/renderer/core/testing/data/core_test_bundle_data.filelist
+index b1d06ababb4452e04edcba8e80bcf8520f415bba..0ad03638cd24edf01ac91bfef8f27b1a7dbb523d 100644
+--- a/third_party/blink/renderer/core/testing/data/core_test_bundle_data.filelist
++++ b/third_party/blink/renderer/core/testing/data/core_test_bundle_data.filelist
+@@ -254,6 +254,8 @@ testing/data/ime-on-focus-after-navigation-within-page.html
+ testing/data/ime-on-focus-on-autofocus.html
+ testing/data/ime-on-focus-on-load.html
+ testing/data/ime-on-focus-on-user-gesture.html
++testing/data/inc.xsl
++testing/data/inc_simple.xsl
+ testing/data/inner_text_test1.html
+ testing/data/inner_text_test2.html
+ testing/data/input-image-broken.html
+diff --git a/third_party/blink/renderer/core/testing/data/inc.xsl b/third_party/blink/renderer/core/testing/data/inc.xsl
+new file mode 100644
+index 0000000000000000000000000000000000000000..388c3461cd6087f7773160d1431bd2cfc9b85189
+--- /dev/null
++++ b/third_party/blink/renderer/core/testing/data/inc.xsl
+@@ -0,0 +1,5 @@
++<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
++  <xsl:template match="/" priority="x">
++    <text>Transformed</text>
++  </xsl:template>
++</xsl:stylesheet>
+diff --git a/third_party/blink/renderer/core/testing/data/inc_simple.xsl b/third_party/blink/renderer/core/testing/data/inc_simple.xsl
+new file mode 100644
+index 0000000000000000000000000000000000000000..f9f3a1b64f9999d921f85940d087b38bf14cd529
+--- /dev/null
++++ b/third_party/blink/renderer/core/testing/data/inc_simple.xsl
+@@ -0,0 +1,3 @@
++<stylesheet version="1.0" xsl:version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
++  <template match="other"><text>Simplified</text></template>
++</stylesheet>
+diff --git a/third_party/blink/renderer/core/xml/parser/DEPS b/third_party/blink/renderer/core/xml/parser/DEPS
+index 8ce6f5b98d90331a5b70257099bd60e719b2e9fc..7ccdc502defca010f6b54e78a1becfc2f50cfb14 100644
+--- a/third_party/blink/renderer/core/xml/parser/DEPS
++++ b/third_party/blink/renderer/core/xml/parser/DEPS
+@@ -1,3 +1,3 @@
+ include_rules = [
+   "+base/strings/string_view_rust.h",
+-]
+\ No newline at end of file
++]
+diff --git a/third_party/blink/renderer/core/xml/parser/xml_document_parser_sim_test.cc b/third_party/blink/renderer/core/xml/parser/xml_document_parser_sim_test.cc
+index 2f659db671f7fb09dcb62b0eef2aea1b51aa039a..3e7e1309a8baa1b049195fcfadcd3ea0dd80356e 100644
+--- a/third_party/blink/renderer/core/xml/parser/xml_document_parser_sim_test.cc
++++ b/third_party/blink/renderer/core/xml/parser/xml_document_parser_sim_test.cc
+@@ -11,6 +11,7 @@
+ #include "third_party/blink/renderer/core/testing/sim/sim_request.h"
+ #include "third_party/blink/renderer/core/testing/sim/sim_test.h"
+ #include "third_party/blink/renderer/platform/testing/unit_test_helpers.h"
++#include "third_party/blink/renderer/platform/testing/url_test_helpers.h"
+ #include "third_party/blink/renderer/platform/wtf/text/strcat.h"
+ #include "third_party/blink/renderer/platform/wtf/text/string_builder.h"
+ 
+@@ -232,6 +233,84 @@ TEST_F(XMLDocumentParserSimTest, LoadCompletionDuringInlineScriptBadMarkup) {
+   EXPECT_TRUE(GetDocument().LoadEventFinished());
+ }
+ 
++TEST_F(XMLDocumentParserSimTest,
++       XsltDuplicateIncludeWithDefaultNamespaceAlias) {
++  ScopedXSLTForTest enable_xslt(true);
++
++  KURL inc_url = url_test_helpers::ToKURL("https://example.com/inc.xsl");
++  url_test_helpers::RegisterMockedURLLoad(
++      inc_url, test::CoreTestDataPath("inc.xsl"), "text/xsl");
++
++  SimRequest main_resource("https://example.com/test.xml", "application/xml");
++  SimSubresourceRequest sheet_resource("https://example.com/sheet.xsl",
++                                       "text/xsl");
++  LoadURL("https://example.com/test.xml");
++  main_resource.Write(
++      "<?xml version=\"1.0\"?>\n"
++      "<?xml-stylesheet type=\"text/xsl\" href=\"sheet.xsl\"?>\n"
++      "<root><item>Hello</item></root>");
++  main_resource.Finish();
++
++  sheet_resource.Complete(
++      "<xsl:stylesheet version=\"1.0\" "
++      "xmlns:xsl=\"http://www.w3.org/1999/XSL/Transform\">"
++      "<xsl:namespace-alias stylesheet-prefix=\"#default\" "
++      "result-prefix=\"xsl\"/>"
++      "<xsl:include href=\"inc.xsl\"/>"
++      "<xsl:include href=\"inc.xsl\"/>"
++      "</xsl:stylesheet>");
++  test::RunPendingTasks();
++  Document* transformed_doc = MainFrame().GetFrame()->GetDocument();
++  ASSERT_TRUE(transformed_doc);
++  Element* output_root = transformed_doc->documentElement();
++  ASSERT_TRUE(output_root);
++  EXPECT_EQ(output_root->localName(), "text");
++  EXPECT_EQ(output_root->namespaceURI(),
++            "http://www.w3.org/1999/XSL/Transform");
++  EXPECT_EQ(output_root->textContent(), "Transformed");
++
++  url_test_helpers::RegisterMockedURLUnregister(inc_url);
++}
++
++TEST_F(XMLDocumentParserSimTest,
++       XsltDuplicateIncludeSimplifiedStylesheetWithDefaultNamespaceAlias) {
++  ScopedXSLTForTest enable_xslt(true);
++
++  KURL inc_url = url_test_helpers::ToKURL("https://example.com/inc_simple.xsl");
++  url_test_helpers::RegisterMockedURLLoad(
++      inc_url, test::CoreTestDataPath("inc_simple.xsl"), "text/xsl");
++
++  SimRequest main_resource("https://example.com/test.xml", "application/xml");
++  SimSubresourceRequest sheet_resource("https://example.com/sheet.xsl",
++                                       "text/xsl");
++  LoadURL("https://example.com/test.xml");
++  main_resource.Write(
++      "<?xml version=\"1.0\"?>\n"
++      "<?xml-stylesheet type=\"text/xsl\" href=\"sheet.xsl\"?>\n"
++      "<root><item>Hello</item></root>");
++  main_resource.Finish();
++
++  sheet_resource.Complete(
++      "<xsl:stylesheet version=\"1.0\" "
++      "xmlns:xsl=\"http://www.w3.org/1999/XSL/Transform\">"
++      "<xsl:namespace-alias stylesheet-prefix=\"#default\" "
++      "result-prefix=\"xsl\"/>"
++      "<xsl:include href=\"inc_simple.xsl\"/>"
++      "<xsl:include href=\"inc_simple.xsl\"/>"
++      "</xsl:stylesheet>");
++  test::RunPendingTasks();
++  Document* transformed_doc = MainFrame().GetFrame()->GetDocument();
++  ASSERT_TRUE(transformed_doc);
++  Element* output_root = transformed_doc->documentElement();
++  ASSERT_TRUE(output_root);
++  EXPECT_EQ(output_root->localName(), "stylesheet");
++  EXPECT_EQ(output_root->namespaceURI(),
++            "http://www.w3.org/1999/XSL/Transform");
++  EXPECT_EQ(output_root->textContent(), "Simplified");
++
++  url_test_helpers::RegisterMockedURLUnregister(inc_url);
++}
++
+ }  // namespace
+ 
+ }  // namespace blink
+diff --git a/third_party/blink/renderer/core/xml/xsl_style_sheet_libxslt.cc b/third_party/blink/renderer/core/xml/xsl_style_sheet_libxslt.cc
+index 0a0287fb8d1cffda2afaf0e453d783232b87c0d0..79c7d07a8a4759723435240b9f1ac9d24a1bfeed 100644
+--- a/third_party/blink/renderer/core/xml/xsl_style_sheet_libxslt.cc
++++ b/third_party/blink/renderer/core/xml/xsl_style_sheet_libxslt.cc
+@@ -118,6 +118,9 @@ xmlDocPtr XSLStyleSheet::GetDocument() {
+ }
+ 
+ void XSLStyleSheet::ClearDocuments() {
++  if (!stylesheet_doc_taken_) {
++    xmlFreeDoc(stylesheet_doc_);
++  }
+   stylesheet_doc_ = nullptr;
+   for (unsigned i = 0; i < children_.size(); ++i)
+     children_.at(i)->ClearDocuments();
+diff --git a/third_party/blink/web_tests/TestExpectations b/third_party/blink/web_tests/TestExpectations
+index a55ed78eab13a27120c75845ec2fd54602e158fd..7c19ce321c43af4fedc5ef56c1fffdac7152fcb5 100644
+--- a/third_party/blink/web_tests/TestExpectations
++++ b/third_party/blink/web_tests/TestExpectations
+@@ -1664,6 +1664,7 @@ crbug.com/421650040 inspector-protocol/debugger/unpause-after-xslt-commit.js [ F
+ crbug.com/421650040 virtual/xslt-enabled/inspector-protocol/debugger/unpause-after-xslt-commit.js [ Pass ]
+ crbug.com/421650040 fast/xsl/xslt/xmlviewer/long-multi-byte-char.xml [ Failure ]
+ crbug.com/421650040 virtual/xslt-enabled/fast/xsl/xslt/xmlviewer/long-multi-byte-char.xml [ Pass ]
++crbug.com/573566109 external/wpt/xml/xslt/xslt-repeated-include-crash.html [ Pass ]
+ crbug.com/440374744 external/wpt/content-security-policy/xslt/document-function-blocked.html [ Timeout ]
+ crbug.com/421650040 external/wpt/content-security-policy/xslt/xsltprocessor-include-blocked.html [ Timeout ]
+ crbug.com/582442907 external/wpt/xml/xslt/xslt-number-pattern-cache-reentrancy-crash.html [ Pass ]
+diff --git a/third_party/blink/web_tests/external/wpt/xml/xslt/xslt-repeated-include-crash.html b/third_party/blink/web_tests/external/wpt/xml/xslt/xslt-repeated-include-crash.html
+new file mode 100644
+index 0000000000000000000000000000000000000000..ae55b033c77c8dd77868e7edd14b276dde4b00a3
+--- /dev/null
++++ b/third_party/blink/web_tests/external/wpt/xml/xslt/xslt-repeated-include-crash.html
+@@ -0,0 +1,7 @@
++<!DOCTYPE html>
++<title>XSLT repeated include with default namespace alias crash test</title>
++<link rel="help" href="https://crbug.com/573566109">
++<body>
++    <p>Test passes if it does not crash.</p>
++    <iframe src="xslt-repeated-include.xml"></iframe>
++</body>
+diff --git a/third_party/blink/web_tests/external/wpt/xml/xslt/xslt-repeated-include-sub.xsl b/third_party/blink/web_tests/external/wpt/xml/xslt/xslt-repeated-include-sub.xsl
+new file mode 100644
+index 0000000000000000000000000000000000000000..c076fcf197cf1613cce7b119bcc28b663510cd8e
+--- /dev/null
++++ b/third_party/blink/web_tests/external/wpt/xml/xslt/xslt-repeated-include-sub.xsl
+@@ -0,0 +1,6 @@
++<?xml version="1.0"?>
++<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
++  <xsl:template match="/" priority="x">
++    <text>Transformed</text>
++  </xsl:template>
++</xsl:stylesheet>
+diff --git a/third_party/blink/web_tests/external/wpt/xml/xslt/xslt-repeated-include.xml b/third_party/blink/web_tests/external/wpt/xml/xslt/xslt-repeated-include.xml
+new file mode 100644
+index 0000000000000000000000000000000000000000..0ed8d895c97b3a0030f4c931bab1a1bb31c1f0db
+--- /dev/null
++++ b/third_party/blink/web_tests/external/wpt/xml/xslt/xslt-repeated-include.xml
+@@ -0,0 +1,3 @@
++<?xml version="1.0"?>
++<?xml-stylesheet type="text/xsl" href="xslt-repeated-include.xsl"?>
++<root/>
+diff --git a/third_party/blink/web_tests/external/wpt/xml/xslt/xslt-repeated-include.xsl b/third_party/blink/web_tests/external/wpt/xml/xslt/xslt-repeated-include.xsl
+new file mode 100644
+index 0000000000000000000000000000000000000000..ec87ff04c0998fe0169a9bad67209f28c29a823f
+--- /dev/null
++++ b/third_party/blink/web_tests/external/wpt/xml/xslt/xslt-repeated-include.xsl
+@@ -0,0 +1,6 @@
++<?xml version="1.0"?>
++<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
++  <xsl:namespace-alias stylesheet-prefix="#default" result-prefix="xsl"/>
++  <xsl:include href="xslt-repeated-include-sub.xsl"/>
++  <xsl:include href="xslt-repeated-include-sub.xsl"/>
++</xsl:stylesheet>
+diff --git a/third_party/libxslt/chromium/0014-Avoid-mutating-template-content-across-includes.patch b/third_party/libxslt/chromium/0014-Avoid-mutating-template-content-across-includes.patch
+new file mode 100644
+index 0000000000000000000000000000000000000000..36ffcff3278dac60bc5e834419e25f341b210cd1
+--- /dev/null
++++ b/third_party/libxslt/chromium/0014-Avoid-mutating-template-content-across-includes.patch
+@@ -0,0 +1,129 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: Emmanuele Bassi <ebassi@igalia.com>
++Date: Sat, 17 Oct 2026 00:00:00 +0000
++Subject: [PATCH] Avoid mutating template content across includes
++
++Skip re-processing template content when `style->nopreproc` is set on an
++already-preprocessed included stylesheet, resolve `style->defaultAlias`
++on the output element in `xsltShallowCopyElem` instead of overwriting
++`cur->ns` on the stylesheet node during compilation, and ignore `NaN`
++values when parsing template priorities.
++
++Bug: 573566109
++---
++ libxslt/pattern.c   |  2 +-
++ libxslt/transform.c | 20 +++++++++++++++++---
++ libxslt/xslt.c      | 12 +++++-------
++ 3 files changed, 23 insertions(+), 11 deletions(-)
++
++diff --git a/libxslt/pattern.c b/libxslt/pattern.c
++index 581f17919fe3a..c5c3db68e3f73 100644
++--- a/libxslt/pattern.c
+++++ b/libxslt/pattern.c
++@@ -2093,7 +2093,7 @@ xsltAddTemplate(xsltStylesheetPtr style, xsltTemplatePtr cur,
++ 	    pat->mode = xmlDictLookup(style->dict, mode, -1);
++ 	if (modeURI != NULL)
++ 	    pat->modeURI = xmlDictLookup(style->dict, modeURI, -1);
++-	if (priority != XSLT_PAT_NO_PRIORITY)
+++	if ((priority != XSLT_PAT_NO_PRIORITY) && !xmlXPathIsNaN(priority))
++ 	    pat->priority = priority;
++
++ 	/*
++diff --git a/libxslt/transform.c b/libxslt/transform.c
++index 7e00995d87145..76bf76656dc2e 100644
++--- a/libxslt/transform.c
+++++ b/libxslt/transform.c
++@@ -1351,6 +1351,8 @@ xsltShallowCopyElem(xsltTransformContextPtr ctxt, xmlNodePtr node,
++         }
++
++ 	if (node->type == XML_ELEMENT_NODE) {
+++	    xmlNsPtr ns = node->ns;
+++
++ 	    /*
++ 	     * Add namespaces as they are needed
++ 	     */
++@@ -1365,6 +1367,18 @@ xsltShallowCopyElem(xsltTransformContextPtr ctxt, xmlNodePtr node,
++ 		    xsltCopyNamespaceListInternal(copy, node->nsDef);
++ 	    }
++
+++	    if ((ns == NULL) && isLRE && (ctxt != NULL)) {
+++		xsltStylesheetPtr style = ctxt->style;
+++		while (style != NULL) {
+++		    if (style->defaultAlias != NULL) {
+++			ns = xmlSearchNsByHref(node->doc, node,
+++			    style->defaultAlias);
+++			break;
+++		    }
+++		    style = xsltNextImport(style);
+++		}
+++	    }
+++
++ 	    /*
++ 	    * URGENT TODO: The problem with this is that it does not
++ 	    *  copy over all namespace nodes in scope.
++@@ -1372,17 +1386,17 @@ xsltShallowCopyElem(xsltTransformContextPtr ctxt, xmlNodePtr node,
++ 	    *  use the xmlGetNsList(), for every single node; this is
++ 	    *  also done in xsltCopyTree(), but only for the top node.
++ 	    */
++-	    if (node->ns != NULL) {
+++	    if (ns != NULL) {
++ 		if (isLRE) {
++ 		    /*
++ 		    * REVISIT TODO: Since the non-refactored code still does
++ 		    *  ns-aliasing, we need to call xsltGetNamespace() here.
++ 		    *  Remove this when ready.
++ 		    */
++-		    copy->ns = xsltGetNamespace(ctxt, node, node->ns, copy);
+++		    copy->ns = xsltGetNamespace(ctxt, node, ns, copy);
++ 		} else {
++ 		    copy->ns = xsltGetSpecialNamespace(ctxt,
++-			node, node->ns->href, node->ns->prefix, copy);
+++			node, ns->href, ns->prefix, copy);
++
++ 		}
++ 	    } else if ((insert->type == XML_ELEMENT_NODE) &&
++diff --git a/libxslt/xslt.c b/libxslt/xslt.c
++index 594696199b658..ceca5b0f06555 100644
++--- a/libxslt/xslt.c
+++++ b/libxslt/xslt.c
++@@ -4904,7 +4904,7 @@ void
++ xsltParseTemplateContent(xsltStylesheetPtr style, xmlNodePtr templ) {
++     xmlNodePtr cur, delete;
++
++-    if ((style == NULL) || (templ == NULL) ||
+++    if ((style == NULL) || (style->nopreproc) || (templ == NULL) ||
++         (templ->type == XML_NAMESPACE_DECL)) return;
++
++     /*
++@@ -5034,10 +5034,6 @@ xsltParseTemplateContent(xsltStylesheetPtr style, xmlNodePtr templ) {
++ 	     * This is an element which will be output as part of the
++ 	     * template exectution, precompile AVT if found.
++ 	     */
++-	    if ((cur->ns == NULL) && (style->defaultAlias != NULL)) {
++-		cur->ns = xmlSearchNsByHref(cur->doc, cur,
++-			style->defaultAlias);
++-	    }
++ 	    if (cur->properties != NULL) {
++ 	        xmlAttrPtr attr = cur->properties;
++
++@@ -5300,7 +5296,8 @@ xsltParseXSLTTemplate(xsltCompilerCtxtPtr cctxt, xmlNodePtr templNode) {
++     prop = xmlGetNsProp(templNode, (const xmlChar *)"priority", NULL);
++     if (prop != NULL) {
++ 	priority = xmlXPathStringEvalNumber(prop);
++-	templ->priority = (float) priority;
+++	if (!xmlXPathIsNaN(priority))
+++	    templ->priority = (float) priority;
++ 	xmlFree(prop);
++ 	prop = NULL;
++     }
++@@ -5462,7 +5459,8 @@ xsltParseStylesheetTemplate(xsltStylesheetPtr style, xmlNodePtr template) {
++     prop = xmlGetNsProp(template, (const xmlChar *)"priority", NULL);
++     if (prop != NULL) {
++ 	priority = xmlXPathStringEvalNumber(prop);
++-	ret->priority = (float) priority;
+++	if (!xmlXPathIsNaN(priority))
+++	    ret->priority = (float) priority;
++ 	xmlFree(prop);
++     }
++
++--
+diff --git a/third_party/libxslt/chromium/roll.py b/third_party/libxslt/chromium/roll.py
+index 382d1d46d525b6d877058619f25fe612b491ab95..84c142a79f6c13ed3eb966e12d4d6d07bd692b1c 100755
+--- a/third_party/libxslt/chromium/roll.py
++++ b/third_party/libxslt/chromium/roll.py
+@@ -79,6 +79,7 @@ PATCHES = [
+     '0009-Fix-key-pattern-parsing-and-validate-node-document-i.patch',
+     '0010-Check-element-node-type-in-xsltLoadStylesheetPI.patch',
+     '0011-Check-allocation-failure-in-xsltAddTextString.patch',
++    '0014-Avoid-mutating-template-content-across-includes.patch',
+ ]
+ 
+ 
+diff --git a/third_party/libxslt/src/libxslt/pattern.c b/third_party/libxslt/src/libxslt/pattern.c
+index 019a5cebbb31e576a376aa3470b7811fadb62323..a460940d52a202b1b3a138caa0ffe4557bc57a86 100644
+--- a/third_party/libxslt/src/libxslt/pattern.c
++++ b/third_party/libxslt/src/libxslt/pattern.c
+@@ -2102,7 +2102,7 @@ xsltAddTemplate(xsltStylesheetPtr style, xsltTemplatePtr cur,
+ 	    pat->mode = xmlDictLookup(style->dict, mode, -1);
+ 	if (modeURI != NULL)
+ 	    pat->modeURI = xmlDictLookup(style->dict, modeURI, -1);
+-	if (priority != XSLT_PAT_NO_PRIORITY)
++	if ((priority != XSLT_PAT_NO_PRIORITY) && !xmlXPathIsNaN(priority))
+ 	    pat->priority = priority;
+ 
+ 	/*
+diff --git a/third_party/libxslt/src/libxslt/transform.c b/third_party/libxslt/src/libxslt/transform.c
+index fedbe1f7177957e971a59bba64b0e012053ca9a3..bcbc22f8b14b34b34292f1f95d68286e0dbbc69d 100644
+--- a/third_party/libxslt/src/libxslt/transform.c
++++ b/third_party/libxslt/src/libxslt/transform.c
+@@ -1356,6 +1356,8 @@ xsltShallowCopyElem(xsltTransformContextPtr ctxt, xmlNodePtr node,
+         }
+ 
+ 	if (node->type == XML_ELEMENT_NODE) {
++	    xmlNsPtr ns = node->ns;
++
+ 	    /*
+ 	     * Add namespaces as they are needed
+ 	     */
+@@ -1370,6 +1372,18 @@ xsltShallowCopyElem(xsltTransformContextPtr ctxt, xmlNodePtr node,
+ 		    xsltCopyNamespaceListInternal(copy, node->nsDef);
+ 	    }
+ 
++	    if ((ns == NULL) && isLRE && (ctxt != NULL)) {
++		xsltStylesheetPtr style = ctxt->style;
++		while (style != NULL) {
++		    if (style->defaultAlias != NULL) {
++			ns = xmlSearchNsByHref(node->doc, node,
++			    style->defaultAlias);
++			break;
++		    }
++		    style = xsltNextImport(style);
++		}
++	    }
++
+ 	    /*
+ 	    * URGENT TODO: The problem with this is that it does not
+ 	    *  copy over all namespace nodes in scope.
+@@ -1377,17 +1391,17 @@ xsltShallowCopyElem(xsltTransformContextPtr ctxt, xmlNodePtr node,
+ 	    *  use the xmlGetNsList(), for every single node; this is
+ 	    *  also done in xsltCopyTree(), but only for the top node.
+ 	    */
+-	    if (node->ns != NULL) {
++	    if (ns != NULL) {
+ 		if (isLRE) {
+ 		    /*
+ 		    * REVISIT TODO: Since the non-refactored code still does
+ 		    *  ns-aliasing, we need to call xsltGetNamespace() here.
+ 		    *  Remove this when ready.
+ 		    */
+-		    copy->ns = xsltGetNamespace(ctxt, node, node->ns, copy);
++		    copy->ns = xsltGetNamespace(ctxt, node, ns, copy);
+ 		} else {
+ 		    copy->ns = xsltGetSpecialNamespace(ctxt,
+-			node, node->ns->href, node->ns->prefix, copy);
++			node, ns->href, ns->prefix, copy);
+ 
+ 		}
+ 	    } else if ((insert->type == XML_ELEMENT_NODE) &&
+diff --git a/third_party/libxslt/src/libxslt/xslt.c b/third_party/libxslt/src/libxslt/xslt.c
+index e8e3f5945d89a97e157ace0449fe9ded63c8e272..964e5be5aa8e4e7a13d558b139f266aa8c570cbb 100644
+--- a/third_party/libxslt/src/libxslt/xslt.c
++++ b/third_party/libxslt/src/libxslt/xslt.c
+@@ -4904,7 +4904,7 @@ void
+ xsltParseTemplateContent(xsltStylesheetPtr style, xmlNodePtr templ) {
+     xmlNodePtr cur, delete;
+ 
+-    if ((style == NULL) || (templ == NULL) ||
++    if ((style == NULL) || (style->nopreproc) || (templ == NULL) ||
+         (templ->type == XML_NAMESPACE_DECL)) return;
+ 
+     /*
+@@ -5034,10 +5034,6 @@ xsltParseTemplateContent(xsltStylesheetPtr style, xmlNodePtr templ) {
+ 	     * This is an element which will be output as part of the
+ 	     * template exectution, precompile AVT if found.
+ 	     */
+-	    if ((cur->ns == NULL) && (style->defaultAlias != NULL)) {
+-		cur->ns = xmlSearchNsByHref(cur->doc, cur,
+-			style->defaultAlias);
+-	    }
+ 	    if (cur->properties != NULL) {
+ 	        xmlAttrPtr attr = cur->properties;
+ 
+@@ -5300,7 +5296,8 @@ xsltParseXSLTTemplate(xsltCompilerCtxtPtr cctxt, xmlNodePtr templNode) {
+     prop = xmlGetNsProp(templNode, (const xmlChar *)"priority", NULL);
+     if (prop != NULL) {
+ 	priority = xmlXPathStringEvalNumber(prop);
+-	templ->priority = (float) priority;
++	if (!xmlXPathIsNaN(priority))
++	    templ->priority = (float) priority;
+ 	xmlFree(prop);
+ 	prop = NULL;
+     }
+@@ -5462,7 +5459,8 @@ xsltParseStylesheetTemplate(xsltStylesheetPtr style, xmlNodePtr template) {
+     prop = xmlGetNsProp(template, (const xmlChar *)"priority", NULL);
+     if (prop != NULL) {
+ 	priority = xmlXPathStringEvalNumber(prop);
+-	ret->priority = (float) priority;
++	if (!xmlXPathIsNaN(priority))
++	    ret->priority = (float) priority;
+ 	xmlFree(prop);
+     }
+ 
