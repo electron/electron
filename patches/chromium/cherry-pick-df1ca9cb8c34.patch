@@ -1,0 +1,119 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Jonathan Ross <jonross@chromium.org>
+Date: Tue, 24 Nov 2026 15:37:10 -0800
+Subject: Test SaveLayerOp PaintShader and unclosed layer decode lifetimes
+
+Follow-up to https://crrev.com/c/8848875 adding coverage for:
+1. SaveLayerOp flags with both an ImageFilter and a PaintShader,
+   verifying both decodes remain locked until RestoreOp.
+2. Unclosed SaveLayerOps restored at the end of PaintOpBuffer::Playback
+   for both local_ctm=true and local_ctm=false.
+
+Bug: 581362637
+Change-Id: I0aafc330ed570a28d20269eafca2696909b1b8f8
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8854815
+Reviewed-by: Philip Rogers <pdr@chromium.org>
+Commit-Queue: Jonathan Ross <jonross@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#1753829}
+
+Electron adaptation notes (45-x-y): Applied as upstream from https://chromium-review.googlesource.com/c/chromium/src/+/8854815 (regression test for https://chromium-review.googlesource.com/c/chromium/src/+/8848875).
+
+diff --git a/cc/paint/paint_op_buffer_unittest.cc b/cc/paint/paint_op_buffer_unittest.cc
+index b3fb7ea156634605223122646cc8523881705350..30a605efe0a480ae654353bb8dbe095599dabd17 100644
+--- a/cc/paint/paint_op_buffer_unittest.cc
++++ b/cc/paint/paint_op_buffer_unittest.cc
+@@ -5367,4 +5367,94 @@ TEST(PaintOpBufferTest, SaveLayerRetainsDecodedImagesUntilRestore) {
+   EXPECT_EQ(output.getColor(5, 5), SK_ColorGREEN);
+ }
+ 
++TEST(PaintOpBufferTest, SaveLayerShaderAndUnclosedLayerRetainDecodes) {
++  class TrackingImageProvider : public ImageProvider {
++   public:
++    ~TrackingImageProvider() override { EXPECT_EQ(ref_count_, 0); }
++
++    ScopedResult GetRasterContent(const DrawImage& draw_image) override {
++      SkBitmap bitmap;
++      bitmap.allocN32Pixels(10, 10);
++      bitmap.eraseColor(SK_ColorGREEN);
++      sk_sp<SkImage> image = SkImages::RasterFromBitmap(bitmap);
++      ref_count_++;
++      return ScopedResult(
++          DecodedDrawImage(std::move(image), nullptr, SkSize::MakeEmpty(),
++                           SkSize::Make(1.0f, 1.0f),
++                           draw_image.filter_quality(),
++                           /*is_budgeted=*/true),
++          base::BindOnce(&TrackingImageProvider::UnrefImage,
++                         base::Unretained(this)));
++    }
++
++    int ref_count() const { return ref_count_; }
++
++   private:
++    void UnrefImage() {
++      CHECK_GT(ref_count_, 0);
++      ref_count_--;
++    }
++
++    int ref_count_ = 0;
++  };
++
++  PaintImage filter_image = CreateDiscardablePaintImage(gfx::Size(10, 10));
++  auto image_filter = sk_make_sp<ImagePaintFilter>(
++      filter_image, SkRect::MakeWH(10, 10), SkRect::MakeWH(10, 10),
++      PaintFlags::FilterQuality::kNone);
++  std::array<sk_sp<PaintFilter>, 2> merge_inputs = {nullptr, image_filter};
++  auto merge_filter = sk_make_sp<MergePaintFilter>(merge_inputs);
++  merge_filter->set_has_animated_images(true);
++
++  PaintImage shader_image = CreateDiscardablePaintImage(gfx::Size(10, 10));
++  PaintFlags layer_flags;
++  layer_flags.setImageFilter(merge_filter);
++  layer_flags.setShader(PaintShader::MakeImage(shader_image, SkTileMode::kClamp,
++                                               SkTileMode::kClamp, nullptr));
++
++  // Case 1: SaveLayerOp with both an ImageFilter and a PaintShader retains
++  // both decodes until RestoreOp.
++  {
++    PaintOpBuffer buffer;
++    buffer.push<SaveLayerOp>(SkRect::MakeWH(10, 10), layer_flags);
++    buffer.push<DrawColorOp>(SkColors::kBlue, SkBlendMode::kSrcOver);
++    buffer.push<RestoreOp>();
++    buffer.push<NoopOp>();
++
++    TrackingImageProvider provider;
++    std::vector<int> ref_counts_after_op;
++    PlaybackCallbacks callbacks;
++    callbacks.did_draw_op_callback = base::BindLambdaForTesting(
++        [&]() { ref_counts_after_op.push_back(provider.ref_count()); });
++
++    SkBitmap output;
++    output.allocN32Pixels(10, 10);
++    SkCanvas canvas(output);
++    buffer.Playback(&canvas, PlaybackParams(&provider, SkM44(), callbacks));
++
++    EXPECT_THAT(ref_counts_after_op, ElementsAre(2, 2, 0, 0));
++    EXPECT_EQ(provider.ref_count(), 0);
++  }
++
++  // Case 2: Unclosed SaveLayerOp retains decodes until restored by
++  // SkAutoCanvasRestore at the end of Playback, for both `local_ctm` values.
++  for (bool local_ctm : {true, false}) {
++    PaintOpBuffer buffer;
++    buffer.push<SaveLayerOp>(SkRect::MakeWH(10, 10), layer_flags);
++
++    TrackingImageProvider provider;
++    testing::StrictMock<MockCanvas> canvas;
++    InSequence sequence;
++    EXPECT_CALL(canvas, OnSaveLayer()).WillOnce([&]() {
++      EXPECT_EQ(provider.ref_count(), 2);
++    });
++    EXPECT_CALL(canvas, willRestore()).WillOnce([&]() {
++      EXPECT_EQ(provider.ref_count(), 2);
++    });
++
++    buffer.Playback(&canvas, PlaybackParams(&provider), local_ctm);
++    EXPECT_EQ(provider.ref_count(), 0);
++  }
++}
++
+ }  // namespace cc
