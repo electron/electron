@@ -51,7 +51,7 @@ export function setup(project) {
     `Running specs in up to ${process.env.ELECTRON_SPEC_WORKERS} Electron processes at a time (ELECTRON_SPEC_WORKERS)`
   );
   const execPath = process.env.ELECTRON_SPEC_ELECTRON_PATH;
-  // Opt out when deliberately running two invocations against one build.
+  // Skip cleanup for user-supplied binaries and for concurrent runs sharing one build.
   if (!execPath || process.env.ELECTRON_SPEC_KEEP_RUNNING_INSTANCES) return;
   let killed = 0;
   try {

@@ -21,7 +21,7 @@ const warn = styleText('yellow', '⚠');
 
 const args = minimist(process.argv, {
   boolean: ['skipYarnInstall'],
-  string: ['runners', 'target', 'electronVersion'],
+  string: ['runners', 'target', 'electronVersion', 'electronPath'],
   unknown: (arg) => unknownFlags.push(arg)
 });
 
@@ -50,9 +50,16 @@ const runners = new Map([['main', { description: 'Main process specs', run: runM
 
 const specHashPath = path.resolve(__dirname, '../spec/.hash');
 
-if (args.electronVersion) {
+if (args.electronPath !== undefined && args.electronVersion !== undefined) {
+  console.log(`${fail} --electronPath and --electronVersion cannot be used together`);
+  process.exit(1);
+}
+
+const electronOverride =
+  args.electronPath !== undefined ? '--electronPath' : args.electronVersion && '--electronVersion';
+if (electronOverride) {
   if (args.runners && args.runners !== 'main') {
-    console.log(`${fail} only 'main' runner can be used with --electronVersion`);
+    console.log(`${fail} only 'main' runner can be used with ${electronOverride}`);
     process.exit(1);
   }
 
@@ -72,7 +79,10 @@ if (args.runners !== undefined) {
 }
 
 async function main() {
-  if (args.electronVersion) {
+  if (args.electronPath !== undefined) {
+    args.electronPath = resolveElectronPath(args.electronPath);
+    console.log(`Running against Electron at ${styleText('green', args.electronPath)}`);
+  } else if (args.electronVersion) {
     const versions = await ElectronVersions.create();
     if (args.electronVersion === 'latest') {
       args.electronVersion = versions.latest.version;
@@ -94,6 +104,49 @@ async function main() {
     console.log(`Running against Electron ${styleText('green', versionString)}`);
   }
 
+  await prepareSpecModules();
+
+  if (!fs.existsSync(path.resolve(__dirname, '../electron.d.ts'))) {
+    console.log('Generating electron.d.ts as it is missing');
+    generateTypeDefinitions();
+  }
+
+  // Provision a silent virtual printer before launching Electron so the
+  // webContents.print() specs can run against a real device. Must happen here
+  // (before the test process starts) because macOS validates deviceName against
+  // a per-process PrintCore snapshot captured at startup.
+  const teardownPrinter = await setupVirtualPrinter();
+  process.on('exit', teardownPrinter);
+
+  await runElectronTests();
+}
+
+function resolveElectronPath(electronPath) {
+  if (typeof electronPath !== 'string' || !electronPath) {
+    throw new Error('--electronPath requires a single path to the Electron executable');
+  }
+
+  const executable = path.resolve(electronPath);
+  try {
+    if (fs.statSync(executable).isFile()) {
+      fs.accessSync(executable, fs.constants.X_OK);
+      return executable;
+    }
+  } catch {
+    // Report missing and inaccessible paths with the option name.
+  }
+  throw new Error(`--electronPath must point to an executable file: ${executable}`);
+}
+
+async function prepareSpecModules() {
+  if (args.electronPath) {
+    // The extracted distribution has no Electron headers. Reuse the spec
+    // dependencies from the root Yarn install and leave the spec hash alone.
+    console.log(`${warn} --electronPath skips native addon specs that need Electron's headers`);
+    process.env.ELECTRON_SKIP_ELECTRON_HEADER_ADDON_SPECS = '1';
+    return;
+  }
+
   const [lastSpecHash, lastSpecInstallHash] = loadLastSpecHash();
   const [currentSpecHash, currentSpecInstallHash] = await getSpecHash();
   const somethingChanged = currentSpecHash !== lastSpecHash || lastSpecInstallHash !== currentSpecInstallHash;
@@ -112,20 +165,6 @@ async function main() {
     );
     process.env.ELECTRON_SKIP_ELECTRON_HEADER_ADDON_SPECS = '1';
   }
-
-  if (!fs.existsSync(path.resolve(__dirname, '../electron.d.ts'))) {
-    console.log('Generating electron.d.ts as it is missing');
-    generateTypeDefinitions();
-  }
-
-  // Provision a silent virtual printer before launching Electron so the
-  // webContents.print() specs can run against a real device. Must happen here
-  // (before the test process starts) because macOS validates deviceName against
-  // a per-process PrintCore snapshot captured at startup.
-  const teardownPrinter = await setupVirtualPrinter();
-  process.on('exit', teardownPrinter);
-
-  await runElectronTests();
 }
 
 function generateTypeDefinitions() {
@@ -429,6 +468,9 @@ function toVitestInvocation(exe, specDir, runnerArgs) {
     ELECTRON_SPEC_ELECTRON_PATH: exe,
     ELECTRON_SPEC_WORKER_ARGS: electronArgs.join(' ')
   };
+  if (args.electronPath) {
+    env.ELECTRON_SPEC_KEEP_RUNNING_INSTANCES = '1';
+  }
   let command = process.execPath;
   let commandArgs = vitestArgs;
   if (process.platform === 'linux') {
@@ -442,7 +484,9 @@ function toVitestInvocation(exe, specDir, runnerArgs) {
 
 async function runTestUsingElectron(specDir, testName) {
   let exe;
-  if (args.electronVersion) {
+  if (args.electronPath) {
+    exe = args.electronPath;
+  } else if (args.electronVersion) {
     const installer = new Installer();
     exe = await installer.install(args.electronVersion);
   } else {
