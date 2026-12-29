@@ -1,0 +1,300 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Shakti Sahu <shaktisahu@chromium.org>
+Date: Tue, 15 Dec 2026 15:13:56 -0800
+Subject: [M160] [Download Service] Don't use Entry after client calls that can
+ free it
+
+ControllerImpl::UpdateDriverState() calls PrepareToStartDownload(),
+which asks the client for upload data synchronously. Background Fetch
+can abort the job in response (e.g. when the service worker
+registration has no active version), and the abort cancels every
+download of the job. That removes the Entry from the model while
+UpdateDriverState() still holds it, and the trailing log call then
+reads the freed Entry.
+
+Keep the GUID instead and look the entry up again after calls that can
+re-enter the client. Also make BackgroundFetchDelegateBase::Abort()
+copy the job id and download GUIDs before cancelling, since a
+cancellation can call back into the delegate and free the state it is
+iterating.
+
+Add a unit test where the client cancels downloads from inside
+GetUploadData().
+
+M160: branch 8195 still iterates the raw Entry* list in
+UpdateDriverStates(), which a cancel from GetUploadData() also frees.
+Iterate over a copy of the GUIDs there and in KillTimedOutDownloads(),
+and re-look up the entry in ChangeDownloadCriteria() after
+UpdateDriverState(), as main does since crrev.com/c/8887923.
+
+(cherry picked from commit 0c45cf5779d8326c9af6892e5f7e8e765e6c5fb6)
+
+Bug: 572438172
+Fixed: 596777632
+Change-Id: Ia11e3e3d736526325e03f646ecf2c35a83409841
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8985557
+Reviewed-by: Min Qin <qinmin@chromium.org>
+Commit-Queue: Shakti Sahu <shaktisahu@chromium.org>
+Owners-Override: Shakti Sahu <shaktisahu@chromium.org>
+Cr-Commit-Position: refs/branch-heads/8195@{#1770}
+Cr-Branched-From: 94a14563e62852609a2d09e2b000dd859ae39996-refs/heads/main@{#1758256}
+
+diff --git a/components/background_fetch/background_fetch_delegate_base.cc b/components/background_fetch/background_fetch_delegate_base.cc
+index 1d31d11c5f752565ddfea9de9114e66314d1434d..ad9102293bcfb27f92c4ad59d5e75aaccc2a03aa 100644
+--- a/components/background_fetch/background_fetch_delegate_base.cc
++++ b/components/background_fetch/background_fetch_delegate_base.cc
+@@ -6,6 +6,7 @@
+ 
+ #include <algorithm>
+ #include <utility>
++#include <vector>
+ 
+ #include "base/check_op.h"
+ #include "base/feature_list.h"
+@@ -248,13 +249,22 @@ void BackgroundFetchDelegateBase::Abort(const std::string& job_id) {
+     return;
+   }
+ 
++  // Cancelling a download can synchronously call back into this class and
++  // free `job_details`, or whatever owns `job_id`. Copy what is needed first.
++  const std::string unique_id = job_id;
+   job_details->job_state = JobDetails::State::kCancelled;
+ 
++  std::vector<std::string> download_guids;
+   for (const auto& download_guid_pair : job_details->current_fetch_guids) {
+-    GetDownloadService()->CancelDownload(download_guid_pair.first);
+-    download_job_id_map_.erase(download_guid_pair.first);
++    download_guids.push_back(download_guid_pair.first);
+   }
+-  DoUpdateUi(job_id);
++  for (const std::string& download_guid : download_guids) {
++    download_job_id_map_.erase(download_guid);
++  }
++  for (const std::string& download_guid : download_guids) {
++    GetDownloadService()->CancelDownload(download_guid);
++  }
++  DoUpdateUi(unique_id);
+ }
+ 
+ void BackgroundFetchDelegateBase::MarkJobComplete(const std::string& job_id) {
+diff --git a/components/download/internal/background_service/controller_impl.cc b/components/download/internal/background_service/controller_impl.cc
+index 8b0476d62e2c70fcbb2c377492d7f633ec2dff77..ca99fd8ac74a92e73f6ef08f67ce4dd61cadb8a4 100644
+--- a/components/download/internal/background_service/controller_impl.cc
++++ b/components/download/internal/background_service/controller_impl.cc
+@@ -8,7 +8,9 @@
+ 
+ #include <algorithm>
+ #include <optional>
++#include <string>
+ #include <utility>
++#include <vector>
+ 
+ #include "base/functional/bind.h"
+ #include "base/functional/callback_helpers.h"
+@@ -334,6 +336,11 @@ void ControllerImpl::ChangeDownloadCriteria(const std::string& guid,
+   }
+ 
+   UpdateDriverState(entry);
++  // UpdateDriverState() can call into the client, which may remove the entry.
++  entry = model_->Get(guid);
++  if (!entry) {
++    return;
++  }
+ 
+   // Update the scheduling parameters.
+   entry->scheduling_params = params;
+@@ -969,8 +976,15 @@ void ControllerImpl::ResolveInitialRequestStates() {
+ void ControllerImpl::UpdateDriverStates() {
+   DCHECK(startup_status_.Complete());
+ 
+-  for (auto* entry : model_->PeekEntries())
+-    UpdateDriverState(entry);
++  // UpdateDriverState() can call into clients, which can remove entries from
++  // the model, so iterate over a copy of the GUIDs rather than the entries.
++  std::vector<std::string> guids;
++  for (const Entry* entry : model_->PeekEntries()) {
++    guids.push_back(entry->guid);
++  }
++  for (const std::string& guid : guids) {
++    UpdateDriverStateWithGuid(guid);
++  }
+ }
+ 
+ void ControllerImpl::UpdateDriverStateWithGuid(const std::string& guid) {
+@@ -982,6 +996,10 @@ void ControllerImpl::UpdateDriverStateWithGuid(const std::string& guid) {
+ void ControllerImpl::UpdateDriverState(Entry* entry) {
+   DCHECK_EQ(controller_state_, State::READY);
+ 
++  // Some of the calls below can synchronously run client code that removes
++  // `entry` from the model, so keep a copy of its GUID to look it up again.
++  const std::string guid = entry->guid;
++
+   if ((entry->state != Entry::State::ACTIVE &&
+        entry->state != Entry::State::PAUSED) ||
+       pending_uploads_.find(entry->guid) != pending_uploads_.end()) {
+@@ -1063,29 +1081,40 @@ void ControllerImpl::UpdateDriverState(Entry* entry) {
+     } else {
+       if (driver_entry.has_value() && entry->has_upload_data) {
+         // HTTP POST requests cannot be resumed, they must be restarted.
+-        driver_->Remove(entry->guid, /*remove_file=*/false);
++        driver_->Remove(guid, /*remove_file=*/false);
++        entry = model_->Get(guid);
++        if (!entry) {
++          return;
++        }
+       }
+       stats::LogEntryEvent(stats::DownloadEvent::START);
+       PrepareToStartDownload(entry);
++      // The client is asked for upload data synchronously, and may remove the
++      // entry in response, e.g. when Background Fetch aborts the job.
++      if (!model_->Get(guid)) {
++        return;
++      }
+     }
+   }
+ 
+-  log_sink_->OnServiceDownloadChanged(entry->guid);
++  log_sink_->OnServiceDownloadChanged(guid);
+ }
+ 
+ void ControllerImpl::PrepareToStartDownload(Entry* entry) {
+-  pending_uploads_.insert(entry->guid);
++  // GetUploadData() below can remove `entry`, so don't use it after that.
++  const std::string guid = entry->guid;
++  pending_uploads_.insert(guid);
+ 
+   auto* client = clients_->GetClient(entry->client);
+   DCHECK(client);
+ 
+   auto callback = base::BindOnce(&ControllerImpl::OnDownloadReadyToStart,
+-                                 weak_ptr_factory_.GetWeakPtr(), entry->guid);
++                                 weak_ptr_factory_.GetWeakPtr(), guid);
+ 
+   // To ensure no re-entrancy, we post the response again after receiving from
+   // the client
+-  client->GetUploadData(entry->guid, base::BindOnce(&RunOnDownloadReadyToStart,
+-                                                    std::move(callback)));
++  client->GetUploadData(
++      guid, base::BindOnce(&RunOnDownloadReadyToStart, std::move(callback)));
+ 
+   // Reset the timeout timer in case client doesn't respond.
+   cancel_uploads_callback_.Reset(base::BindOnce(
+@@ -1346,10 +1375,20 @@ void ControllerImpl::ScheduleKillDownloadTaskIfNecessary() {
+ }
+ 
+ void ControllerImpl::KillTimedOutDownloads() {
++  // HandleCompleteDownload() can start other downloads, which can call into
++  // clients and remove entries, so collect the GUIDs first.
++  std::vector<std::string> guids_to_kill;
++  const base::Time now = base::Time::Now();
+   for (const Entry* entry : model_->PeekEntries()) {
+     if (entry->state != Entry::State::COMPLETE &&
+-        entry->scheduling_params.cancel_time <= base::Time::Now()) {
+-      HandleCompleteDownload(CompletionType::TIMEOUT, entry->guid);
++        entry->scheduling_params.cancel_time <= now) {
++      guids_to_kill.push_back(entry->guid);
++    }
++  }
++  for (const std::string& guid : guids_to_kill) {
++    if (const Entry* entry = model_->Get(guid);
++        entry && entry->state != Entry::State::COMPLETE) {
++      HandleCompleteDownload(CompletionType::TIMEOUT, guid);
+     }
+   }
+ 
+diff --git a/components/download/internal/background_service/controller_impl_unittest.cc b/components/download/internal/background_service/controller_impl_unittest.cc
+index df2efd66cb25f8e6d37dc1e91702a7ac9f35b3fb..c701e6715a64cef42a790702a123a45ad09dc169 100644
+--- a/components/download/internal/background_service/controller_impl_unittest.cc
++++ b/components/download/internal/background_service/controller_impl_unittest.cc
+@@ -11,9 +11,11 @@
+ #include <utility>
+ 
+ #include "base/functional/bind.h"
++#include "base/functional/callback.h"
+ #include "base/memory/raw_ptr.h"
+ #include "base/strings/string_util.h"
+ #include "base/task/single_thread_task_runner.h"
++#include "base/test/bind.h"
+ #include "base/test/metrics/histogram_tester.h"
+ #include "base/test/test_mock_time_task_runner.h"
+ #include "base/test/test_simple_task_runner.h"
+@@ -84,13 +86,23 @@ class UploadClient : public test::MockClient {
+                      GetUploadDataCallback callback) override;
+   void SetUploadResponseDelayForGuid(const std::string& guid,
+                                      unsigned int delay);
++  // Runs synchronously at the start of GetUploadData(), before the response
++  // is posted.
++  void set_on_get_upload_data(
++      base::RepeatingCallback<void(const std::string&)> callback) {
++    on_get_upload_data_ = std::move(callback);
++  }
+ 
+  private:
++  base::RepeatingCallback<void(const std::string&)> on_get_upload_data_;
+   std::map<std::string, unsigned int> upload_response_delay_;
+ };
+ 
+ void UploadClient::GetUploadData(const std::string& guid,
+                                  GetUploadDataCallback callback) {
++  if (on_get_upload_data_) {
++    on_get_upload_data_.Run(guid);
++  }
+   DownloadRequestParameters params;
+   params.post_body = base::MakeRefCounted<network::ResourceRequestBody>();
+   unsigned int delay = upload_response_delay_[guid];
+@@ -2177,4 +2189,55 @@ TEST_F(DownloadServiceControllerImplTest, CleanupTaskQueuesAfterFinish) {
+   controller_->OnStopScheduledTask(DownloadTaskType::CLEANUP_TASK);
+ }
+ 
++// A client can cancel downloads synchronously from GetUploadData(), e.g.
++// Background Fetch aborting a job whose service worker is gone. The cancelled
++// entries are freed, and the controller must not touch them afterwards.
++TEST_F(DownloadServiceControllerImplTest,
++       ClientCancelsDownloadsFromGetUploadData) {
++  Entry entry1 = test::BuildBasicEntry(Entry::State::ACTIVE);
++  entry1.client = DownloadClient::TEST_3;
++  Entry entry2 = test::BuildBasicEntry(Entry::State::ACTIVE);
++  entry2.client = DownloadClient::TEST_3;
++  std::vector<Entry> entries = {entry1, entry2};
++  config_->max_concurrent_downloads = 8u;
++  config_->max_running_downloads = 8u;
++
++  // Like aborting a Background Fetch job, cancel every download of the client
++  // the first time it is asked for upload data.
++  bool cancelled = false;
++  client3_->set_on_get_upload_data(
++      base::BindLambdaForTesting([&](const std::string& guid) {
++        if (cancelled) {
++          return;
++        }
++        cancelled = true;
++        controller_->CancelDownload(entry1.guid);
++        controller_->CancelDownload(entry2.guid);
++      }));
++
++  EXPECT_CALL(*client3_, OnDownloadFailed(entry1.guid, _,
++                                          Client::FailureReason::CANCELLED))
++      .Times(1);
++  EXPECT_CALL(*client3_, OnDownloadFailed(entry2.guid, _,
++                                          Client::FailureReason::CANCELLED))
++      .Times(1);
++
++  // No driver entries: on start-up both ACTIVE entries go through
++  // PrepareToStartDownload(), which asks the client for upload data.
++  device_status_listener_->SetDeviceStatus(
++      DeviceStatus(BatteryStatus::CHARGING, NetworkStatus::UNMETERED));
++  InitializeController();
++  store_->TriggerInit(true, std::make_unique<std::vector<Entry>>(entries));
++  file_monitor_->TriggerInit(true);
++  store_->AutomaticallyTriggerAllFutureCallbacks(true);
++  driver_->MakeReady();
++  task_runner_->FastForwardBy(base::Seconds(10));
++
++  EXPECT_TRUE(cancelled);
++  EXPECT_EQ(nullptr, model_->Get(entry1.guid));
++  EXPECT_EQ(nullptr, model_->Get(entry2.guid));
++  EXPECT_FALSE(driver_->Find(entry1.guid).has_value());
++  EXPECT_FALSE(driver_->Find(entry2.guid).has_value());
++}
++
+ }  // namespace download
