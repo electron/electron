@@ -1,0 +1,303 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Gyuyoung Kim <qkim@google.com>
+Date: Tue, 15 Dec 2026 07:49:21 +0000
+Subject: [M150-LTS] Avoid layout side effects in PrepareForLayout and
+ LayoutLine
+
+Do not perform layout-tree or cached-state mutations while
+DisableLayoutSideEffectsScope is active:
+
+- Skip scroll anchoring, SealScrollMarkerGroupForLayout(), and
+  PopulateScrollMarkerGroup() in BlockNode::PrepareForLayout().
+  Otherwise, ::scroll-marker-group stayed marked dirty in a clean
+  subtree, breaking ancestor invalidation on removal.
+
+- Skip creating or clearing ::column pseudo-elements in
+  ColumnLayoutAlgorithm::LayoutLine() when side effects are disabled.
+
+- Skip broken-spine fragment replacement in BlockNode::Layout() and
+  ReplaceTableRowData() in LayoutBox::CachedLayoutResult() when side
+  effects are disabled.
+
+NO_IFTTT=This CL is to cherry-pick the patch to the M150 branch.
+
+Bug: 591885428
+Change-Id: Ie8aecc564421bd094f4551b601f1f361fad70362
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8928182
+Reviewed-by: Morten Stenshorne <mstensho@chromium.org>
+Auto-Submit: Kent Tamura <tkent@chromium.org>
+Commit-Queue: Kent Tamura <tkent@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#1767962}
+(cherry picked from commit 8e89d2c73bdf755a704b793701a4d8fefaaa0d06)
+
+Electron adaptation notes (44-x-y): Picked the [M150-LTS] rebase https://chromium-review.googlesource.com/c/chromium/src/+/8976491 of https://chromium-review.googlesource.com/c/chromium/src/+/8928182; applied cleanly.
+
+diff --git a/third_party/blink/renderer/core/layout/block_node.cc b/third_party/blink/renderer/core/layout/block_node.cc
+index 964935265a6c815f64f6d49c6c9db266833ffd89..5e7ba81ab57292980e98953cf57bf49a69be37ae 100644
+--- a/third_party/blink/renderer/core/layout/block_node.cc
++++ b/third_party/blink/renderer/core/layout/block_node.cc
+@@ -441,7 +441,8 @@ const LayoutResult* BlockNode::Layout(
+        cache_status == LayoutCacheStatus::kNeedsSimplifiedLayout) &&
+       needed_layout &&
+       constraint_space.CacheSlot() == LayoutResultCacheSlot::kLayout &&
+-      box_->HasBrokenSpine() && !ChildLayoutBlockedByDisplayLock()) {
++      box_->HasBrokenSpine() && !ChildLayoutBlockedByDisplayLock() &&
++      !DisableLayoutSideEffectsScope::IsDisabled()) {
+     // If we're not guaranteed to discard the old fragment (which we're only
+     // guaranteed to do if we have decided to perform full layout), we need to
+     // clone the result to pick the most recent fragments from the LayoutBox
+@@ -816,6 +817,16 @@ void BlockNode::FinishRepeatableRoot() const {
+ }
+ 
+ void BlockNode::PrepareForLayout() const {
++  // TODO(layout-dev) Can UpdateMarkerTextIfNeeded call be moved
++  // somewhere else? List items need up-to-date markers before layout.
++  if (IsListItem()) {
++    To<LayoutListItem>(box_.Get())->UpdateMarkerTextIfNeeded();
++  }
++
++  if (DisableLayoutSideEffectsScope::IsDisabled()) {
++    return;
++  }
++
+   auto* block = DynamicTo<LayoutBlock>(box_.Get());
+   if (block && block->IsScrollContainer()) {
+     DCHECK(block->GetScrollableArea());
+@@ -838,11 +849,6 @@ void BlockNode::PrepareForLayout() const {
+       PopulateScrollMarkerGroup(BlockNode(scroller_box));
+     }
+   }
+-
+-  // TODO(layoutng) Can UpdateMarkerTextIfNeeded call be moved
+-  // somewhere else? List items need up-to-date markers before layout.
+-  if (IsListItem())
+-    To<LayoutListItem>(box_.Get())->UpdateMarkerTextIfNeeded();
+ }
+ 
+ void BlockNode::FinishLayout(
+@@ -1390,6 +1396,7 @@ bool BlockNode::IsCustomLayoutLoaded() const {
+ 
+ void BlockNode::PopulateScrollMarkerGroup(const BlockNode& scroller) const {
+   DCHECK(box_->IsScrollMarkerGroup());
++  DCHECK(!DisableLayoutSideEffectsScope::IsDisabled());
+   LayoutBox* scroller_box = scroller.GetLayoutBox();
+ 
+   StyleEngine::AttachScrollMarkersScope scope(GetDocument().GetStyleEngine());
+@@ -1430,6 +1437,7 @@ void BlockNode::PopulateScrollMarkerGroup(const BlockNode& scroller) const {
+ }
+ 
+ void BlockNode::HandleScrollMarkerGroup() const {
++  DCHECK(!DisableLayoutSideEffectsScope::IsDisabled());
+   BlockNode group_node = GetScrollMarkerGroup();
+   if (!group_node) {
+     return;
+diff --git a/third_party/blink/renderer/core/layout/column_layout_algorithm.cc b/third_party/blink/renderer/core/layout/column_layout_algorithm.cc
+index 3f9b7d27365b64e5be4dc9ee63bd24e62c16b88f..46998bf076022603752989851475c8a373dbea90 100644
+--- a/third_party/blink/renderer/core/layout/column_layout_algorithm.cc
++++ b/third_party/blink/renderer/core/layout/column_layout_algorithm.cc
+@@ -5,6 +5,7 @@
+ #include "third_party/blink/renderer/core/layout/column_layout_algorithm.h"
+ 
+ #include <algorithm>
++#include <optional>
+ 
+ #include "third_party/blink/renderer/core/css/style_engine.h"
+ #include "third_party/blink/renderer/core/dom/column_pseudo_element.h"
+@@ -12,6 +13,7 @@
+ #include "third_party/blink/renderer/core/layout/block_layout_algorithm_utils.h"
+ #include "third_party/blink/renderer/core/layout/column_spanner_path.h"
+ #include "third_party/blink/renderer/core/layout/constraint_space_builder.h"
++#include "third_party/blink/renderer/core/layout/disable_layout_side_effects_scope.h"
+ #include "third_party/blink/renderer/core/layout/fragmentation_utils.h"
+ #include "third_party/blink/renderer/core/layout/geometry/fragment_geometry.h"
+ #include "third_party/blink/renderer/core/layout/geometry/layout_unit_diffuser.h"
+@@ -1251,8 +1253,12 @@ const LayoutResult* ColumnLayoutAlgorithm::LayoutLine(
+   }
+ 
+   Element* element = To<Element>(Node().EnclosingDOMNode());
+-  StyleEngine::AttachScrollMarkersScope scope(
+-      Node().GetDocument().GetStyleEngine());
++  const bool should_update_column_pseudos =
++      !DisableLayoutSideEffectsScope::IsDisabled();
++  std::optional<StyleEngine::AttachScrollMarkersScope> scope;
++  if (should_update_column_pseudos) {
++    scope.emplace(Node().GetDocument().GetStyleEngine());
++  }
+ 
+   wtf_size_t num_columns = 0u;
+   if (IsBreakInside(next_column_token)) {
+@@ -1275,21 +1281,23 @@ const LayoutResult* ColumnLayoutAlgorithm::LayoutLine(
+     container_builder_.AddChild(column, result_with_offset.offset);
+     PropagateBaselineFromChild(column, result_with_offset.offset.block_offset);
+ 
+-    // Create a ::column pseudo-element, and, if needed, also a
+-    // ::column::scroll-marker pseudo-element child of ::column.
+     LogicalRect column_logical_rect(result_with_offset.offset, column_size);
+-    const WritingModeConverter converter(
+-        GetConstraintSpace().GetWritingDirection(),
+-        LogicalSize(ChildAvailableSize().inline_size,
+-                    remaining_content_block_size_));
+-    ColumnPseudoElement* column_pseudo =
+-        element->GetOrCreateColumnPseudoElementIfNeeded(
+-            num_columns, converter.ToPhysical(column_logical_rect));
+-    num_columns += column_pseudo != nullptr;
+-    if (column_pseudo &&
+-        column_pseudo->GetComputedStyle()->GetScrollSnapAlign() !=
+-            cc::ScrollSnapAlign()) {
+-      container_builder_.AddSnapAreaForColumn(column_pseudo);
++    if (should_update_column_pseudos) {
++      // Create a ::column pseudo-element, and, if needed, also a
++      // ::column::scroll-marker pseudo-element child of ::column.
++      const WritingModeConverter converter(
++          GetConstraintSpace().GetWritingDirection(),
++          LogicalSize(ChildAvailableSize().inline_size,
++                      remaining_content_block_size_));
++      ColumnPseudoElement* column_pseudo =
++          element->GetOrCreateColumnPseudoElementIfNeeded(
++              num_columns, converter.ToPhysical(column_logical_rect));
++      num_columns += column_pseudo != nullptr;
++      if (column_pseudo &&
++          column_pseudo->GetComputedStyle()->GetScrollSnapAlign() !=
++              cc::ScrollSnapAlign()) {
++        container_builder_.AddSnapAreaForColumn(column_pseudo);
++      }
+     }
+ 
+     if (gap_accumulator_) {
+@@ -1321,7 +1329,8 @@ const LayoutResult* ColumnLayoutAlgorithm::LayoutLine(
+   // If there were superfluous ::column pseudo-elements from the previous pass,
+   // remove the superfluous ones. This happens when the number of columns
+   // decreases.
+-  if (!result->GetPhysicalFragment().GetBreakToken()) {
++  if (should_update_column_pseudos &&
++      !result->GetPhysicalFragment().GetBreakToken()) {
+     element->ClearColumnPseudoElements(num_columns);
+   }
+ 
+diff --git a/third_party/blink/renderer/core/layout/layout_box_hot.cc b/third_party/blink/renderer/core/layout/layout_box_hot.cc
+index 9f4141f56e15f67f89d43931a317982eb83cf113..27402f17e9d00f4eb821017c66e3e5b7a426f64b 100644
+--- a/third_party/blink/renderer/core/layout/layout_box_hot.cc
++++ b/third_party/blink/renderer/core/layout/layout_box_hot.cc
+@@ -488,7 +488,7 @@ const LayoutResult* LayoutBox::CachedLayoutResult(
+   // Optimization: TableConstraintSpaceData can be large, and it is shared
+   // between all the rows in a table. Make constraint space table data for
+   // reused row fragment be identical to the one used by other row fragments.
+-  if (IsTableRow()) {
++  if (IsTableRow() && !DisableLayoutSideEffectsScope::IsDisabled()) {
+     const_cast<ConstraintSpace&>(
+         cached_layout_result->GetConstraintSpaceForCaching())
+         .ReplaceTableRowData(*new_space.TableData(), new_space.TableRowIndex());
+diff --git a/third_party/blink/web_tests/external/wpt/css/css-overflow/scroll-markers/column-scroll-marker-in-flex-intrinsic-sizing.html b/third_party/blink/web_tests/external/wpt/css/css-overflow/scroll-markers/column-scroll-marker-in-flex-intrinsic-sizing.html
+new file mode 100644
+index 0000000000000000000000000000000000000000..ddc28d3c7922cdca76690cdfe7ee4561213cb49c
+--- /dev/null
++++ b/third_party/blink/web_tests/external/wpt/css/css-overflow/scroll-markers/column-scroll-marker-in-flex-intrinsic-sizing.html
+@@ -0,0 +1,65 @@
++<!DOCTYPE html>
++<title>Flex intrinsic sizing does not create extra ::column::scroll-marker pseudo-elements</title>
++<link rel="help" href="https://drafts.csswg.org/css-overflow-5/#scroll-marker-group-property">
++<link rel="help" href="https://issues.chromium.org/issues/591885428">
++<link rel="match" href="../../reference/ref-filled-green-100px-square.xht">
++<style>
++  .flex {
++    display: flex;
++    flex-flow: column wrap;
++    width: fit-content;
++    height: 300px;
++  }
++  #carousel {
++    columns: 2;
++    column-fill: auto;
++    gap: 0;
++    height: 40px;
++    overflow: hidden;
++    scroll-marker-group: before;
++  }
++  #carousel::scroll-marker-group {
++    display: block;
++    width: 100px;
++    height: 100px;
++    background: red;
++  }
++  #carousel.reattach::scroll-marker-group {
++    display: flex;
++  }
++  #carousel::column::scroll-marker {
++    flex: none;
++    width: 50px;
++    height: 100px;
++    background: green;
++    content: "";
++  }
++  .item {
++    display: inline-block;
++    width: 40px;
++    height: 20px;
++  }
++</style>
++<p>Test passes if there is a filled green square and <strong>no red</strong>.</p>
++<div class="flex">
++  <div style="width: 600px;"></div>
++  <div>
++    <div style="width: 100px;"></div>
++    <div style="contain: size layout; height: 200px;">
++      <div id="inner" style="width: 1px;"></div>
++      <div id="carousel">
++        <div class="item"></div><div class="item"></div><div class="item"></div><div class="item"></div>
++        <div class="item"></div><div class="item"></div><div class="item"></div><div class="item"></div>
++      </div>
++    </div>
++  </div>
++  <div id="sibling" style="width: 10px;"></div>
++</div>
++<script>
++  document.body.offsetTop;
++  inner.style.width = "2px";
++  document.body.offsetTop;
++  sibling.style.width = "12px";
++  document.body.offsetTop;
++  carousel.className = "reattach";
++</script>
+diff --git a/third_party/blink/web_tests/external/wpt/css/css-overflow/scroll-markers/scroll-marker-group-in-flex-intrinsic-sizing-crash.html b/third_party/blink/web_tests/external/wpt/css/css-overflow/scroll-markers/scroll-marker-group-in-flex-intrinsic-sizing-crash.html
+new file mode 100644
+index 0000000000000000000000000000000000000000..176de15f46b2a19830dde65d3d56c98747474746
+--- /dev/null
++++ b/third_party/blink/web_tests/external/wpt/css/css-overflow/scroll-markers/scroll-marker-group-in-flex-intrinsic-sizing-crash.html
+@@ -0,0 +1,37 @@
++<!DOCTYPE html>
++<title>Scroll marker group inside flex intrinsic sizing does not leave dirty layout</title>
++<link rel="help" href="https://drafts.csswg.org/css-overflow-5/#scroll-marker-group-property">
++<link rel="help" href="https://issues.chromium.org/issues/591885428">
++<style>
++  .flex {
++    display: flex;
++    flex-flow: column wrap;
++    width: fit-content;
++    height: 200px;
++  }
++  #scroller {
++    overflow: hidden;
++    scroll-marker-group: after;
++  }
++  #scroller::scroll-marker-group {
++    display: block;
++  }
++</style>
++<div class="flex">
++  <div style="width: 200px;"></div>
++  <div>
++    <div style="width: 100px;"></div>
++    <div style="contain: size layout; height: 100px;">
++      <div id="inner" style="width: 1px; height: 1px;"></div>
++      <div id="scroller"></div>
++    </div>
++  </div>
++  <div id="sibling" style="width: 10px;"></div>
++</div>
++<script>
++  document.body.offsetTop;
++  inner.style.width = "2px";
++  document.body.offsetTop;
++  sibling.style.width = "12px";
++  document.body.offsetTop;
++</script>

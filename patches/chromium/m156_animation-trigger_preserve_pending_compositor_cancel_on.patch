@@ -1,0 +1,220 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: David Awogbemila <awogbemila@chromium.org>
+Date: Tue, 15 Dec 2026 07:23:01 -0800
+Subject: [M156] [animation-trigger] Preserve pending compositor cancel on
+ trigger sync
+
+Original change's description:
+> [animation-trigger] Preserve pending compositor cancel on trigger sync
+>
+> This CL ensures that a compositor trigger does not treat an animation
+> with a pending compositor cancel as active on the compositor.
+> Previously, a trigger notification could overwrite a queued cancel
+> (for example from an !important style override) before commit, leaving
+> the compositor animation running out of sync with the main thread.
+>
+> Bug: 593904839
+> Change-Id: I6bf3f2dbd92f3e22e436fe1a239e08768d9b280b
+> Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8965669
+> Reviewed-by: Kevin Ellis <kevers@chromium.org>
+> Commit-Queue: David A <awogbemila@chromium.org>
+> Cr-Commit-Position: refs/heads/main@{#1773158}
+
+(cherry picked from commit 1a5bc686eb4d56c40a629996da97f78a389ce25b)
+
+Bug: 597379193,593904839
+Change-Id: I6bf3f2dbd92f3e22e436fe1a239e08768d9b280b
+
+Electron adaptation notes (44-x-y): Picked the [M156] rebase https://chromium-review.googlesource.com/c/chromium/src/+/8990595 of https://chromium-review.googlesource.com/c/chromium/src/+/8965669. Only conflict: compositor_animations_test.cc, where the 3-way merge pulled in neighbouring M156-only tests; resolved by inserting only the two upstream tests before the InactiveTimeline test. animation.cc and animation_trigger.cc merged cleanly.
+
+diff --git a/third_party/blink/renderer/core/animation/animation.cc b/third_party/blink/renderer/core/animation/animation.cc
+index 7f682c37c91af1e596b5a01ccc1fd32ddc65ee80..f4fa3b2a44217ca9badcf850d0857bb4734d8049 100644
+--- a/third_party/blink/renderer/core/animation/animation.cc
++++ b/third_party/blink/renderer/core/animation/animation.cc
+@@ -3554,7 +3554,7 @@ bool Animation::StartTriggeredAnimationOnCompositor(
+   }
+ 
+   if (has_cc_animation) {
+-    return true;
++    return HasActiveAnimationsOnCompositor();
+   }
+ 
+   // We would like to avoid the CheckCanComposite check as it can be expensive.
+diff --git a/third_party/blink/renderer/core/animation/animation_trigger.cc b/third_party/blink/renderer/core/animation/animation_trigger.cc
+index 246cdd7c5a7167569fe8f43f4b364c9c8703e490..e53714d9f0d59bae14b2a85da45a54205cb9b2f1 100644
+--- a/third_party/blink/renderer/core/animation/animation_trigger.cc
++++ b/third_party/blink/renderer/core/animation/animation_trigger.cc
+@@ -456,7 +456,7 @@ void AnimationTrigger::UpdateCompositorTrigger(
+ bool AnimationTrigger::IsTriggeredOnCompositor(
+     Animation* animation,
+     const std::pair<Behavior, Behavior>& behaviors) {
+-  if (!compositor_trigger_) {
++  if (!compositor_trigger_ || !animation->HasActiveAnimationsOnCompositor()) {
+     return false;
+   }
+ 
+diff --git a/third_party/blink/renderer/core/animation/compositor_animations_test.cc b/third_party/blink/renderer/core/animation/compositor_animations_test.cc
+index f7d978adeb9d9c8e29e5a24da8ce004e4ccd3014..96f01e68d0a02b073073a6df4ef2aa47587b25d8 100644
+--- a/third_party/blink/renderer/core/animation/compositor_animations_test.cc
++++ b/third_party/blink/renderer/core/animation/compositor_animations_test.cc
+@@ -6330,6 +6330,55 @@ TEST_F(CompositorTimelineTriggerBehaviorTest, PlayReset) {
+                     /* start_time=*/std::nullopt);
+ }
+ 
++TEST_F(CompositorTimelineTriggerBehaviorTest,
++       StartTriggeredAnimationOnCompositorRejectsPendingCancel) {
++  Initialize("play", "none");
++  ASSERT_TRUE(blink_animation_->HasActiveAnimationsOnCompositor());
++
++  target_->SetInlineStyleProperty(CSSPropertyID::kTransform, CSSValueID::kNone,
++                                  /*important=*/true);
++  GetDocument().UpdateStyleAndLayoutTree();
++  ASSERT_TRUE(blink_animation_->CompositorPendingCancel());
++  ASSERT_NE(blink_animation_->GetCompositorAnimation(), nullptr);
++
++  EXPECT_FALSE(blink_animation_->StartTriggeredAnimationOnCompositor(
++      GetDocument().View()->GetPaintArtifactCompositor()));
++  EXPECT_TRUE(blink_animation_->CompositorPendingCancel());
++}
++
++// Regression test for crbug.com/593904839: a compositor trigger activation
++// must not overwrite a pending cancel (e.g. from an !important override)
++// queued before the activation notification runs.
++TEST_F(CompositorTimelineTriggerBehaviorTest,
++       PendingCancelNotOverwrittenByCompositorTriggerActivation) {
++  Initialize("play", "none");
++  ASSERT_TRUE(blink_animation_->HasActiveAnimationsOnCompositor());
++
++  // Scroll into the activation range so the impl trigger queues an activation
++  // notification before Blink executes it on the next frame.
++  source_->scrollIntoView(nullptr);
++  DoBeginFrame();
++  ASSERT_EQ(blink_animation_->CalculateAnimationPlayState(),
++            V8AnimationPlayState::Enum::kPaused);
++
++  // Override transform with !important before the notification runs, queuing a
++  // pending cancel of the composited animation.
++  target_->SetInlineStyleProperty(CSSPropertyID::kTransform, CSSValueID::kNone,
++                                  /*important=*/true);
++  GetDocument().UpdateStyleAndLayoutTree();
++  ASSERT_TRUE(blink_animation_->CompositorPendingCancel());
++  ASSERT_FALSE(blink_animation_->HasActiveAnimationsOnCompositor());
++
++  // Next frame executes the trigger notification and PreCommit. The pending
++  // cancel must survive so the cc::Animation is torn down.
++  DoBeginFrame();
++  EXPECT_EQ(blink_animation_->CalculateAnimationPlayState(),
++            V8AnimationPlayState::Enum::kRunning);
++  EXPECT_FALSE(blink_animation_->HasActiveAnimationsOnCompositor());
++  EXPECT_EQ(blink_animation_->GetCompositorAnimation(), nullptr);
++  EXPECT_TRUE(GetMainCcTrigger()->GetAnimationDataForTest().empty());
++}
++
+ TEST_F(CompositorAnimationTriggerTest, InactiveTimeline) {
+   SimRequest request("https://example.com/test.html", "text/html");
+   LoadURL("https://example.com/test.html");
+diff --git a/third_party/blink/web_tests/external/wpt/scroll-animations/animation-trigger/animation-trigger-important-override-ref.html b/third_party/blink/web_tests/external/wpt/scroll-animations/animation-trigger/animation-trigger-important-override-ref.html
+new file mode 100644
+index 0000000000000000000000000000000000000000..35c8607d0a6c90a336ebf7ca22c74eb8365e4da3
+--- /dev/null
++++ b/third_party/blink/web_tests/external/wpt/scroll-animations/animation-trigger/animation-trigger-important-override-ref.html
+@@ -0,0 +1,13 @@
++<!DOCTYPE html>
++<meta charset="utf-8">
++<style>
++  #box {
++    position: fixed;
++    left: 50px;
++    top: 50px;
++    width: 100px;
++    height: 100px;
++    background: green;
++  }
++</style>
++<div id="box"></div>
+diff --git a/third_party/blink/web_tests/external/wpt/scroll-animations/animation-trigger/animation-trigger-important-override.tentative.html b/third_party/blink/web_tests/external/wpt/scroll-animations/animation-trigger/animation-trigger-important-override.tentative.html
+new file mode 100644
+index 0000000000000000000000000000000000000000..975f942e6d80b0a7a4974f31589f9284af8e6dba
+--- /dev/null
++++ b/third_party/blink/web_tests/external/wpt/scroll-animations/animation-trigger/animation-trigger-important-override.tentative.html
+@@ -0,0 +1,80 @@
++<!DOCTYPE html>
++<html class="reftest-wait">
++<head>
++  <meta charset="utf-8">
++  <link rel="help" href="https://drafts.csswg.org/css-animations-2/#animation-trigger">
++  <link rel="match" href="animation-trigger-important-override-ref.html">
++  <script src="/common/reftest-wait.js"></script>
++  <script src="/web-animations/testcommon.js"></script>
++  <style>
++    @keyframes move {
++      from { transform: translateX(250px); }
++      to { transform: translateX(251px); }
++    }
++    #box {
++      position: fixed;
++      left: 50px;
++      top: 50px;
++      width: 100px;
++      height: 100px;
++      background: green;
++    }
++    #overlay {
++      position: fixed;
++      left: -200px;
++      top: 50px;
++      width: 100px;
++      height: 100px;
++      background: red;
++      /* Hold the animated transform constant while active so subsequent frames
++         do not observe a changing value. */
++      animation: move 100s steps(1, jump-end);
++      animation-trigger: --trigger play;
++    }
++    #scroller {
++      position: fixed;
++      left: 300px;
++      top: 50px;
++      width: 50px;
++      height: 100px;
++      overflow-y: scroll;
++      scrollbar-width: none;
++    }
++    #scroller > div {
++      height: 1000px;
++      timeline-trigger: --trigger scroll() 100px 500px;
++    }
++  </style>
++</head>
++<body>
++  <div id="box"></div>
++  <div id="overlay"></div>
++  <div id="scroller"><div></div></div>
++  <script>
++    async function run() {
++      // Wait for initial rendering of the paused animation and trigger.
++      await waitForCompositorReady();
++
++      // Apply an !important override during the scroll event so it takes effect
++      // before the animation trigger updates playback in the same rendering
++      // frame.
++      const scrollPromise = new Promise(resolve => {
++        scroller.addEventListener('scroll', () => {
++          overlay.style.setProperty('transform', 'translateX(0px)', 'important');
++          // Force a synchronous style update so the !important override applies
++          // before trigger activation runs later in this frame.
++          overlay.getBoundingClientRect();
++          resolve();
++        }, {once: true});
++      });
++
++      await runAndWaitForFrameUpdate(async () => {
++        scroller.scrollTop = 200;
++        await scrollPromise;
++      });
++      takeScreenshot();
++    }
++    run();
++  </script>
++</body>
++</html>

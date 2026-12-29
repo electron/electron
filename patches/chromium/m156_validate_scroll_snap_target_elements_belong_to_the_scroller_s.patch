@@ -1,0 +1,237 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: David Awogbemila <awogbemila@chromium.org>
+Date: Tue, 15 Dec 2026 07:48:01 -0800
+Subject: [M156] Validate scroll snap target elements belong to the scroller's
+ document
+
+Original change's description:
+> Validate scroll snap target elements belong to the scroller's document
+>
+> This CL prevents scroll snap target resolution from returning
+> non-element, disconnected, or cross-document nodes when a 31-bit
+> DOMNodeId wraps around and is reused after a removed snap area is
+> garbage-collected, or when a snap area is adopted into another document.
+> Resolved targets must now be connected elements in the scroller's
+> document.
+>
+> Part of the issue in the linked bug relied on PaintLayerScrollableArea
+> holding stale snap target IDs in subframes; that is a separate issue
+> being addressed in crrev.com/c/8892306.
+>
+> Bug: 590435429
+> Change-Id: I034de8e666502b1f0a62e779f32e4b6ae6e2905a
+> Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8887205
+> Commit-Queue: David A <awogbemila@chromium.org>
+> Reviewed-by: David Liu <lcdavid@google.com>
+> Reviewed-by: Vladimir Levin <vmpstr@chromium.org>
+> Cr-Commit-Position: refs/heads/main@{#1764425}
+
+(cherry picked from commit edabb3979658790de6048e994fe29fbfb0b3c02a)
+
+Bug: 596998493,590435429
+Change-Id: I034de8e666502b1f0a62e779f32e4b6ae6e2905a
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8975862
+Reviewed-by: David Liu <lcdavid@google.com>
+Reviewed-by: Vladimir Levin <vmpstr@chromium.org>
+Reviewed-by: David A <awogbemila@chromium.org>
+Commit-Queue: David A <awogbemila@chromium.org>
+Cr-Commit-Position: refs/branch-heads/8078@{#2758}
+Cr-Branched-From: c50edc4214d81e4f944c3415d55104a49e46d214-refs/heads/main@{#1706539}
+
+Electron adaptation notes (44-x-y): Picked the [M156] merge https://chromium-review.googlesource.com/c/chromium/src/+/8975862 of https://chromium-review.googlesource.com/c/chromium/src/+/8887205; applied cleanly with a 3-way merge.
+
+diff --git a/third_party/blink/renderer/core/paint/paint_layer_scrollable_area.cc b/third_party/blink/renderer/core/paint/paint_layer_scrollable_area.cc
+index 8e77a2c81e21cde6ba5c0da5f83c5b8d832133ef..cf6b0acd08be833de00f5d47d9285477d8af62a7 100644
+--- a/third_party/blink/renderer/core/paint/paint_layer_scrollable_area.cc
++++ b/third_party/blink/renderer/core/paint/paint_layer_scrollable_area.cc
+@@ -3522,7 +3522,7 @@ void PaintLayerScrollableArea::
+       snap.target_element_ids);
+ }
+ 
+-Node* PaintLayerScrollableArea::GetSnapTargetAlongAxis(
++Element* PaintLayerScrollableArea::GetSnapTargetAlongAxis(
+     cc::TargetSnapAreaElementIds ids,
+     cc::SnapAxis axis) const {
+   using cc::SnapAxis::kBlock;
+@@ -3533,15 +3533,23 @@ Node* PaintLayerScrollableArea::GetSnapTargetAlongAxis(
+     return nullptr;
+   }
+   bool horiz = GetLayoutBox()->StyleRef().GetWritingDirection().IsHorizontal();
+-  if (ids.y && (axis == kY || (axis == kBlock && horiz) ||
+-                (axis == kInline && !horiz))) {
+-    return DOMNodeIds::NodeForId(DOMNodeIdFromCompositorElementId(ids.y));
++  cc::ElementId element_id;
++  if (axis == kY || (axis == kBlock && horiz) || (axis == kInline && !horiz)) {
++    element_id = ids.y;
++  } else if (axis == kX || (axis == kInline && horiz) ||
++             (axis == kBlock && !horiz)) {
++    element_id = ids.x;
++  }
++  if (!element_id) {
++    return nullptr;
+   }
+-  if (ids.x && (axis == kX || (axis == kInline && horiz) ||
+-                (axis == kBlock && !horiz))) {
+-    return DOMNodeIds::NodeForId(DOMNodeIdFromCompositorElementId(ids.x));
++  auto* element = DynamicTo<Element>(
++      DOMNodeIds::NodeForId(DOMNodeIdFromCompositorElementId(element_id)));
++  if (!element || !element->isConnected() ||
++      &element->GetDocument() != GetDocument()) {
++    return nullptr;
+   }
+-  return nullptr;
++  return element;
+ }
+ 
+ Node* PaintLayerScrollableArea::GetSnapEventTargetAlongAxis(
+@@ -3556,14 +3564,14 @@ Node* PaintLayerScrollableArea::GetSnapEventTargetAlongAxis(
+   if (!ids) {
+     return nullptr;
+   }
+-  Node* node = GetSnapTargetAlongAxis(ids.value(), axis);
+-  if (!node || !node->isConnected()) {
++  Element* element = GetSnapTargetAlongAxis(ids.value(), axis);
++  if (!element) {
+     return nullptr;
+   }
+-  if (PseudoElement* pseudo_element = DynamicTo<PseudoElement>(node)) {
++  if (PseudoElement* pseudo_element = DynamicTo<PseudoElement>(element)) {
+     return &pseudo_element->UltimateOriginatingElement();
+   }
+-  return node;
++  return element;
+ }
+ 
+ Element* PaintLayerScrollableArea::GetSnappedQueryTargetAlongAxis(
+@@ -3572,7 +3580,7 @@ Element* PaintLayerScrollableArea::GetSnappedQueryTargetAlongAxis(
+     std::optional<cc::TargetSnapAreaElementIds> ids =
+         RareData()->snapped_query_target_ids_;
+     if (ids) {
+-      return DynamicTo<Element>(GetSnapTargetAlongAxis(ids.value(), axis));
++      return GetSnapTargetAlongAxis(ids.value(), axis);
+     }
+   }
+   return nullptr;
+diff --git a/third_party/blink/renderer/core/paint/paint_layer_scrollable_area.h b/third_party/blink/renderer/core/paint/paint_layer_scrollable_area.h
+index c69d420f8d149d7721188f02c201f539cee8b8a0..3889397460135f2d7d302357828d2db5c78eafd4 100644
+--- a/third_party/blink/renderer/core/paint/paint_layer_scrollable_area.h
++++ b/third_party/blink/renderer/core/paint/paint_layer_scrollable_area.h
+@@ -155,6 +155,7 @@ class CORE_EXPORT PaintLayerScrollableArea final
+     : public GarbageCollected<PaintLayerScrollableArea>,
+       public ScrollableArea {
+   friend class Internals;
++  friend class PaintLayerScrollableAreaTest;
+ 
+  private:
+   class ScrollbarManager {
+@@ -828,10 +829,10 @@ class CORE_EXPORT PaintLayerScrollableArea final
+   bool UsedColorSchemeScrollbarsChanged(const ComputedStyle* old_style) const;
+   bool IsGlobalRootNonOverlayScroller() const override;
+ 
+-  // Helper function to map element ids to Node* pointers. Used by both event
++  // Helper function to map element ids to Element* pointers. Used by both event
+   // dispatching and container queries.
+-  Node* GetSnapTargetAlongAxis(cc::TargetSnapAreaElementIds,
+-                               cc::SnapAxis) const;
++  Element* GetSnapTargetAlongAxis(cc::TargetSnapAreaElementIds,
++                                  cc::SnapAxis) const;
+ 
+   // Get the current target for a snap event of |type| (either
+   // "scrollsnapchange" or scrollsnapchanging) along axis |axis|.
+diff --git a/third_party/blink/renderer/core/paint/paint_layer_scrollable_area_test.cc b/third_party/blink/renderer/core/paint/paint_layer_scrollable_area_test.cc
+index 72d1bf3cbd3670e921f40b658b55bbe067939fd2..5c89596f4fac89bc70fc892aec8b31364fa0d0ef 100644
+--- a/third_party/blink/renderer/core/paint/paint_layer_scrollable_area_test.cc
++++ b/third_party/blink/renderer/core/paint/paint_layer_scrollable_area_test.cc
+@@ -5,11 +5,13 @@
+ #include "third_party/blink/renderer/core/paint/paint_layer_scrollable_area.h"
+ 
+ #include "build/build_config.h"
++#include "cc/input/scroll_snap_data.h"
+ #include "cc/layers/picture_layer.h"
+ #include "testing/gmock/include/gmock/gmock.h"
+ #include "third_party/blink/public/common/features.h"
+ #include "third_party/blink/renderer/core/animation/scroll_timeline.h"
+ #include "third_party/blink/renderer/core/css/css_numeric_literal_value.h"
++#include "third_party/blink/renderer/core/event_type_names.h"
+ #include "third_party/blink/renderer/core/frame/frame_test_helpers.h"
+ #include "third_party/blink/renderer/core/frame/local_frame_view.h"
+ #include "third_party/blink/renderer/core/frame/visual_viewport.h"
+@@ -24,7 +26,10 @@
+ #include "third_party/blink/renderer/core/scroll/scroll_types.h"
+ #include "third_party/blink/renderer/core/scroll/scrollbar_theme.h"
+ #include "third_party/blink/renderer/core/testing/color_scheme_helper.h"
++#include "third_party/blink/renderer/core/testing/dummy_page_holder.h"
++#include "third_party/blink/renderer/platform/bindings/exception_state.h"
+ #include "third_party/blink/renderer/platform/graphics/compositing/paint_artifact_compositor.h"
++#include "third_party/blink/renderer/platform/graphics/compositor_element_id.h"
+ #include "third_party/blink/renderer/platform/testing/runtime_enabled_features_test_helpers.h"
+ 
+ using testing::_;
+@@ -107,6 +112,12 @@ class PaintLayerScrollableAreaTest : public PaintControllerPaintTest {
+     EXPECT_EQ(area->ScrollCornerNeedsPaintInvalidation(), expectation);
+   }
+ 
++  Node* GetSnapEventTargetAlongAxis(const PaintLayerScrollableArea& area,
++                                    const AtomicString& event_type,
++                                    cc::SnapAxis axis) const {
++    return area.GetSnapEventTargetAlongAxis(event_type, axis);
++  }
++
+  private:
+   void SetUp() override {
+     EnableCompositing();
+@@ -1519,6 +1530,54 @@ TEST_P(PaintLayerScrollableAreaTest, ScrollingBackgroundVisualRect) {
+                 ->ScrollingBackgroundVisualRect(PhysicalOffset()));
+ }
+ 
++TEST_P(PaintLayerScrollableAreaTest,
++       SnapEventTargetRequiresSameDocumentElement) {
++  SetBodyInnerHTML(R"HTML(
++    <style>
++      #scroller {
++        overflow: auto;
++        width: 100px;
++        height: 100px;
++        scroll-snap-type: y mandatory;
++      }
++      #target {
++        height: 50px;
++        scroll-snap-align: start;
++      }
++      #spacer {
++        height: 200px;
++      }
++    </style>
++    <div id="scroller">
++      <div id="target"></div>
++      <div id="spacer"></div>
++    </div>
++  )HTML");
++  auto* area = GetLayoutBoxByElementId("scroller")->GetScrollableArea();
++  Element* target = GetElementById("target");
++  ASSERT_TRUE(area && target);
++  ASSERT_TRUE(area->GetSnapContainerData());
++  const cc::ElementId target_id =
++      CompositorElementIdFromDOMNodeId(target->GetDomNodeId());
++  EXPECT_EQ(target_id,
++            area->GetSnapContainerData()->GetTargetSnapAreaElementIds().y);
++  EXPECT_EQ(target, GetSnapEventTargetAlongAxis(
++                        *area, event_type_names::kScrollsnapchange,
++                        cc::SnapAxis::kBlock));
++
++  DummyPageHolder other_page;
++  Document& other_doc = other_page.GetDocument();
++  other_doc.adoptNode(target, ASSERT_NO_EXCEPTION);
++  other_doc.body()->AppendChild(target);
++  EXPECT_TRUE(target->isConnected());
++  EXPECT_EQ(&other_doc, &target->GetDocument());
++  EXPECT_EQ(target_id,
++            area->GetSnapContainerData()->GetTargetSnapAreaElementIds().y);
++  EXPECT_EQ(nullptr, GetSnapEventTargetAlongAxis(
++                         *area, event_type_names::kScrollsnapchange,
++                         cc::SnapAxis::kBlock));
++}
++
+ TEST_P(PaintLayerScrollableAreaTest, RtlScrollOriginSnapping) {
+   SetBodyInnerHTML(R"HTML(
+     <style>

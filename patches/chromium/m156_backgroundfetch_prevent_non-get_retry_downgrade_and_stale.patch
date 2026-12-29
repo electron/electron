@@ -1,0 +1,1041 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Min Qin <qinmin@chromium.org>
+Date: Tue, 15 Dec 2026 16:21:48 -0800
+Subject: [M156] [BackgroundFetch] Prevent non-GET retry downgrade and stale
+ headers
+
+Original change's description:
+> [BackgroundFetch] Prevent non-GET retry downgrade and stale headers
+>
+> Background Fetch requests with non-GET methods but no upload body (such
+> as bodyless POST requests) previously treated has_upload_data as false,
+> allowing ControllerImpl to schedule automatic resumption or retry
+> through DownloadItemImpl::Resume(), which unconditionally downgrades the
+> retried request to GET. In addition, completion handling did not refresh
+> persisted url_chain and response_headers from the final driver response,
+> allowing CORS checks on retried responses to evaluate stale headers from
+> an earlier response.
+>
+> Disallow automatic resume or retry for any non-GET request regardless of
+> upload body presence, and refresh url_chain and response_headers from
+> the final driver response on completion.
+>
+> Fixed: 576203568
+> Change-Id: Ic393bda07b97a43449e1fdf06ed3e2c75e0a474d
+> Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8882823
+> Commit-Queue: Min Qin <qinmin@chromium.org>
+> Reviewed-by: Peter Beverloo <peter@chromium.org>
+> Cr-Commit-Position: refs/heads/main@{#1765340}
+
+(cherry picked from commit 70b45644a66df6ff717582920acce020eb064196)
+
+Bug: 595017590,576203568
+Change-Id: Ic393bda07b97a43449e1fdf06ed3e2c75e0a474d
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8978707
+Reviewed-by: Min Qin <qinmin@chromium.org>
+Reviewed-by: Shakti Sahu <shaktisahu@chromium.org>
+Owners-Override: Min Qin <qinmin@chromium.org>
+Commit-Queue: Min Qin <qinmin@chromium.org>
+Cr-Commit-Position: refs/branch-heads/8078@{#2767}
+Cr-Branched-From: c50edc4214d81e4f944c3415d55104a49e46d214-refs/heads/main@{#1706539}
+
+Electron adaptation notes (44-x-y): Picked the [M156] merge https://chromium-review.googlesource.com/c/chromium/src/+/8978707 of https://chromium-review.googlesource.com/c/chromium/src/+/8882823 on top of its prerequisite https://chromium-review.googlesource.com/c/chromium/src/+/8087331. Conflicts were limited to test files (include blocks and a new test class in chrome/browser/background_fetch/background_fetch_browsertest.cc, which Electron does not compile, and the include block of background_fetch_job_controller_unittest.cc); resolved by taking the upstream additions. No change to the fix itself.
+
+diff --git a/chrome/browser/background_fetch/background_fetch_browsertest.cc b/chrome/browser/background_fetch/background_fetch_browsertest.cc
+index 448a752422184d6123da8d074266f088f3e07b9d..ccd30e25c90edbfe72992cb3493391b1a0586d05 100644
+--- a/chrome/browser/background_fetch/background_fetch_browsertest.cc
++++ b/chrome/browser/background_fetch/background_fetch_browsertest.cc
+@@ -2,6 +2,7 @@
+ // Use of this source code is governed by a BSD-style license that can be
+ // found in the LICENSE file.
+ 
++#include <atomic>
+ #include <memory>
+ 
+ #include "base/check_op.h"
+@@ -10,6 +11,8 @@
+ #include "base/memory/raw_ptr.h"
+ #include "base/run_loop.h"
+ #include "base/strings/string_util.h"
++#include "base/test/bind.h"
++#include "base/test/metrics/histogram_tester.h"
+ #include "base/test/scoped_feature_list.h"
+ #include "build/build_config.h"
+ #include "chrome/browser/background_fetch/background_fetch_delegate_impl.h"
+@@ -1062,3 +1065,320 @@ IN_PROC_BROWSER_TEST_P(BackgroundFetchKillswitchBrowserTest,
+         "StartFetchFromServiceWorker()", "permissionerror"));
+   }
+ }
++
++class BackgroundFetchLocalNetworkAccessBrowserTest
++    : public BackgroundFetchBrowserTest {
++ public:
++  BackgroundFetchLocalNetworkAccessBrowserTest() {
++    base::FieldTrialParams lna_params;
++    lna_params["LocalNetworkAccessChecksWarn"] = "false";
++
++    base::FieldTrialParams download_params;
++    // Set the DownloadService retry delay to 0 to prevent a 20-second timeout
++    // delay when a background fetch correctly fails due to Local Network Access
++    // restrictions.
++    download_params["retry_delay_ms"] = "0";
++
++    feature_list_.InitWithFeaturesAndParameters(
++        {{network::features::kLocalNetworkAccessChecks, lna_params},
++         {download::kDownloadServiceFeature, download_params},
++         {features::kBackgroundFetchLocalNetworkAccess, {}}},
++        {blink::features::kRestrictBackgroundFetchFromServiceWorker});
++  }
++
++  void SetUpCommandLine(base::CommandLine* command_line) override {
++    BackgroundFetchBrowserTest::SetUpCommandLine(command_line);
++
++    public_server_ = std::make_unique<net::EmbeddedTestServer>(
++        net::EmbeddedTestServer::TYPE_HTTPS);
++    public_server_->AddDefaultHandlers(GetChromeTestDataDir());
++    public_server_->RegisterRequestHandler(base::BindRepeating(
++        &BackgroundFetchBrowserTest::HandleRequest, base::Unretained(this)));
++    ASSERT_TRUE(public_server_->Start());
++
++    loopback_server_ = std::make_unique<net::EmbeddedTestServer>(
++        net::EmbeddedTestServer::TYPE_HTTPS);
++    loopback_server_->AddDefaultHandlers(GetChromeTestDataDir());
++    ASSERT_TRUE(loopback_server_->Start());
++
++    network::AddIpAddressSpaceOverridesToCommandLine(
++        {network::GenerateIpAddressSpaceOverride(
++             *public_server_, network::mojom::IPAddressSpace::kPublic),
++         network::GenerateIpAddressSpaceOverride(
++             *loopback_server_, network::mojom::IPAddressSpace::kLoopback)},
++        *command_line);
++  }
++
++  void SetUpBrowser(BrowserWindowInterface* browser) override {
++    set_active_browser(browser);
++    // Load the helper page that helps drive these tests.
++    ASSERT_TRUE(ui_test_utils::NavigateToURL(
++        browser, public_server_->GetURL(kHelperPage)));
++
++    // Register the Service Worker that's required for Background Fetch. The
++    // behavior without an activated worker is covered by WPTs.
++    ASSERT_EQ("ok - service worker registered",
++              RunScript("RegisterServiceWorker()"));
++
++    test_ukm_recorder_ = std::make_unique<ukm::TestAutoSetUkmRecorder>();
++  }
++
++  void SetPermissionForOrigin(ContentSettingsType content_type,
++                              ContentSetting setting,
++                              const GURL& origin) {
++    auto* settings_map =
++        HostContentSettingsMapFactory::GetForProfile(browser()->GetProfile());
++    DCHECK(settings_map);
++
++    ContentSettingsPattern host_pattern =
++        ContentSettingsPattern::FromURL(origin);
++
++    settings_map->SetContentSettingCustomScope(
++        host_pattern, ContentSettingsPattern::Wildcard(), content_type,
++        setting);
++  }
++
++ protected:
++  std::unique_ptr<net::EmbeddedTestServer> public_server_;
++  std::unique_ptr<net::EmbeddedTestServer> loopback_server_;
++  base::test::ScopedFeatureList feature_list_;
++};
++
++IN_PROC_BROWSER_TEST_F(BackgroundFetchLocalNetworkAccessBrowserTest, Fetch) {
++  SetPermissionForOrigin(ContentSettingsType::AUTOMATIC_DOWNLOADS,
++                         CONTENT_SETTING_ALLOW, public_server_->base_url());
++
++  GURL loopback_url =
++      loopback_server_->GetURL("/background_fetch/types_of_cheese_cors.txt");
++  std::string script =
++      "StartFetchFromWindowWithUrl('" + loopback_url.spec() + "');";
++
++  // The fetch should fail because of Local Network Access restrictions.
++  offline_content_provider_observer_->ResumeOnNextUpdate();
++  ASSERT_NO_FATAL_FAILURE(
++      RunScriptAndCheckResultingMessage(script, "backgroundfetchfail"));
++
++  // Give the needed Local Network Access permission.
++  SetPermissionForOrigin(ContentSettingsType::LOOPBACK_NETWORK,
++                         CONTENT_SETTING_ALLOW, public_server_->base_url());
++
++  // Now the fetch should succeed.
++  offline_content_provider_observer_->ResumeOnNextUpdate();
++  ASSERT_NO_FATAL_FAILURE(
++      RunScriptAndCheckResultingMessage(script, "backgroundfetchsuccess"));
++}
++
++class BackgroundFetchCorsBrowserTest : public BackgroundFetchBrowserTest {
++ public:
++  BackgroundFetchCorsBrowserTest() {
++    base::FieldTrialParams download_params;
++    // Set the DownloadService retry delay to 0 to prevent a 20-second timeout
++    // delay when a background fetch correctly fails due to CORS
++    // restrictions.
++    download_params["retry_delay_ms"] = "0";
++
++    feature_list_.InitWithFeaturesAndParameters(
++        {{download::kDownloadServiceFeature, download_params}}, {});
++  }
++
++  void SetUpOnMainThread() override {
++    BackgroundFetchBrowserTest::SetUpOnMainThread();
++
++    cross_origin_server_ = std::make_unique<net::EmbeddedTestServer>(
++        net::EmbeddedTestServer::TYPE_HTTPS);
++    cross_origin_server_->AddDefaultHandlers(GetChromeTestDataDir());
++    ASSERT_TRUE(cross_origin_server_->Start());
++  }
++
++ protected:
++  std::unique_ptr<net::EmbeddedTestServer> cross_origin_server_;
++  base::test::ScopedFeatureList feature_list_;
++};
++
++IN_PROC_BROWSER_TEST_F(BackgroundFetchCorsBrowserTest,
++                       FailsWithoutCorsHeaders) {
++  SetPermission(ContentSettingsType::AUTOMATIC_DOWNLOADS,
++                CONTENT_SETTING_ALLOW);
++
++  GURL cross_origin_url =
++      cross_origin_server_->GetURL("/background_fetch/types_of_cheese.txt");
++  std::string script =
++      "StartFetchFromWindowWithUrl('" + cross_origin_url.spec() + "')";
++
++  // The fetch should fail because of CORS restrictions.
++  offline_content_provider_observer_->ResumeOnNextUpdate();
++  ASSERT_NO_FATAL_FAILURE(
++      RunScriptAndCheckResultingMessage(script, "backgroundfetchfail"));
++}
++
++IN_PROC_BROWSER_TEST_F(BackgroundFetchCorsBrowserTest,
++                       SucceedsWithCorsHeaders) {
++  SetPermission(ContentSettingsType::AUTOMATIC_DOWNLOADS,
++                CONTENT_SETTING_ALLOW);
++
++  GURL cross_origin_url = cross_origin_server_->GetURL(
++      "/background_fetch/types_of_cheese_cors.txt");
++  std::string script =
++      "StartFetchFromWindowWithUrl('" + cross_origin_url.spec() + "')";
++
++  // The fetch should succeed because the response has CORS headers.
++  offline_content_provider_observer_->ResumeOnNextUpdate();
++  ASSERT_NO_FATAL_FAILURE(
++      RunScriptAndCheckResultingMessage(script, "backgroundfetchsuccess"));
++}
++
++IN_PROC_BROWSER_TEST_F(BackgroundFetchCorsBrowserTest,
++                       FailsOnCrossOriginRedirectWithoutCorsHeaders) {
++  SetPermission(ContentSettingsType::AUTOMATIC_DOWNLOADS,
++                CONTENT_SETTING_ALLOW);
++
++  GURL cross_origin_url =
++      cross_origin_server_->GetURL("/background_fetch/types_of_cheese.txt");
++  GURL redirect_url =
++      https_server()->GetURL("/server-redirect?" + cross_origin_url.spec());
++  std::string script =
++      "StartFetchFromWindowWithUrl('" + redirect_url.spec() + "')";
++
++  offline_content_provider_observer_->ResumeOnNextUpdate();
++  ASSERT_NO_FATAL_FAILURE(
++      RunScriptAndCheckResultingMessage(script, "backgroundfetchfail"));
++}
++
++IN_PROC_BROWSER_TEST_F(BackgroundFetchCorsBrowserTest,
++                       SucceedsOnCrossOriginRedirectWithCorsHeaders) {
++  SetPermission(ContentSettingsType::AUTOMATIC_DOWNLOADS,
++                CONTENT_SETTING_ALLOW);
++
++  GURL cross_origin_url = cross_origin_server_->GetURL(
++      "/background_fetch/types_of_cheese_cors.txt");
++  GURL redirect_url =
++      https_server()->GetURL("/server-redirect?" + cross_origin_url.spec());
++  std::string script =
++      "StartFetchFromWindowWithUrl('" + redirect_url.spec() + "')";
++
++  offline_content_provider_observer_->ResumeOnNextUpdate();
++  ASSERT_NO_FATAL_FAILURE(
++      RunScriptAndCheckResultingMessage(script, "backgroundfetchsuccess"));
++}
++
++IN_PROC_BROWSER_TEST_F(BackgroundFetchCorsBrowserTest,
++                       FailsWithCustomHeaderWithoutPreflight) {
++  SetPermission(ContentSettingsType::AUTOMATIC_DOWNLOADS,
++                CONTENT_SETTING_ALLOW);
++
++  GURL cross_origin_url = cross_origin_server_->GetURL(
++      "/background_fetch/types_of_cheese_cors.txt");
++  std::string script = "StartFetchFromWindowWithCustomHeader('" +
++                       cross_origin_url.spec() +
++                       "', 'X-Custom-Header', 'SecretValue')";
++
++  // The preflight OPTIONS request will not authorize X-Custom-Header, so the
++  // cross-origin fetch must fail.
++  offline_content_provider_observer_->ResumeOnNextUpdate();
++  ASSERT_NO_FATAL_FAILURE(
++      RunScriptAndCheckResultingMessage(script, "backgroundfetchfail"));
++}
++
++IN_PROC_BROWSER_TEST_F(BackgroundFetchCorsBrowserTest,
++                       FailsWithCredentialsIncludeAgainstWildcardOrigin) {
++  SetPermission(ContentSettingsType::AUTOMATIC_DOWNLOADS,
++                CONTENT_SETTING_ALLOW);
++
++  GURL cross_origin_url = cross_origin_server_->GetURL(
++      "/background_fetch/types_of_cheese_cors.txt");
++  std::string script = "StartFetchFromWindowWithOptions('" +
++                       cross_origin_url.spec() + "', {credentials: 'include'})";
++
++  // A cross-origin request with credentials mode 'include' against an endpoint
++  // returning Access-Control-Allow-Origin: * must be blocked by CORS rules.
++  offline_content_provider_observer_->ResumeOnNextUpdate();
++  ASSERT_NO_FATAL_FAILURE(
++      RunScriptAndCheckResultingMessage(script, "backgroundfetchfail"));
++}
++
++IN_PROC_BROWSER_TEST_F(BackgroundFetchCorsBrowserTest,
++                       SucceedsWithCredentialsOmitAgainstWildcardOrigin) {
++  SetPermission(ContentSettingsType::AUTOMATIC_DOWNLOADS,
++                CONTENT_SETTING_ALLOW);
++
++  GURL cross_origin_url = cross_origin_server_->GetURL(
++      "/background_fetch/types_of_cheese_cors.txt");
++  std::string script = "StartFetchFromWindowWithOptions('" +
++                       cross_origin_url.spec() + "', {credentials: 'omit'})";
++
++  // When credentials mode is explicitly 'omit', the request succeeds against
++  // an endpoint returning Access-Control-Allow-Origin: *.
++  offline_content_provider_observer_->ResumeOnNextUpdate();
++  ASSERT_NO_FATAL_FAILURE(
++      RunScriptAndCheckResultingMessage(script, "backgroundfetchsuccess"));
++}
++
++IN_PROC_BROWSER_TEST_F(BackgroundFetchCorsBrowserTest,
++                       CrossOriginResponseTypeIsCors) {
++  SetPermission(ContentSettingsType::AUTOMATIC_DOWNLOADS,
++                CONTENT_SETTING_ALLOW);
++
++  GURL cross_origin_url = cross_origin_server_->GetURL(
++      "/background_fetch/types_of_cheese_cors.txt");
++  std::string script = "StartFetchFromWindowAndCheckResponseType('" +
++                       cross_origin_url.spec() + "')";
++
++  // Verify that cross-origin fetched resources have response.type == 'cors',
++  // rather than 'default' or 'basic', preventing non-CORS header exposure.
++  offline_content_provider_observer_->ResumeOnNextUpdate();
++  ASSERT_NO_FATAL_FAILURE(RunScriptAndCheckResultingMessage(script, "cors"));
++}
++
++IN_PROC_BROWSER_TEST_F(BackgroundFetchCorsBrowserTest,
++                       NonCorsExposedHeaderNotExposed) {
++  SetPermission(ContentSettingsType::AUTOMATIC_DOWNLOADS,
++                CONTENT_SETTING_ALLOW);
++
++  GURL cross_origin_url = cross_origin_server_->GetURL(
++      "/background_fetch/types_of_cheese_cors.txt");
++  std::string script = "StartFetchFromWindowAndCheckSecretHeader('" +
++                       cross_origin_url.spec() + "')";
++
++  // Verify that X-Secret-Server-Header, which is not in the CORS safelist or
++  // Access-Control-Expose-Headers, is filtered out and inaccessible in JS.
++  offline_content_provider_observer_->ResumeOnNextUpdate();
++  ASSERT_NO_FATAL_FAILURE(RunScriptAndCheckResultingMessage(script, "null"));
++}
++
++IN_PROC_BROWSER_TEST_F(BackgroundFetchCorsBrowserTest,
++                       BodylessPostDoesNotRetryAsGet) {
++  SetPermission(ContentSettingsType::AUTOMATIC_DOWNLOADS,
++                CONTENT_SETTING_ALLOW);
++
++  std::atomic<int> post_count{0};
++  std::atomic<int> get_count{0};
++  net::EmbeddedTestServer method_server(net::EmbeddedTestServer::TYPE_HTTPS);
++  method_server.RegisterRequestHandler(base::BindLambdaForTesting(
++      [&post_count, &get_count](const net::test_server::HttpRequest& request)
++          -> std::unique_ptr<net::test_server::HttpResponse> {
++        if (request.relative_url != "/post_405") {
++          return nullptr;
++        }
++        auto response = std::make_unique<net::test_server::BasicHttpResponse>();
++        if (request.method == net::test_server::METHOD_POST) {
++          post_count.fetch_add(1);
++          response->set_code(net::HTTP_METHOD_NOT_ALLOWED);
++          response->AddCustomHeader("Access-Control-Allow-Origin", "*");
++          return response;
++        }
++        get_count.fetch_add(1);
++        response->set_code(net::HTTP_OK);
++        response->set_content("sensitive cross-origin GET body");
++        return response;
++      }));
++  ASSERT_TRUE(method_server.Start());
++
++  GURL url = method_server.GetURL("/post_405");
++  std::string script =
++      "StartFetchFromWindowWithOptions('" + url.spec() + "', {method: 'POST'})";
++  offline_content_provider_observer_->ResumeOnNextUpdate();
++  ASSERT_NO_FATAL_FAILURE(
++      RunScriptAndCheckResultingMessage(script, "backgroundfetchfail"));
++  EXPECT_EQ(1, post_count.load());
++  EXPECT_EQ(0, get_count.load());
++}
+diff --git a/components/download/internal/background_service/controller_impl.cc b/components/download/internal/background_service/controller_impl.cc
+index 697f597f0adf4f76a9efbe241b1316eee269405c..a5e633a0d67298ba124e4b6ded61015f46781de7 100644
+--- a/components/download/internal/background_service/controller_impl.cc
++++ b/components/download/internal/background_service/controller_impl.cc
+@@ -13,6 +13,7 @@
+ #include "base/functional/bind.h"
+ #include "base/functional/callback_helpers.h"
+ #include "base/logging.h"
++#include "base/strings/string_util.h"
+ #include "base/strings/stringprintf.h"
+ #include "base/task/single_thread_task_runner.h"
+ #include "base/time/time.h"
+@@ -95,6 +96,13 @@ bool CanActivateMoreDownloads(Configuration* config,
+   return true;
+ }
+ 
++// Only GET requests without upload data can safely be resumed or retried by
++// DownloadItemImpl::Resume(), which always issues a GET request.
++bool CanResumeOrRetryEntry(const Entry& entry) {
++  return !entry.has_upload_data &&
++         base::EqualsCaseInsensitiveASCII(entry.request_params.method, "GET");
++}
++
+ Model::EntryList GetRunnableEntries(const Model::EntryList& list) {
+   Model::EntryList candidates;
+   for (Entry* entry : list) {
+@@ -499,7 +507,7 @@ void ControllerImpl::OnDownloadFailed(const DriverEntry& download,
+   }
+ 
+   if (!download.done && failure_type == FailureType::RECOVERABLE &&
+-      !entry->has_upload_data) {
++      CanResumeOrRetryEntry(*entry)) {
+     // Because the network offline signal comes later than actual download
+     // failure, retry the download after a delay to avoid the retry to fail
+     // immediately again.
+@@ -887,8 +895,8 @@ void ControllerImpl::ResolveInitialRequestStates() {
+           case DriverEntry::State::INTERRUPTED:
+             // The DriverEntry isn't done, so we need to set the Entry to the
+             // 'active' state.
+-            new_state =
+-                entry->has_upload_data ? Entry::State::COMPLETE : active;
++            new_state = !CanResumeOrRetryEntry(*entry) ? Entry::State::COMPLETE
++                                                       : active;
+             break;
+           case DriverEntry::State::COMPLETE:  // Intentional fallthrough.
+           // TODO(dtrainor, xingliu) Revisit this CANCELLED state to make sure
+@@ -930,14 +938,13 @@ void ControllerImpl::ResolveInitialRequestStates() {
+           // We are changing states to COMPLETE.  Handle this like a normal
+           // completed download.
+ 
+-          // Treat CANCELLED and INTERRUPTED as failures.  We have to assume the
+-          // DriverEntry might not have persisted in time.
++          // Treat any non-COMPLETE driver state as a failure.  We have to
++          // assume the DriverEntry might not have persisted in time.
+           CompletionType completion_type =
+-              (!driver_entry.has_value() ||
+-               driver_entry->state == DriverEntry::State::CANCELLED ||
+-               driver_entry->state == DriverEntry::State::INTERRUPTED)
+-                  ? CompletionType::UNKNOWN
+-                  : CompletionType::SUCCEED;
++              (driver_entry.has_value() &&
++               driver_entry->state == DriverEntry::State::COMPLETE)
++                  ? CompletionType::SUCCEED
++                  : CompletionType::UNKNOWN;
+           // TODO(shaktisahu) : May be set a completion type for upload.
+           HandleCompleteDownload(completion_type, entry->guid);
+         } else {
+@@ -1036,16 +1043,21 @@ void ControllerImpl::UpdateDriverState(Entry* entry) {
+     }
+ 
+     download::Client* client = clients_->GetClient(entry->client);
++    const bool can_resume_or_retry = CanResumeOrRetryEntry(*entry);
+     bool requires_custom_params =
+-        (entry->has_upload_data ||
+-         (client && client->RequiresCustomRequestParameters())) &&
++        (client && client->RequiresCustomRequestParameters()) &&
+         !guids_with_custom_request_params_.contains(entry->guid);
+ 
+-    if (driver_entry.has_value() && !requires_custom_params) {
+-      driver_->Resume(entry->guid);
++    if (active && !driver_entry->paused) {
++      // Download is already running and unblocked; avoid disrupting or
++      // replaying in-flight non-GET/upload requests.
++    } else if (driver_entry.has_value() && can_resume_or_retry &&
++               !requires_custom_params) {
++      driver_->ResumeWithFactory(entry->guid,
++                                 entry->request_params.url_loader_factory);
+     } else {
+-      if (driver_entry.has_value() && entry->has_upload_data) {
+-        // HTTP POST requests cannot be resumed, they must be restarted.
++      if (driver_entry.has_value() && !can_resume_or_retry) {
++        // Non-GET or upload requests cannot be resumed, they must be restarted.
+         driver_->Remove(entry->guid, /*remove_file=*/false);
+       }
+       stats::LogEntryEvent(stats::DownloadEvent::START);
+@@ -1116,6 +1128,14 @@ void ControllerImpl::OnDownloadReadyToStart(const std::string& guid,
+ 
+   auto driver_entry = driver_->Find(guid);
+   if (driver_entry.has_value()) {
++    if (!CanResumeOrRetryEntry(*entry)) {
++      if (driver_entry->state == DriverEntry::State::IN_PROGRESS &&
++          !driver_entry->paused) {
++        return;
++      }
++      HandleCompleteDownload(CompletionType::FAIL, guid);
++      return;
++    }
+     DVLOG(1) << "Download already exists. Resuming.";
+     driver_->ResumeWithFactory(entry->guid,
+                                entry->request_params.url_loader_factory);
+@@ -1226,6 +1246,15 @@ void ControllerImpl::HandleCompleteDownload(CompletionType type,
+            << ", completion type: " << static_cast<int>(type)
+            << ", file size:" << file_size;
+ 
++  if (driver_entry.has_value()) {
++    if (!driver_entry->url_chain.empty()) {
++      entry->url_chain = driver_entry->url_chain;
++    }
++    if (driver_entry->response_headers) {
++      entry->response_headers = driver_entry->response_headers;
++    }
++  }
++
+   if (type == CompletionType::SUCCEED) {
+     DCHECK(driver_entry.has_value());
+     entry->target_file_path = driver_entry->current_file_path;
+diff --git a/components/download/internal/background_service/controller_impl_unittest.cc b/components/download/internal/background_service/controller_impl_unittest.cc
+index e935c9f0ba50da529986ee262cc5879030422fc7..c4ecc80f842fc92c3dadbd1b63e849f0e8503383 100644
+--- a/components/download/internal/background_service/controller_impl_unittest.cc
++++ b/components/download/internal/background_service/controller_impl_unittest.cc
+@@ -36,10 +36,12 @@
+ #include "components/download/public/background_service/test/empty_client.h"
+ #include "components/download/public/background_service/test/empty_logger.h"
+ #include "components/download/public/background_service/test/mock_client.h"
++#include "net/http/http_response_headers.h"
+ #include "net/traffic_annotation/network_traffic_annotation_test_helper.h"
+ #include "services/network/public/cpp/resource_request_body.h"
+ #include "testing/gmock/include/gmock/gmock.h"
+ #include "testing/gtest/include/gtest/gtest.h"
++#include "url/gurl.h"
+ 
+ using testing::_;
+ using testing::NiceMock;
+@@ -2117,4 +2119,191 @@ TEST_F(DownloadServiceControllerImplTest, CleanupTaskQueuesAfterFinish) {
+   controller_->OnStopScheduledTask(DownloadTaskType::CLEANUP_TASK);
+ }
+ 
++TEST_F(DownloadServiceControllerImplTest,
++       BodylessPostFailsImmediatelyWithoutRetry) {
++  Entry entry = test::BuildBasicEntry(Entry::State::ACTIVE);
++  entry.request_params.method = "POST";
++  entry.has_upload_data = false;
++
++  device_status_listener_->SetDeviceStatus(
++      DeviceStatus(BatteryStatus::CHARGING, NetworkStatus::UNMETERED));
++
++  EXPECT_CALL(*client_, OnServiceInitialized(false, _)).Times(1);
++  InitializeController();
++  store_->TriggerInit(
++      true, std::make_unique<std::vector<Entry>>(std::vector<Entry>{entry}));
++  file_monitor_->TriggerInit(true);
++  store_->AutomaticallyTriggerAllFutureCallbacks(true);
++  driver_->MakeReady();
++  task_runner_->RunUntilIdle();
++
++  std::optional<DriverEntry> dentry = driver_->Find(entry.guid);
++  ASSERT_TRUE(dentry.has_value());
++  EXPECT_EQ(DriverEntry::State::IN_PROGRESS, dentry->state);
++  dentry->done = false;
++
++  // Recoverable failures on non-GET requests without upload bodies must fail
++  // immediately rather than retrying as GET via DownloadItemImpl::Resume().
++  EXPECT_CALL(*client_,
++              OnDownloadFailed(entry.guid, _, Client::FailureReason::NETWORK))
++      .Times(1);
++  driver_->NotifyDownloadFailed(*dentry, FailureType::RECOVERABLE);
++  task_runner_->RunUntilIdle();
++  EXPECT_EQ(nullptr, model_->Get(entry.guid));
++}
++
++TEST_F(DownloadServiceControllerImplTest,
++       CompletionRefreshesUrlChainAndResponseHeadersFromDriver) {
++  Entry entry = test::BuildBasicEntry(Entry::State::ACTIVE);
++  entry.url_chain = {GURL("https://example.com/initial")};
++  auto initial_headers = base::MakeRefCounted<net::HttpResponseHeaders>(
++      "HTTP/1.1 405 Method Not Allowed");
++  initial_headers->SetHeader("Access-Control-Allow-Origin", "*");
++  entry.response_headers = initial_headers;
++
++  DriverEntry dentry = BuildDriverEntry(entry, DriverEntry::State::IN_PROGRESS);
++  EXPECT_CALL(*client_, OnServiceInitialized(false, _)).Times(1);
++  InitializeController();
++  driver_->AddTestData({dentry});
++  store_->TriggerInit(
++      true, std::make_unique<std::vector<Entry>>(std::vector<Entry>{entry}));
++  file_monitor_->TriggerInit(true);
++  store_->AutomaticallyTriggerAllFutureCallbacks(true);
++  driver_->MakeReady();
++  task_runner_->RunUntilIdle();
++
++  auto final_headers =
++      base::MakeRefCounted<net::HttpResponseHeaders>("HTTP/1.1 200 OK");
++  dentry.state = DriverEntry::State::COMPLETE;
++  dentry.done = true;
++  dentry.url_chain = {GURL("https://example.com/final")};
++  dentry.response_headers = final_headers;
++
++  CompletionInfo captured_info;
++  EXPECT_CALL(*client_, OnDownloadSucceeded(entry.guid, _))
++      .WillOnce(SaveArg<1>(&captured_info));
++  driver_->NotifyDownloadSucceeded(dentry);
++  task_runner_->RunUntilIdle();
++
++  ASSERT_EQ(1u, captured_info.url_chain.size());
++  EXPECT_EQ(GURL("https://example.com/final"), captured_info.url_chain[0]);
++  ASSERT_NE(nullptr, captured_info.response_headers);
++  EXPECT_EQ(200, captured_info.response_headers->response_code());
++  EXPECT_FALSE(
++      captured_info.response_headers->HasHeader("Access-Control-Allow-Origin"));
++}
++
++TEST_F(DownloadServiceControllerImplTest,
++       ActiveBodylessPostIsNotCancelledOrReplayedOnUpdateDriverStates) {
++  base::HistogramTester histogram_tester;
++  Entry entry = test::BuildBasicEntry(Entry::State::ACTIVE);
++  entry.request_params.method = "POST";
++  entry.has_upload_data = false;
++
++  device_status_listener_->SetDeviceStatus(
++      DeviceStatus(BatteryStatus::CHARGING, NetworkStatus::UNMETERED));
++
++  EXPECT_CALL(*client_, OnServiceInitialized(false, _)).Times(1);
++  EXPECT_CALL(*client_, OnDownloadFailed(_, _, _)).Times(0);
++  InitializeController();
++  store_->TriggerInit(
++      true, std::make_unique<std::vector<Entry>>(std::vector<Entry>{entry}));
++  file_monitor_->TriggerInit(true);
++  store_->AutomaticallyTriggerAllFutureCallbacks(true);
++  driver_->MakeReady();
++  task_runner_->RunUntilIdle();
++
++  std::optional<DriverEntry> dentry = driver_->Find(entry.guid);
++  ASSERT_TRUE(dentry.has_value());
++  EXPECT_EQ(DriverEntry::State::IN_PROGRESS, dentry->state);
++  EXPECT_FALSE(dentry->paused);
++  histogram_tester.ExpectBucketCount("Download.Service.Entry.Event",
++                                     stats::DownloadEvent::START, 1);
++
++  // Trigger UpdateDriverStates() while the bodyless POST is actively running.
++  // It must not be cancelled or restarted.
++  device_status_listener_->NotifyObserver(
++      DeviceStatus(BatteryStatus::CHARGING, NetworkStatus::UNMETERED));
++  task_runner_->RunUntilIdle();
++
++  dentry = driver_->Find(entry.guid);
++  ASSERT_TRUE(dentry.has_value());
++  EXPECT_EQ(DriverEntry::State::IN_PROGRESS, dentry->state);
++  EXPECT_FALSE(dentry->paused);
++  histogram_tester.ExpectBucketCount("Download.Service.Entry.Event",
++                                     stats::DownloadEvent::START, 1);
++}
++
++TEST_F(DownloadServiceControllerImplTest,
++       ResolveInitialRequestStatesRemovesInProgressBodylessPostDriverEntry) {
++  Entry entry = test::BuildBasicEntry(Entry::State::ACTIVE);
++  entry.request_params.method = "POST";
++  entry.has_upload_data = false;
++
++  DriverEntry dentry = BuildDriverEntry(entry, DriverEntry::State::IN_PROGRESS);
++  EXPECT_CALL(*client_, OnServiceInitialized(false, _)).Times(1);
++  EXPECT_CALL(*client_, OnDownloadSucceeded(_, _)).Times(0);
++
++  device_status_listener_->SetDeviceStatus(
++      DeviceStatus(BatteryStatus::CHARGING, NetworkStatus::UNMETERED));
++  InitializeController();
++  driver_->AddTestData({dentry});
++  driver_->MakeReady();
++  store_->AutomaticallyTriggerAllFutureCallbacks(true);
++  store_->TriggerInit(
++      true, std::make_unique<std::vector<Entry>>(std::vector<Entry>{entry}));
++  file_monitor_->TriggerInit(true);
++  task_runner_->RunUntilIdle();
++
++  // Like upload entries in StartupRecoveryForUploadEntries, an in-progress
++  // bodyless POST transitions to COMPLETE and removes its driver entry so
++  // startup never resumes it as GET.
++  ASSERT_NE(nullptr, model_->Get(entry.guid));
++  EXPECT_EQ(Entry::State::COMPLETE, model_->Get(entry.guid)->state);
++  EXPECT_FALSE(driver_->Find(entry.guid).has_value());
++}
++
++TEST_F(DownloadServiceControllerImplTest,
++       FailureRefreshesUrlChainAndResponseHeadersFromDriver) {
++  Entry entry = test::BuildBasicEntry(Entry::State::ACTIVE);
++  entry.url_chain = {GURL("https://example.com/initial")};
++  auto initial_headers = base::MakeRefCounted<net::HttpResponseHeaders>(
++      "HTTP/1.1 405 Method Not Allowed");
++  initial_headers->SetHeader("Access-Control-Allow-Origin", "*");
++  entry.response_headers = initial_headers;
++
++  DriverEntry dentry = BuildDriverEntry(entry, DriverEntry::State::IN_PROGRESS);
++  EXPECT_CALL(*client_, OnServiceInitialized(false, _)).Times(1);
++  InitializeController();
++  driver_->AddTestData({dentry});
++  store_->TriggerInit(
++      true, std::make_unique<std::vector<Entry>>(std::vector<Entry>{entry}));
++  file_monitor_->TriggerInit(true);
++  store_->AutomaticallyTriggerAllFutureCallbacks(true);
++  driver_->MakeReady();
++  task_runner_->RunUntilIdle();
++
++  auto final_headers =
++      base::MakeRefCounted<net::HttpResponseHeaders>("HTTP/1.1 500 Error");
++  dentry.state = DriverEntry::State::INTERRUPTED;
++  dentry.done = true;
++  dentry.url_chain = {GURL("https://example.com/final_error")};
++  dentry.response_headers = final_headers;
++
++  CompletionInfo captured_info;
++  EXPECT_CALL(*client_,
++              OnDownloadFailed(entry.guid, _, Client::FailureReason::NETWORK))
++      .WillOnce(SaveArg<1>(&captured_info));
++  driver_->NotifyDownloadFailed(dentry, FailureType::NOT_RECOVERABLE);
++  task_runner_->RunUntilIdle();
++
++  ASSERT_EQ(1u, captured_info.url_chain.size());
++  EXPECT_EQ(GURL("https://example.com/final_error"),
++            captured_info.url_chain[0]);
++  ASSERT_NE(nullptr, captured_info.response_headers);
++  EXPECT_EQ(500, captured_info.response_headers->response_code());
++  EXPECT_FALSE(
++      captured_info.response_headers->HasHeader("Access-Control-Allow-Origin"));
++}
++
+ }  // namespace download
+diff --git a/components/download/internal/common/download_item_impl.cc b/components/download/internal/common/download_item_impl.cc
+index 3568aaca8ad3b60bdb30de660d5f6ab6fb2c0ced..de132f63435e4ccca22dda3a0e2db318db490526 100644
+--- a/components/download/internal/common/download_item_impl.cc
++++ b/components/download/internal/common/download_item_impl.cc
+@@ -500,6 +500,9 @@ DownloadItemImpl::DownloadItemImpl(DownloadItemImplDelegate* delegate,
+ #endif  // BUILDFLAG(IS_ANDROID)
+ {
+   request_info_.fetched_via_service_worker = info.fetched_via_service_worker;
++  request_info_.is_non_get_method =
++      !info.method.empty() &&
++      !base::EqualsCaseInsensitiveASCII(info.method, "GET");
+   delegate_->Attach();
+   Init(true /* actively downloading */, TYPE_ACTIVE_DOWNLOAD);
+   allow_metered_ |= delegate_->IsActiveNetworkMetered();
+@@ -713,7 +716,8 @@ void DownloadItemImpl::Resume(bool user_resume) {
+     case INTERRUPTED_INTERNAL:
+       UpdateResumptionInfo(paused_ || user_resume);
+       paused_ = false;
+-      if (auto_resume_count_ >= kMaxAutoResumeAttempts) {
++      if (auto_resume_count_ >= kMaxAutoResumeAttempts ||
++          request_info_.is_non_get_method) {
+         UpdateObservers();
+         return;
+       }
+@@ -1401,6 +1405,10 @@ void DownloadItemImpl::SimulateErrorForTesting(DownloadInterruptReason reason) {
+ ResumeMode DownloadItemImpl::GetResumeMode() const {
+   DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
+ 
++  if (request_info_.is_non_get_method) {
++    return ResumeMode::INVALID;
++  }
++
+   // We can't continue without a handle on the intermediate file.
+   // We also can't continue if we don't have some verifier to make sure
+   // we're getting the same file.
+@@ -1460,6 +1468,10 @@ void DownloadItemImpl::UpdateValidatorsOnResumption(
+   etag_ = new_create_info.etag;
+   last_modified_time_ = new_create_info.last_modified;
+   response_headers_ = new_create_info.response_headers;
++  if (!new_create_info.method.empty()) {
++    request_info_.is_non_get_method |=
++        !base::EqualsCaseInsensitiveASCII(new_create_info.method, "GET");
++  }
+   content_disposition_ = new_create_info.content_disposition;
+   // It is possible that the previous download attempt failed right before the
+   // response is received. Need to reset the MIME type.
+diff --git a/components/download/internal/common/download_item_impl_unittest.cc b/components/download/internal/common/download_item_impl_unittest.cc
+index e368d7e8a26b90119134ece22d34ba507c40a233..5565552c11f16a3051118050cba5f383fa1d4742 100644
+--- a/components/download/internal/common/download_item_impl_unittest.cc
++++ b/components/download/internal/common/download_item_impl_unittest.cc
+@@ -2745,5 +2745,29 @@ TEST_F(DownloadItemTest, ResumeOfSWFetchedDownloadRestartsAndKeepsSW) {
+   EXPECT_FALSE(captured_skip_sw);
+ }
+ 
++TEST_F(DownloadItemTest, NonGetDownloadDoesNotAutoResumeAsGet) {
++  create_info()->method = "POST";
++  DownloadItemImpl* item = CreateDownloadItem();
++  MockDownloadFile* download_file =
++      DoIntermediateRename(item, DOWNLOAD_DANGER_TYPE_NOT_DANGEROUS);
++  ASSERT_EQ(DownloadItem::IN_PROGRESS, item->GetState());
++
++  EXPECT_CALL(*mock_delegate(), MockResumeInterruptedDownload(_)).Times(0);
++  EXPECT_CALL(*download_file, Cancel()).Times(AnyNumber());
++  EXPECT_CALL(*download_file, Detach()).Times(AnyNumber());
++  EXPECT_CALL(*download_file, FullPath())
++      .WillRepeatedly(ReturnRefOfCopy(base::FilePath()));
++
++  item->DestinationObserverAsWeakPtr()->DestinationError(
++      DOWNLOAD_INTERRUPT_REASON_SERVER_CONTENT_LENGTH_MISMATCH, 100,
++      std::nullopt);
++  EXPECT_EQ(DownloadItem::INTERRUPTED, item->GetState());
++  EXPECT_FALSE(item->CanResume());
++
++  // Manual Resume() must also refuse to downgrade a non-GET download to GET.
++  item->Resume(/*user_resume=*/true);
++  EXPECT_EQ(DownloadItem::INTERRUPTED, item->GetState());
++}
++
+ }  // namespace
+ }  // namespace download
+diff --git a/components/download/public/common/download_item_impl.h b/components/download/public/common/download_item_impl.h
+index 046f9a73322d3902df146bf9e6051eedd57cbb7b..89c7c86219c7cf539b02a740dc4990a8b5a1f09e 100644
+--- a/components/download/public/common/download_item_impl.h
++++ b/components/download/public/common/download_item_impl.h
+@@ -135,6 +135,10 @@ class COMPONENTS_DOWNLOAD_EXPORT DownloadItemImpl
+     // one-shot full bodies), so resumption forces a restart and re-dispatches
+     // the fetch event from offset 0.
+     bool fetched_via_service_worker = false;
++
++    // True if the original HTTP request used a non-GET method (e.g., POST).
++    // Such downloads must not be resumed because resumption issues a GET.
++    bool is_non_get_method = false;
+   };
+ 
+   // Information about the current state of the download destination.
+diff --git a/content/browser/background_fetch/background_fetch_cross_origin_filter_unittest.cc b/content/browser/background_fetch/background_fetch_cross_origin_filter_unittest.cc
+index 5a55855e3db171a148127096a07053c5ae71a0d6..d8efe74d13d84173ddaa7df16f2cea9bf83ca400 100644
+--- a/content/browser/background_fetch/background_fetch_cross_origin_filter_unittest.cc
++++ b/content/browser/background_fetch/background_fetch_cross_origin_filter_unittest.cc
+@@ -5,12 +5,22 @@
+ #include "content/browser/background_fetch/background_fetch_cross_origin_filter.h"
+ 
+ #include <map>
++#include <memory>
++#include <optional>
+ #include <string>
++#include <utility>
++#include <vector>
+ 
++#include "base/files/file_path.h"
++#include "base/time/time.h"
+ #include "content/browser/background_fetch/background_fetch_request_info.h"
++#include "content/public/browser/background_fetch_response.h"
+ #include "content/public/test/browser_task_environment.h"
++#include "net/http/http_response_headers.h"
+ #include "testing/gtest/include/gtest/gtest.h"
+ #include "third_party/blink/public/mojom/fetch/fetch_api_request.mojom.h"
++#include "url/gurl.h"
++#include "url/origin.h"
+ 
+ namespace content {
+ 
+@@ -175,4 +185,56 @@ TEST_F(BackgroundFetchCrossOriginFilterTest, CrossOriginCredentials) {
+   }
+ }
+ 
++TEST_F(BackgroundFetchCrossOriginFilterTest,
++       SetResultRefreshesResponseHeadersOnRetry) {
++  scoped_refptr<BackgroundFetchRequestInfo> request_info =
++      base::MakeRefCounted<BackgroundFetchRequestInfo>(
++          /*request_index=*/0, blink::mojom::FetchAPIRequest::New(),
++          /*request_body_size=*/0);
++
++  auto initial_headers = base::MakeRefCounted<net::HttpResponseHeaders>(
++      "HTTP/1.1 405 Method Not Allowed");
++  initial_headers->SetHeader("Access-Control-Allow-Origin", "*");
++  request_info->PopulateWithResponse(std::make_unique<BackgroundFetchResponse>(
++      std::vector<GURL>{GURL(kSecondOriginFile)}, initial_headers));
++  EXPECT_TRUE(BackgroundFetchCrossOriginFilter(source_, *request_info)
++                  .CanPopulateBody());
++
++  const GURL kRetryOriginFile("https://other.example.org/cat.jpg");
++  auto retry_headers =
++      base::MakeRefCounted<net::HttpResponseHeaders>("HTTP/1.1 200 OK");
++  auto retry_response = std::make_unique<BackgroundFetchResponse>(
++      std::vector<GURL>{kRetryOriginFile}, retry_headers);
++  auto result = std::make_unique<BackgroundFetchResult>(
++      std::move(retry_response), base::Time::Now(), base::FilePath(),
++      /*blob_handle=*/std::nullopt, /*file_size=*/10);
++  request_info->SetResult(std::move(result));
++
++  EXPECT_EQ(200, request_info->GetResponseCode());
++  EXPECT_EQ(std::vector<GURL>{kRetryOriginFile}, request_info->GetURLChain());
++  EXPECT_FALSE(request_info->GetResponseHeaders().contains(
++      kAccessControlAllowOriginHeader));
++  EXPECT_FALSE(BackgroundFetchCrossOriginFilter(source_, *request_info)
++                   .CanPopulateBody());
++
++  // Calling SetResult() with null headers preserves existing response metadata.
++  scoped_refptr<BackgroundFetchRequestInfo> preserved_request =
++      base::MakeRefCounted<BackgroundFetchRequestInfo>(
++          /*request_index=*/1, blink::mojom::FetchAPIRequest::New(),
++          /*request_body_size=*/0);
++  preserved_request->PopulateWithResponse(
++      std::make_unique<BackgroundFetchResponse>(
++          std::vector<GURL>{GURL(kSecondOriginFile)}, initial_headers));
++  auto null_header_response = std::make_unique<BackgroundFetchResponse>(
++      std::vector<GURL>{}, /*headers=*/nullptr);
++  preserved_request->SetResult(std::make_unique<BackgroundFetchResult>(
++      std::move(null_header_response), base::Time::Now(), base::FilePath(),
++      /*blob_handle=*/std::nullopt, /*file_size=*/0));
++  EXPECT_EQ(405, preserved_request->GetResponseCode());
++  EXPECT_TRUE(preserved_request->GetResponseHeaders().contains(
++      kAccessControlAllowOriginHeader));
++  EXPECT_EQ(std::vector<GURL>{GURL(kSecondOriginFile)},
++            preserved_request->GetURLChain());
++}
++
+ }  // namespace content
+diff --git a/content/browser/background_fetch/background_fetch_job_controller.cc b/content/browser/background_fetch/background_fetch_job_controller.cc
+index c7c18e9b18594f4f06cb5ea0562cbc43c301d816..95aa3e21b3ff11e9d0ecfd445cd1bcba29ef7916 100644
+--- a/content/browser/background_fetch/background_fetch_job_controller.cc
++++ b/content/browser/background_fetch/background_fetch_job_controller.cc
+@@ -223,6 +223,16 @@ void BackgroundFetchJobController::DidCompleteRequest(
+   DCHECK(request);
+ 
+   request->SetResult(std::move(result));
++  if (!request->GetURLChain().empty()) {
++    BackgroundFetchCrossOriginFilter filter(
++        registration_id_.storage_key().origin(), *request);
++    request->set_can_populate_body(filter.CanPopulateBody());
++  } else {
++    request->set_can_populate_body(false);
++  }
++  if (!request->can_populate_body()) {
++    has_failed_cors_request_ = true;
++  }
+ 
+   if (request->can_populate_body())
+     complete_requests_downloaded_bytes_cache_ += request->GetResponseSize();
+diff --git a/content/browser/background_fetch/background_fetch_job_controller_unittest.cc b/content/browser/background_fetch/background_fetch_job_controller_unittest.cc
+index 6d56001172ede69d06b761be73ba19a83399eeba..9401284fe91c73fcd92f051f6b927cdc1ed8eedf 100644
+--- a/content/browser/background_fetch/background_fetch_job_controller_unittest.cc
++++ b/content/browser/background_fetch/background_fetch_job_controller_unittest.cc
+@@ -6,16 +6,19 @@
+ 
+ #include <map>
+ #include <memory>
++#include <optional>
+ #include <set>
+ #include <string>
+ #include <unordered_map>
+ #include <utility>
+ #include <vector>
+ 
++#include "base/files/file_path.h"
+ #include "base/functional/bind.h"
+ #include "base/functional/callback_helpers.h"
+ #include "base/memory/raw_ptr.h"
+ #include "base/run_loop.h"
++#include "base/time/time.h"
+ #include "base/uuid.h"
+ #include "components/download/public/common/download_item.h"
+ #include "content/browser/background_fetch/background_fetch_constants.h"
+@@ -27,10 +30,13 @@
+ #include "content/browser/service_worker/service_worker_context_wrapper.h"
+ #include "content/browser/storage_partition_impl.h"
+ #include "content/public/browser/background_fetch_delegate.h"
++#include "content/public/browser/background_fetch_response.h"
+ #include "content/public/browser/browser_thread.h"
+ #include "content/public/test/fake_download_item.h"
+ #include "content/public/test/mock_download_manager.h"
+ #include "content/public/test/test_utils.h"
++#include "net/http/http_response_headers.h"
++#include "services/network/public/mojom/fetch_api.mojom.h"
+ #include "testing/gmock/include/gmock/gmock.h"
+ #include "third_party/blink/public/common/storage_key/storage_key.h"
+ #include "third_party/blink/public/mojom/background_fetch/background_fetch.mojom.h"
+@@ -470,6 +476,53 @@ TEST_F(BackgroundFetchJobControllerTest, AbortDownloadExceededCrossOrigin) {
+             blink::mojom::BackgroundFetchFailureReason::FETCH_ERROR);
+ }
+ 
++TEST_F(BackgroundFetchJobControllerTest,
++       DidCompleteRequestReevaluatesCorsAndHidesDownloadedSize) {
++  BackgroundFetchRegistrationId registration_id;
++  const GURL kCrossOriginUrl("https://example2.com/funny_cat.png");
++
++  auto requests = CreateRegistrationForRequests(
++      &registration_id, {{kCrossOriginUrl, "GET"}},
++      /*auto_complete_requests=*/false);
++
++  std::unique_ptr<BackgroundFetchJobController> controller =
++      CreateJobController(registration_id, requests.size());
++  controller->StartRequest(requests[0], base::DoNothing());
++
++  // Attempt 1 carries Access-Control-Allow-Origin: *, so DidStartRequest()
++  // initially marks the request as readable.
++  auto initial_headers = base::MakeRefCounted<net::HttpResponseHeaders>(
++      "HTTP/1.1 405 Method Not Allowed");
++  initial_headers->SetHeader("Access-Control-Allow-Origin", "*");
++  controller->DidStartRequest(
++      requests[0]->download_guid(),
++      std::make_unique<BackgroundFetchResponse>(
++          std::vector<GURL>{kCrossOriginUrl}, initial_headers));
++  EXPECT_TRUE(requests[0]->can_populate_body());
++
++  // Final retry response lacks CORS headers; DidCompleteRequest() must
++  // re-evaluate CORS, hide the downloaded byte count, and mark a failed CORS
++  // request so DOWNLOAD_TOTAL_EXCEEDED is masked.
++  auto final_headers =
++      base::MakeRefCounted<net::HttpResponseHeaders>("HTTP/1.1 200 OK");
++  auto final_response = std::make_unique<BackgroundFetchResponse>(
++      std::vector<GURL>{kCrossOriginUrl}, final_headers);
++  controller->DidCompleteRequest(
++      requests[0]->download_guid(),
++      std::make_unique<BackgroundFetchResult>(
++          std::move(final_response), base::Time::Now(), base::FilePath(),
++          /*blob_handle=*/std::nullopt, /*file_size=*/1234));
++
++  EXPECT_FALSE(requests[0]->can_populate_body());
++  EXPECT_EQ(0u, controller->NewRegistrationData()->downloaded);
++
++  controller->AbortFromDelegate(
++      blink::mojom::BackgroundFetchFailureReason::DOWNLOAD_TOTAL_EXCEEDED);
++  base::RunLoop().RunUntilIdle();
++  EXPECT_EQ(finished_requests_[registration_id],
++            blink::mojom::BackgroundFetchFailureReason::FETCH_ERROR);
++}
++
+ TEST_F(BackgroundFetchJobControllerTest, Progress) {
+   BackgroundFetchRegistrationId registration_id;
+ 
+diff --git a/content/browser/background_fetch/background_fetch_request_info.cc b/content/browser/background_fetch/background_fetch_request_info.cc
+index 0996ffd8ed83a1a6ca1da39a5627c42fdcc3a2d5..fa70f3323bc40c1b615abda864e0af4e1d4b8493 100644
+--- a/content/browser/background_fetch/background_fetch_request_info.cc
++++ b/content/browser/background_fetch/background_fetch_request_info.cc
+@@ -104,11 +104,13 @@ void BackgroundFetchRequestInfo::SetResult(
+   result_ = std::move(result);
+   // The BackgroundFetchResponse was extracted when the download started.
+   // This is sent over again when the download was complete in case the
+-  // browser was restarted.
+-  if (response_headers_.empty())
++  // browser was restarted or the download was retried with a new response.
++  if (result_->response &&
++      (response_headers_.empty() || result_->response->headers)) {
+     PopulateWithResponse(std::move(result_->response));
+-  else
++  } else {
+     result_->response.reset();
++  }
+ 
+   // Get the response size.
+   if (result_->blob_handle)
+@@ -141,6 +143,7 @@ void BackgroundFetchRequestInfo::PopulateWithResponse(
+   response_code_ = response->headers->response_code();
+   response_text_ = response->headers->GetStatusText();
+ 
++  response_headers_.clear();
+   size_t iter = 0;
+   std::string name, value;
+   while (response->headers->EnumerateHeaderLines(&iter, &name, &value))
