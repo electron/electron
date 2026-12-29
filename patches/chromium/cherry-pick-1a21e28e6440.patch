@@ -1,0 +1,126 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Gyuyoung Kim <qkim@google.com>
+Date: Tue, 15 Dec 2026 07:06:49 +0000
+Subject: [M150-LTS] CHECK that break-token children in BlockChildIterator are
+ still attached
+
+Promote the parent check in BlockChildIterator::NextChild() to a release
+CHECK inside `if (container_break_token_)`.
+
+When an invalidation bug leaves a stale BlockBreakToken referencing a
+removed LayoutBox, resuming silently skipped following siblings and
+could escalate into downstream UAFs. Failing fast prevents this with
+zero overhead on non-fragmented layout.
+
+NO_IFTTT=This CL is to cherry-pick the patch to the M150 branch.
+
+Bug: 591885428
+Change-Id: I029671ce45a49ff9ac72cd0d001d04bc431f308b
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8927283
+Auto-Submit: Kent Tamura <tkent@chromium.org>
+Reviewed-by: Morten Stenshorne <mstensho@chromium.org>
+Commit-Queue: Morten Stenshorne <mstensho@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#1766916}
+(cherry picked from commit 3f9507864e54b89886cb2d1362c74925422e3aca)
+
+Electron adaptation notes (43-x-y): This is the author's M150-LTS rebase
+(https://chromium-review.googlesource.com/c/chromium/src/+/8980069,
+still unmerged on branch-heads/7871) of https://chromium-
+review.googlesource.com/c/chromium/src/+/8927283 (3f9507864e54); the
+main CL targets a BlockChildIterator::Entry layout this branch does not
+have. Applied cleanly.
+
+diff --git a/third_party/blink/renderer/core/layout/block_child_iterator.cc b/third_party/blink/renderer/core/layout/block_child_iterator.cc
+index d37cf9f8df00ee2e7d8973bad7f96f726d2fd68e..e226250d546d90cb4e06274bf0c1d75e9c82d150 100644
+--- a/third_party/blink/renderer/core/layout/block_child_iterator.cc
++++ b/third_party/blink/renderer/core/layout/block_child_iterator.cc
+@@ -88,16 +88,6 @@ BlockChildIterator::Entry BlockChildIterator::NextChild(
+     current_child_idx = child_idx_;
+   }
+ 
+-  // Layout of a preceding sibling may have triggered removal of a
+-  // later sibling. Container query evaluations may trigger such
+-  // removals. As long as we just walk the node siblings, we're
+-  // fine, but if the later sibling was among the incoming
+-  // child break tokens, we now have a problem (but hopefully an
+-  // impossible scenario)
+-#if DCHECK_IS_ON()
+-  if (const LayoutBox* box = current_child.GetLayoutBox())
+-    DCHECK(box->IsInDetachedNonDomTree() || box->Parent());
+-#endif
+   return Entry(current_child, current_child_break_token, current_child_idx);
+ }
+ 
+diff --git a/third_party/blink/renderer/core/layout/block_child_iterator.h b/third_party/blink/renderer/core/layout/block_child_iterator.h
+index cd490c5e8c0d97435d446d8cb90b9f3adb965d08..93bad56b379977e123cd714ce4746b9f1e659c1f 100644
+--- a/third_party/blink/renderer/core/layout/block_child_iterator.h
++++ b/third_party/blink/renderer/core/layout/block_child_iterator.h
+@@ -7,7 +7,9 @@
+ 
+ #include <optional>
+ 
++#include "base/check.h"
+ #include "third_party/blink/renderer/core/core_export.h"
++#include "third_party/blink/renderer/core/layout/layout_box.h"
+ #include "third_party/blink/renderer/core/layout/layout_input_node.h"
+ 
+ namespace blink {
+@@ -70,7 +72,20 @@ struct BlockChildIterator::Entry {
+   Entry(LayoutInputNode node,
+         const BreakToken* token,
+         std::optional<wtf_size_t> index = std::nullopt)
+-      : node(node), token(token), index(index) {}
++      : node(node), token(token), index(index) {
++    // Layout of a preceding sibling may have triggered removal of a later
++    // sibling (e.g. via container query evaluations), or stale cached fragments
++    // may hold a break token for a removed box. As long as we just walk live
++    // node siblings, we're fine, so keep this a DCHECK on the non-fragmented
++    // hot path and only release-CHECK when resuming from a break token.
++    if (const LayoutBox* box = node.GetLayoutBox()) {
++      if (token && node.IsBlock()) {
++        CHECK(box->IsInDetachedNonDomTree() || box->Parent());
++      } else {
++        DCHECK(box->IsInDetachedNonDomTree() || box->Parent());
++      }
++    }
++  }
+ 
+   LayoutInputNode node;
+   const BreakToken* token;
+diff --git a/third_party/blink/renderer/core/layout/block_child_iterator_test.cc b/third_party/blink/renderer/core/layout/block_child_iterator_test.cc
+index fc90c69eac73e3e8f4f84e5c73561aef048b8f8f..fcf16e14802046089e3754302212882c30ee9e53 100644
+--- a/third_party/blink/renderer/core/layout/block_child_iterator_test.cc
++++ b/third_party/blink/renderer/core/layout/block_child_iterator_test.cc
+@@ -198,4 +198,32 @@ TEST_F(BlockChildIteratorTest, DeleteNodeWhileIteration) {
+   EXPECT_EQ(Entry(nullptr, nullptr), iterator.NextChild());
+ }
+ 
++// Simulates a stale BlockBreakToken referencing a removed LayoutBox (e.g., due
++// to a layout invalidation bug) and verifies that BlockChildIterator::NextChild
++// fails fast with a CHECK instead of resuming from a detached node.
++// See crbug.com/591885428.
++TEST_F(BlockChildIteratorTest, RemovedBreakTokenChildDeathTest) {
++  SetBodyInnerHTML(R"HTML(
++      <div id='container'>
++        <div id='child1'></div>
++        <div id='child2'></div>
++      </div>
++    )HTML");
++  BlockNode container(GetLayoutBoxByElementId("container"));
++  BlockNode node1 = To<BlockNode>(container.FirstChild());
++  LayoutInputNode node2 = node1.NextSibling();
++
++  const BlockBreakToken* child_token1 = CreateBreakToken(node1);
++  BreakTokenVector child_break_tokens;
++  child_break_tokens.push_back(child_token1);
++  const BlockBreakToken* parent_token =
++      CreateBreakToken(container, &child_break_tokens);
++
++  GetElementById("child1")->remove();
++  GetDocument().UpdateStyleAndLayoutTree();
++
++  BlockChildIterator iterator(node2, parent_token);
++  EXPECT_DEATH_IF_SUPPORTED(iterator.NextChild(), "");
++}
++
+ }  // namespace blink
