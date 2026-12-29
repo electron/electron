@@ -1,0 +1,203 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Evan Stade <evanstade@microsoft.com>
+Date: Tue, 15 Dec 2026 14:48:33 -0800
+Subject: [M160] LevelDB: disable reuse_logs
+
+Original change's description:
+> LevelDB: disable reuse_logs
+>
+> This "experimental" feature has known bugs and causes higher corruption
+> rates across all OSes. Disable at least until LevelDB can be updated.
+>
+> This was already disabled for CrOS (due to corruption rates), low-end
+> devices, and certain LevelDB instances (due to increased memory usage).
+>
+> This is expected to cause a minor performance hit on db open.
+>
+> Bug: 595148355,590196187
+> Change-Id: Ie2b40d2b3e429f94a0341d4fd91e968a2f0637b2
+> Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8943465
+> Auto-Submit: Evan Stade <evanstade@microsoft.com>
+> Reviewed-by: Fergal Daly <fergal@chromium.org>
+> Commit-Queue: Christian Dullweber <dullweber@chromium.org>
+> Reviewed-by: Christian Dullweber <dullweber@chromium.org>
+> Reviewed-by: Steve Becker <stevebe@microsoft.com>
+> Cr-Commit-Position: refs/heads/main@{#1769644}
+
+(cherry picked from commit 992b2cd6b00ed9ac5a25de7ea155ccd76ada6818)
+
+Bug: 597379153,595148355,590196187
+Change-Id: Ie2b40d2b3e429f94a0341d4fd91e968a2f0637b2
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8992033
+Auto-Submit: chrome-cherry-picker@chops-service-accounts.iam.gserviceaccount.com <chrome-cherry-picker@chops-service-accounts.iam.gserviceaccount.com>
+Pure-Cherry-Pick: rubber-stamper@appspot.gserviceaccount.com <rubber-stamper@appspot.gserviceaccount.com>
+Commit-Queue: rubber-stamper@appspot.gserviceaccount.com <rubber-stamper@appspot.gserviceaccount.com>
+Cr-Commit-Position: refs/branch-heads/8195@{#1765}
+Cr-Branched-From: 94a14563e62852609a2d09e2b000dd859ae39996-refs/heads/main@{#1758256}
+
+diff --git a/chrome/browser/browsing_data/browsing_data_remover_browsertest_base.cc b/chrome/browser/browsing_data/browsing_data_remover_browsertest_base.cc
+index 984ced1a2c8299d310cf0722fb2869101dbc40e7..dff6401d6c35a171a93d5b99d65b379ffd9f3cb0 100644
+--- a/chrome/browser/browsing_data/browsing_data_remover_browsertest_base.cc
++++ b/chrome/browser/browsing_data/browsing_data_remover_browsertest_base.cc
+@@ -292,6 +292,7 @@ void BrowsingDataRemoverBrowserTestBase::CheckUserDirectoryForString(
+   base::FileEnumerator enumerator(
+       user_data_dir, true /* recursive */,
+       base::FileEnumerator::FILES | base::FileEnumerator::DIRECTORIES);
++  std::vector<std::pair<base::FilePath, std::string>> leveldb_current_files;
+   for (base::FilePath path = enumerator.Next(); !path.empty();
+        path = enumerator.Next()) {
+     // Remove |user_data_dir| part from path.
+@@ -321,56 +322,10 @@ void BrowsingDataRemoverBrowserTestBase::CheckUserDirectoryForString(
+                     << hostname;
+     }
+ 
+-    // Check leveldb content.
++    // Make a note of LevelDB DBs and check them later. Simply opening a DB can
++    // change its files (.log, MANIFEST).
+     if (check_leveldb_content && path.BaseName().AsUTF8Unsafe() == "CURRENT") {
+-      // LevelDB instances consist of a folder where most files have variable
+-      // names that contain a revision number.
+-      // All leveldb folders have a "CURRENT" file that points to the current
+-      // manifest. We consider all folders with a CURRENT file to be leveldb
+-      // instances and try to open them.
+-      std::unique_ptr<leveldb::DB> db;
+-      std::string db_file = path.DirName().AsUTF8Unsafe();
+-      auto status = leveldb_env::OpenDB(leveldb_env::Options(), db_file, &db);
+-
+-      // The database may still be locked. In particular this happens when a
+-      // DB is not closed on shutdown (some tasks are skipped for the sake of
+-      // performance). Move the LOCK file so that we can open the database,
+-      // clear the bookkeeping in `FilesystemImpl`, and try again to open it.
+-      // Unfortunately this hack doesn't work on Windows where an open file
+-      // can't be moved.
+-      bool break_leveldb_locks = strict_checking;
+-#if BUILDFLAG(IS_WIN)
+-      break_leveldb_locks = false;
+-#endif
+-      if (!status.ok() && break_leveldb_locks) {
+-        base::FilePath lock_file = path.DirName().AppendASCII("LOCK");
+-        storage::FilesystemImpl::UnlockFileLocal(lock_file);
+-        EXPECT_TRUE(base::ReplaceFile(
+-            lock_file, lock_file.AddExtensionASCII("old"), nullptr))
+-            << "Failed to move lock file: " << lock_file;
+-        status = leveldb_env::OpenDB(leveldb_env::Options(), db_file, &db);
+-      }
+-      if (status.ok()) {
+-        std::unique_ptr<leveldb::Iterator> it(
+-            db->NewIterator(leveldb::ReadOptions()));
+-        for (it->SeekToFirst(); it->Valid(); it->Next()) {
+-          std::string entry =
+-              it->key().ToString() + ":" + it->value().ToString();
+-          if (entry.contains(hostname)) {
+-            ADD_FAILURE() << "Found leveldb entry: " << file << " " << entry;
+-          }
+-        }
+-      } else {
+-        std::string output = base::StrCat(
+-            {"Could not open leveldb file: ", file, " - ", status.ToString()});
+-        if (break_leveldb_locks) {
+-          ADD_FAILURE() << output;
+-        } else {
+-          // TODO(crbug.com/40784064): Most databases are already open and
+-          // the LOCK prevents us from accessing them.
+-          LOG(INFO) << output;
+-        }
+-      }
++      leveldb_current_files.emplace_back(path, file);
+     }
+ 
+     // TODO(crbug.com/40577815): Add support for sqlite and other formats that
+@@ -400,6 +355,61 @@ void BrowsingDataRemoverBrowserTestBase::CheckUserDirectoryForString(
+                     << partial_content_b64;
+     }
+   }
++
++  // Check leveldb content by opening databases. Since LevelDB compresses its
++  // contents, plaintext scans won't catch much.
++  for (const auto& [path, printable_filename] : leveldb_current_files) {
++    // LevelDB instances consist of a folder where most files have variable
++    // names that contain a revision number.
++    // All leveldb folders have a "CURRENT" file that points to the current
++    // manifest. We consider all folders with a CURRENT file to be leveldb
++    // instances and try to open them.
++    std::unique_ptr<leveldb::DB> db;
++    std::string db_file = path.DirName().AsUTF8Unsafe();
++    leveldb::Status status =
++        leveldb_env::OpenDB(leveldb_env::Options(), db_file, &db);
++
++    // The database may still be locked. In particular this happens when a
++    // DB is not closed on shutdown (some tasks are skipped for the sake of
++    // performance). Move the LOCK file so that we can open the database,
++    // clear the bookkeeping in `FilesystemImpl`, and try again to open it.
++    // Unfortunately this hack doesn't work on Windows where an open file
++    // can't be moved.
++    bool break_leveldb_locks = strict_checking;
++#if BUILDFLAG(IS_WIN)
++    break_leveldb_locks = false;
++#endif
++    if (!status.ok() && break_leveldb_locks) {
++      base::FilePath lock_file = path.DirName().AppendASCII("LOCK");
++      storage::FilesystemImpl::UnlockFileLocal(lock_file);
++      EXPECT_TRUE(base::ReplaceFile(
++          lock_file, lock_file.AddExtensionASCII("old"), nullptr))
++          << "Failed to move lock file: " << lock_file;
++      status = leveldb_env::OpenDB(leveldb_env::Options(), db_file, &db);
++    }
++    if (status.ok()) {
++      std::unique_ptr<leveldb::Iterator> it(
++          db->NewIterator(leveldb::ReadOptions()));
++      for (it->SeekToFirst(); it->Valid(); it->Next()) {
++        std::string entry = it->key().ToString() + ":" + it->value().ToString();
++        if (entry.contains(hostname)) {
++          ADD_FAILURE() << "Found leveldb entry: " << printable_filename << " "
++                        << entry;
++        }
++      }
++    } else {
++      std::string output =
++          base::StrCat({"Could not open leveldb file: ", printable_filename,
++                        " - ", status.ToString()});
++      if (break_leveldb_locks) {
++        ADD_FAILURE() << output;
++      } else {
++        // TODO(crbug.com/40784064): Most databases are already open and
++        // the LOCK prevents us from accessing them.
++        LOG(INFO) << output;
++      }
++    }
++  }
+ }
+ 
+ std::unique_ptr<BrowsingDataModel>
+diff --git a/third_party/leveldatabase/env_chromium.cc b/third_party/leveldatabase/env_chromium.cc
+index a3eea3b5d64b66d82eaf37a5453d0e850116c450..083b11b80eadafbd5580fc7de40d840a4d8339d9 100644
+--- a/third_party/leveldatabase/env_chromium.cc
++++ b/third_party/leveldatabase/env_chromium.cc
+@@ -15,6 +15,7 @@
+ #include "base/check_op.h"
+ #include "base/compiler_specific.h"
+ #include "base/containers/span.h"
++#include "base/feature_list.h"
+ #include "base/files/file_error_or.h"
+ #include "base/files/file_util.h"
+ #include "base/format_macros.h"
+@@ -59,6 +60,9 @@ using leveldb::Status;
+ namespace leveldb_env {
+ namespace {
+ 
++// `reuse_logs` leads to higher corruption rates. See crbug.com/1456246
++BASE_FEATURE(kLevelDbDisableReuseLogs, base::FEATURE_ENABLED_BY_DEFAULT);
++
+ template <typename ValueType>
+ using FileErrorOr = base::FileErrorOr<ValueType>;
+ 
+@@ -494,6 +498,9 @@ Options::Options() {
+   // is that databases opens take longer as the open is blocked on compaction.
+   reuse_logs = !base::SysInfo::IsLowEndDeviceOrPartialLowEndModeEnabled();
+ #endif
++  if (base::FeatureList::IsEnabled(kLevelDbDisableReuseLogs)) {
++    reuse_logs = false;
++  }
+   // By default use a single shared block cache to conserve memory. The owner of
+   // this object can create their own, or set to NULL to have leveldb create a
+   // new db-specific block cache.
