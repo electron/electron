@@ -1,0 +1,211 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: David Awogbemila <awogbemila@chromium.org>
+Date: Mon, 7 Dec 2026 10:43:25 -0500
+Subject: Add WPT coverage for scroll snap event shadow DOM retargeting
+
+This CL adds web platform tests verifying that scrollsnapchange and
+scrollsnapchanging keep closed shadow DOM snap targets retargeted when
+detached during or after dispatch, and do not retarget light DOM snap
+targets slotted into a closed shadow scroller.
+
+Bug: 590435429, 591887553, 584089838, 553349383
+Change-Id: Iae343830cd7db38cb2fcd8912433b235e5fe6965
+
+diff --git a/third_party/blink/web_tests/external/wpt/css/css-scroll-snap/snap-events/snap-events-with-shadow-dom-retargeting.html b/third_party/blink/web_tests/external/wpt/css/css-scroll-snap/snap-events/snap-events-with-shadow-dom-retargeting.html
+new file mode 100644
+index 0000000000000000000000000000000000000000..94d1ba16eb01e77da7c370ba65a569e41e174430
+--- /dev/null
++++ b/third_party/blink/web_tests/external/wpt/css/css-scroll-snap/snap-events/snap-events-with-shadow-dom-retargeting.html
+@@ -0,0 +1,192 @@
++<!DOCTYPE html>
++<html>
++  <head>
++    <meta charset="utf-8">
++    <title>CSS Scroll Snap 2 Test: Snap Event shadow DOM retargeting.</title>
++    <link rel="help" href="https://drafts.csswg.org/css-scroll-snap-2/#snap-events">
++    <script src="/resources/testharness.js"></script>
++    <script src="/resources/testharnessreport.js"></script>
++    <script src="/resources/testdriver.js"></script>
++    <script src="/resources/testdriver-actions.js"></script>
++    <script src="/resources/testdriver-vendor.js"></script>
++    <script src="/css/css-scroll-snap/snap-events/resources/common.js"></script>
++    <script src="/css/css-scroll-snap/snap-events/resources/user-scroll-common.js"></script>
++    <script src="/dom/events/scrolling/scroll_support.js"></script>
++  </head>
++  <body>
++    <style>
++      .container {
++        display: flex;
++        gap: 20px;
++      }
++      .scroller {
++        overflow: scroll;
++        width: 200px;
++        height: 200px;
++        border: solid 1px black;
++        scroll-snap-type: y mandatory;
++        position: relative;
++      }
++      .space {
++        height: 600px;
++        width: 200px;
++        position: absolute;
++      }
++      .snap-point {
++        scroll-snap-align: start;
++        height: 50px;
++        width: 50px;
++        background-color: red;
++      }
++      #slotted_target {
++        margin-top: 100px;
++        background-color: green;
++      }
++    </style>
++    <div class="container">
++      <div class="scroller" id="light_scroller">
++        <div class="space"></div>
++        <div class="snap-point" id="initial_target"></div>
++        <div id="host"></div>
++      </div>
++      <div id="slot_host">
++        <div class="snap-point" id="slotted_initial"></div>
++        <div class="snap-point" id="slotted_target"></div>
++      </div>
++    </div>
++
++    <script>
++      const light_scroller = document.getElementById("light_scroller");
++      const host = document.getElementById("host");
++      const closed_root = host.attachShadow({ mode: "closed" });
++      const closed_style = document.createElement("style");
++      closed_style.textContent = `
++        #inner_target {
++          scroll-snap-align: start;
++          height: 50px;
++          width: 50px;
++          margin-top: 100px;
++          background-color: blue;
++        }
++      `;
++      const inner_target = document.createElement("div");
++      inner_target.id = "inner_target";
++      closed_root.append(closed_style, inner_target);
++
++      const slot_host = document.getElementById("slot_host");
++      const slotted_target = document.getElementById("slotted_target");
++      const slot_root = slot_host.attachShadow({ mode: "closed" });
++      const slot_style = document.createElement("style");
++      slot_style.textContent = `
++        .scroller {
++          overflow: scroll;
++          width: 200px;
++          height: 200px;
++          border: solid 1px black;
++          scroll-snap-type: y mandatory;
++          position: relative;
++        }
++        .space {
++          height: 600px;
++          width: 200px;
++          position: absolute;
++        }
++      `;
++      const shadow_scroller = document.createElement("div");
++      shadow_scroller.className = "scroller";
++      const shadow_space = document.createElement("div");
++      shadow_space.className = "space";
++      const slot = document.createElement("slot");
++      shadow_scroller.append(shadow_space, slot);
++      slot_root.append(slot_style, shadow_scroller);
++
++      const target_top = 150;
++
++      function touchScrollDown(scroller) {
++        const rect = scroller.getBoundingClientRect();
++        const start_pos = {
++          x: rect.left + scroller.clientWidth / 2,
++          y: rect.top + scroller.clientHeight * 0.75,
++        };
++        const end_pos = {
++          x: rect.left + scroller.clientWidth / 2,
++          y: rect.top + scroller.clientHeight * 0.1,
++        };
++        return snap_event_touch_scroll_helper(start_pos, end_pos);
++      }
++
++      promise_test(async (t) => {
++        await snap_test_setup(t, light_scroller, "scrollsnapchange");
++        t.add_cleanup(async () => {
++          if (!inner_target.isConnected) {
++            closed_root.appendChild(inner_target);
++          }
++          await waitForCompositorCommit();
++        });
++
++        let during_dispatch_block = null;
++        let during_dispatch_inline = null;
++        let saved_evt = null;
++        const listener = (evt) => {
++          saved_evt = evt;
++          inner_target.remove();
++          during_dispatch_block = evt.snapTargetBlock;
++          during_dispatch_inline = evt.snapTargetInline;
++        };
++        light_scroller.addEventListener("scrollsnapchange", listener,
++            { once: true });
++        t.add_cleanup(() => {
++          light_scroller.removeEventListener("scrollsnapchange", listener);
++        });
++
++        const scrollend_promise = waitForScrollendEventNoTimeout(light_scroller);
++        await touchScrollDown(light_scroller);
++        await scrollend_promise;
++
++        assert_not_equals(saved_evt, null, "scrollsnapchange event fired");
++        assert_equals(during_dispatch_block, host,
++          "snapTargetBlock stays retargeted to host when detached during dispatch");
++        assert_equals(during_dispatch_inline, null,
++          "snapTargetInline is null during dispatch");
++        assertSnapEvent(saved_evt, { block: host, inline: null });
++      }, "scrollsnapchange does not expose a closed shadow snap target detached during dispatch");
++
++      for (const event_type of ["scrollsnapchange", "scrollsnapchanging"]) {
++        promise_test(async (t) => {
++          await snap_test_setup(t, light_scroller, event_type);
++          t.add_cleanup(async () => {
++            if (!inner_target.isConnected) {
++              closed_root.appendChild(inner_target);
++            }
++            await waitForCompositorCommit();
++          });
++
++          const event_promise = waitForSnapEvent(light_scroller, event_type);
++          await touchScrollDown(light_scroller);
++          const evt = await event_promise;
++
++          assert_not_equals(evt, null, `${event_type} event fired`);
++          assert_approx_equals(light_scroller.scrollTop, target_top, 1,
++            "vertical scroll offset mismatch.");
++          inner_target.remove();
++          assertSnapEvent(evt, { block: host, inline: null });
++        }, `${event_type} does not expose a closed shadow snap target detached after dispatch`);
++      }
++
++      const slotted_test_data = {
++        scroller: shadow_scroller,
++        scrolling_function: () => touchScrollDown(shadow_scroller),
++        expected_snap_targets: { block: slotted_target, inline: null },
++        expected_scroll_offsets: { x: 0, y: target_top },
++      };
++
++      promise_test(async (t) => {
++        await test_scrollsnapchange(t, slotted_test_data);
++      }, "scrollsnapchange does not retarget a light DOM snap area slotted into a closed shadow scroller");
++
++      promise_test(async (t) => {
++        await test_snap_event(t, slotted_test_data, "scrollsnapchanging");
++      }, "scrollsnapchanging does not retarget a light DOM snap area slotted into a closed shadow scroller");
++    </script>
++  </body>
++</html>
