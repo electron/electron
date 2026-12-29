@@ -3,10 +3,10 @@
 chrome.webRequest.onBeforeSendHeaders.addListener(
   (details) => {
     if (details.requestHeaders) {
-      details.requestHeaders.foo = 'bar';
+      details.requestHeaders.push({ name: 'foo', value: 'bar' });
     }
-    return { cancel: false, requestHeaders: details.requestHeaders };
+    return { requestHeaders: details.requestHeaders };
   },
-  { urls: ['*://127.0.0.1:*/'] },
-  ['blocking']
+  { urls: ['ws://127.0.0.1:*/*'] },
+  ['blocking', 'requestHeaders']
 );

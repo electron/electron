@@ -1,4 +1,4 @@
-import { BaseWindow, BrowserWindow, ipcMain, nativeImage, sharedTexture } from 'electron';
+import { BrowserWindow, ipcMain, nativeImage, sharedTexture } from 'electron';
 
 import { afterEach, describe, expect, it } from 'vitest';
 
@@ -7,7 +7,7 @@ import * as path from 'node:path';
 import { setTimeout } from 'node:timers/promises';
 
 import { defer, ifdescribe } from './lib/spec-helpers.ts';
-import { closeWindow } from './lib/window-helpers.ts';
+import { closeAllWindows } from './lib/window-helpers.ts';
 
 import type { TestContext } from 'vitest';
 
@@ -50,9 +50,7 @@ ifdescribe(!skip)('sharedTexture module', { retry: 0 }, () => {
 
   afterEach(async () => {
     ipcMain.removeAllListeners();
-    for (const w of BaseWindow.getAllWindows()) {
-      await closeWindow(w);
-    }
+    await closeAllWindows();
   });
 
   const captureTexture = async () => {

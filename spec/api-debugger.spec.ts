@@ -404,34 +404,56 @@ describe('debugger module', () => {
       w.webContents.debugger.detach();
     });
 
-    it('creates unique session id for each target', () =>
-      new Promise<void>((resolve) => {
-        w.webContents.loadFile(path.join(import.meta.dirname, 'fixtures', 'sub-frames', 'debug-frames.html'));
-        w.webContents.debugger.attach();
-        let debuggerSessionId: string;
+    it('creates unique session id for each target', async () => {
+      let debuggerSessionId: string | undefined;
+      let done = false;
+      const pending: Promise<unknown>[] = [];
+      const errors: unknown[] = [];
+      let resolveScriptParsed!: () => void;
+      let rejectScriptParsed!: (err: unknown) => void;
+      const scriptParsed = new Promise<void>((resolve, reject) => {
+        resolveScriptParsed = resolve;
+        rejectScriptParsed = reject;
+      });
+      const track = (p: Promise<unknown>) => {
+        pending.push(
+          p.catch((err) => {
+            errors.push(err);
+            rejectScriptParsed(err);
+          })
+        );
+      };
 
-        w.webContents.debugger.on('message', (_event, ...args) => {
-          const [method, params, sessionId] = args;
-          if (method === 'Target.targetCreated') {
+      track(w.webContents.loadFile(path.join(import.meta.dirname, 'fixtures', 'sub-frames', 'debug-frames.html')));
+      w.webContents.debugger.attach();
+
+      w.webContents.debugger.on('message', (_event, ...args) => {
+        const [method, params, sessionId] = args;
+        if (!done && method === 'Target.targetCreated') {
+          track(
             w.webContents.debugger
               .sendCommand('Target.attachToTarget', { targetId: params.targetInfo.targetId, flatten: true })
-              .then((result) => {
+              .then(async (result) => {
                 debuggerSessionId = result.sessionId;
-                w.webContents.debugger.sendCommand('Debugger.enable', {}, result.sessionId);
+                await w.webContents.debugger.sendCommand('Debugger.enable', {}, result.sessionId);
 
                 // Ensure debugger finds a script to pause to possibly reduce flaky
                 // tests.
-                w.webContents.mainFrame.executeJavaScript('void 0;');
-              });
-          }
-          if (method === 'Debugger.scriptParsed') {
-            if (sessionId === debuggerSessionId) {
-              w.webContents.debugger.detach();
-              resolve();
-            }
-          }
-        });
-        w.webContents.debugger.sendCommand('Target.setDiscoverTargets', { discover: true });
-      }));
+                await w.webContents.mainFrame.executeJavaScript('void 0;');
+              })
+          );
+        }
+        if (method === 'Debugger.scriptParsed' && sessionId === debuggerSessionId) {
+          done = true;
+          resolveScriptParsed();
+        }
+      });
+
+      await w.webContents.debugger.sendCommand('Target.setDiscoverTargets', { discover: true });
+      await scriptParsed;
+      await Promise.all(pending);
+      w.webContents.debugger.detach();
+      if (errors.length > 0) throw errors[0];
+    });
   });
 });

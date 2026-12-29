@@ -131,7 +131,7 @@ describe('WebContentsView', () => {
     v.addChildView(wcv);
     await wc.loadURL('about:blank');
     const destroyed = once(wc, 'destroyed');
-    wc.executeJavaScript('window.close()');
+    wc.executeJavaScript('window.close()').catch(() => {});
     await destroyed;
     expect(wc.isDestroyed()).toBe(true);
     v.removeChildView(wcv);

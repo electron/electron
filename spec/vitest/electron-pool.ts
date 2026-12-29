@@ -113,7 +113,7 @@ class ElectronPoolWorker implements PoolWorker {
 
     const env: NodeJS.ProcessEnv = {
       ...this.env,
-      ELECTRON_SPEC_WORKER_ID: String(this.id)
+      ELECTRON_SPEC_WORKER_ID: `${this.env.ELECTRON_SPEC_WORKER_ID_PREFIX ?? ''}${this.id}`
     };
     // Whatever the CLI's environment says, the workers must be real browser
     // processes.

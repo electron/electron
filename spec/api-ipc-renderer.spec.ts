@@ -31,31 +31,34 @@ describe('ipcRenderer module', () => {
         id: 1,
         name: 'ly'
       };
-      w.webContents.executeJavaScript(`{
+      const message = once(ipcMain, 'message');
+      await w.webContents.executeJavaScript(`{
         const { ipcRenderer } = require('electron')
         ipcRenderer.send('message', ${JSON.stringify(obj)})
       }`);
-      const [, received] = await once(ipcMain, 'message');
+      const [, received] = await message;
       expect(received).toEqual(obj);
     });
 
     it('can send instances of Date as Dates', async () => {
       const isoDate = new Date().toISOString();
-      w.webContents.executeJavaScript(`{
+      const message = once(ipcMain, 'message');
+      await w.webContents.executeJavaScript(`{
         const { ipcRenderer } = require('electron')
         ipcRenderer.send('message', new Date(${JSON.stringify(isoDate)}))
       }`);
-      const [, received] = await once(ipcMain, 'message');
+      const [, received] = await message;
       expect(received.toISOString()).toBe(isoDate);
     });
 
     it('can send instances of Buffer', async () => {
       const data = 'hello';
-      w.webContents.executeJavaScript(`{
+      const message = once(ipcMain, 'message');
+      await w.webContents.executeJavaScript(`{
         const { ipcRenderer } = require('electron')
         ipcRenderer.send('message', Buffer.from(${JSON.stringify(data)}))
       }`);
-      const [, received] = await once(ipcMain, 'message');
+      const [, received] = await message;
       expect(received).toBeInstanceOf(Uint8Array);
       expect(Buffer.from(data).equals(received)).toBe(true);
     });
@@ -84,7 +87,8 @@ describe('ipcRenderer module', () => {
     });
 
     it('can send objects that both reference the same object', async () => {
-      w.webContents.executeJavaScript(`{
+      const message = once(ipcMain, 'message');
+      await w.webContents.executeJavaScript(`{
         const { ipcRenderer } = require('electron')
 
         const child = { hello: 'world' }
@@ -100,7 +104,7 @@ describe('ipcRenderer module', () => {
       const bar = { name: 'bar', child };
       const array = [foo, bar];
 
-      const [, arrayValue, fooValue, barValue, childValue] = await once(ipcMain, 'message');
+      const [, arrayValue, fooValue, barValue, childValue] = await message;
       expect(arrayValue).toEqual(array);
       expect(fooValue).toEqual(foo);
       expect(barValue).toEqual(bar);
@@ -108,7 +112,8 @@ describe('ipcRenderer module', () => {
     });
 
     it('can handle cyclic references', async () => {
-      w.webContents.executeJavaScript(`{
+      const message = once(ipcMain, 'message');
+      await w.webContents.executeJavaScript(`{
         const { ipcRenderer } = require('electron')
         const array = [5]
         array.push(array)
@@ -118,7 +123,7 @@ describe('ipcRenderer module', () => {
         ipcRenderer.send('message', array, child)
       }`);
 
-      const [, arrayValue, childValue] = await once(ipcMain, 'message');
+      const [, arrayValue, childValue] = await message;
       expect(arrayValue[0]).toBe(5);
       expect(arrayValue[1]).toBe(arrayValue);
 

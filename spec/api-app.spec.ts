@@ -844,10 +844,9 @@ describe('app module', () => {
   describe('BrowserWindow events', () => {
     let w: BrowserWindow = null as any;
 
-    afterEach(() => {
-      closeWindow(w).then(() => {
-        w = null as any;
-      });
+    afterEach(async () => {
+      await closeWindow(w);
+      w = null as any;
     });
 
     it('should emit browser-window-focus event when window is focused', async () => {
@@ -896,7 +895,7 @@ describe('app module', () => {
         const emitted = once(app, 'render-process-gone') as Promise<
           [any, WebContents, Electron.RenderProcessGoneDetails]
         >;
-        w.webContents.executeJavaScript('process.crash()');
+        w.webContents.executeJavaScript('process.crash()').catch(() => {});
 
         const [, webContents, details] = await emitted;
         expect(webContents).toBe(w.webContents);
@@ -1650,11 +1649,10 @@ describe('app module', () => {
       });
     });
 
-    afterEach(() =>
-      closeWindow(w).then(() => {
-        w = null as any;
-      })
-    );
+    afterEach(async () => {
+      await closeWindow(w);
+      w = null as any;
+    });
 
     afterAll(() => session.fromPartition('empty-certificate').setCertificateVerifyProc(null));
 

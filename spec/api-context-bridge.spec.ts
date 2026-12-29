@@ -50,8 +50,9 @@ describe('contextBridge', () => {
         preload: path.resolve(fixturesPath, 'can-bind-preload.js')
       }
     });
-    w.loadFile(path.resolve(fixturesPath, 'empty.html'));
-    const [, bound] = await once(ipcMain, 'context-bridge-bound');
+    const boundPromise = once(ipcMain, 'context-bridge-bound');
+    await w.loadFile(path.resolve(fixturesPath, 'empty.html'));
+    const [, bound] = await boundPromise;
     expect(bound).toBe(false);
   });
 
@@ -63,8 +64,9 @@ describe('contextBridge', () => {
         preload: path.resolve(fixturesPath, 'can-bind-preload.js')
       }
     });
-    w.loadFile(path.resolve(fixturesPath, 'empty.html'));
-    const [, bound] = await once(ipcMain, 'context-bridge-bound');
+    const boundPromise = once(ipcMain, 'context-bridge-bound');
+    await w.loadFile(path.resolve(fixturesPath, 'empty.html'));
+    const [, bound] = await boundPromise;
     expect(bound).toBe(true);
   });
 
@@ -1678,7 +1680,7 @@ describe('contextBridge', () => {
 
         it('allows function args to be invoked', async () => {
           const donePromise = once(ipcMain, 'done');
-          makeBindingWindow(() => {
+          await makeBindingWindow(() => {
             const uuid = crypto.randomUUID();
             const done = (receivedUuid: string) => {
               if (receivedUuid === uuid) {
