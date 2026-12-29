@@ -671,7 +671,7 @@ jobs:
         name: pgo-v8-builtins-profiles
         path: profiles
     - name: Azure Login
-      uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906
+      uses: azure/login@dd104cccd42cbd608de2c6d3d0c5822097a29b4e
       with:
         client-id: ${{ secrets.AZURE_OIDC_CLIENT_ID }}
         tenant-id: ${{ secrets.AZURE_OIDC_TENANT_ID }}
