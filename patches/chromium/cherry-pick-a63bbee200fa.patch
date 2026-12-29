@@ -1,0 +1,63 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Philip Rogers <pdr@chromium.org>
+Date: Tue, 24 Nov 2026 16:12:55 -0800
+Subject: Add LIFETIME_BOUND to ScopedRasterFlags
+
+This is a followup to https://crrev.com/c/8848875 and adds
+LIFETIME_BOUND annotations to ScopedRasterFlags::flags(),
+ScopedRasterFlags::MutableFlags(), and the `flags` and `image_provider`
+parameters of ScopedRasterFlags's constructor. This protects at compile
+time against returning or retaining a PaintFlags* pointer after its
+ScopedRasterFlags is destroyed (including from a temporary
+ScopedRasterFlags), as well as constructing a ScopedRasterFlags that
+outlives the PaintFlags or ImageProvider it references.
+
+Bug: 581362637
+Change-Id: Ibad8059716b4d3b9088cbd36e11b8166e30c1539
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8860910
+Auto-Submit: Philip Rogers <pdr@chromium.org>
+Commit-Queue: Philip Rogers <pdr@chromium.org>
+Reviewed-by: Jonathan Ross <jonross@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#1753882}
+
+diff --git a/cc/paint/scoped_raster_flags.h b/cc/paint/scoped_raster_flags.h
+index 943a1ddc085ccd1ef236bf91b4642f6ac4758335..3f4037150c661a451c26dae32692e27c173441b0 100644
+--- a/cc/paint/scoped_raster_flags.h
++++ b/cc/paint/scoped_raster_flags.h
+@@ -7,6 +7,7 @@
+ 
+ #include <optional>
+ 
++#include "base/compiler_specific.h"
+ #include "base/memory/stack_allocated.h"
+ #include "cc/paint/decode_stashing_image_provider.h"
+ #include "cc/paint/paint_export.h"
+@@ -24,8 +25,8 @@ class CC_PAINT_EXPORT ScopedRasterFlags {
+   // |flags| and |image_provider| must outlive this class.
+   template <class F>
+     requires(std::is_same_v<F, float>)
+-  ScopedRasterFlags(const PaintFlags* flags,
+-                    ImageProvider* image_provider,
++  ScopedRasterFlags(const PaintFlags* flags LIFETIME_BOUND,
++                    ImageProvider* image_provider LIFETIME_BOUND,
+                     const SkMatrix& ctm,
+                     int max_texture_size,
+                     F alpha)
+@@ -62,7 +63,7 @@ class CC_PAINT_EXPORT ScopedRasterFlags {
+   // SkCanvas::saveLayer()) may outlive this object only if the caller retains
+   // any stashed image decodes via ReleaseDecodedImages() until their usage
+   // completes.
+-  const PaintFlags* flags() const {
++  const PaintFlags* flags() const LIFETIME_BOUND {
+     if (decode_failed_)
+       return nullptr;
+ 
+@@ -86,7 +87,7 @@ class CC_PAINT_EXPORT ScopedRasterFlags {
+ 
+   void AdjustStrokeIfNeeded(const SkMatrix& ctm);
+ 
+-  PaintFlags* MutableFlags() {
++  PaintFlags* MutableFlags() LIFETIME_BOUND {
+     if (!modified_flags_)
+       modified_flags_.emplace(*original_flags_);
+     return &*modified_flags_;
