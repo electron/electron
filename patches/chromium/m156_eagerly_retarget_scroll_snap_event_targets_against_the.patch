@@ -1,0 +1,179 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: David Awogbemila <awogbemila@chromium.org>
+Date: Tue, 15 Dec 2026 10:24:44 -0800
+Subject: [M156] Eagerly retarget scroll snap event targets against the
+ scroller scope
+
+Original change's description:
+> Eagerly retarget scroll snap event targets against the scroller scope
+>
+> This CL retargets snap event targets against the scroller's tree scope
+> when resolving them at enqueue time rather than relying solely on lazy
+> retargeting during dispatch. If a closed or user-agent shadow DOM snap
+> target is detached before or after dispatch, its tree scope reverts to
+> the document and lazy retargeting alone would expose the internal shadow
+> node.
+>
+> The patch leaves the lazy retargeting SnapEvent::snapTargetBlock/Inline
+> in place for consistency with events like CommandEvent and ToggleEvent,
+> which also expose a secondary element and retarget it on read against
+> the current target's tree scope.
+>
+> Bug: 590435429, 591887553, 584089838, 553349383
+> Change-Id: I90e79e08a5a06006a1b6a7fa7b67999ae1bf4c27
+> Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8891735
+> Reviewed-by: Joey Arhar <jarhar@chromium.org>
+> Commit-Queue: David A <awogbemila@chromium.org>
+> Cr-Commit-Position: refs/heads/main@{#1764491}
+
+(cherry picked from commit 606b29e291fe036317841418d2097bf0c3f08881)
+
+Bug: 596962132,590435429,591887553,584089838,553349383
+Change-Id: I90e79e08a5a06006a1b6a7fa7b67999ae1bf4c27
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8982936
+Reviewed-by: David A <awogbemila@chromium.org>
+Reviewed-by: Joey Arhar <jarhar@chromium.org>
+Commit-Queue: David A <awogbemila@chromium.org>
+Cr-Commit-Position: refs/branch-heads/8078@{#2762}
+Cr-Branched-From: c50edc4214d81e4f944c3415d55104a49e46d214-refs/heads/main@{#1706539}
+
+Electron adaptation notes (44-x-y): Picked the [M156] merge https://chromium-review.googlesource.com/c/chromium/src/+/8982936 of https://chromium-review.googlesource.com/c/chromium/src/+/8891735; applied cleanly.
+
+diff --git a/third_party/blink/renderer/core/paint/paint_layer_scrollable_area.cc b/third_party/blink/renderer/core/paint/paint_layer_scrollable_area.cc
+index cf6b0acd08be833de00f5d47d9285477d8af62a7..fa72343e1e7de4b13a7b9cb8333a0de5d6c9eaf9 100644
+--- a/third_party/blink/renderer/core/paint/paint_layer_scrollable_area.cc
++++ b/third_party/blink/renderer/core/paint/paint_layer_scrollable_area.cc
+@@ -77,6 +77,7 @@
+ #include "third_party/blink/renderer/core/dom/node.h"
+ #include "third_party/blink/renderer/core/dom/scroll_marker_group_pseudo_element.h"
+ #include "third_party/blink/renderer/core/dom/shadow_root.h"
++#include "third_party/blink/renderer/core/dom/tree_scope.h"
+ #include "third_party/blink/renderer/core/editing/frame_selection.h"
+ #include "third_party/blink/renderer/core/editing/markers/document_marker_controller.h"
+ #include "third_party/blink/renderer/core/frame/local_frame.h"
+@@ -3569,9 +3570,9 @@ Node* PaintLayerScrollableArea::GetSnapEventTargetAlongAxis(
+     return nullptr;
+   }
+   if (PseudoElement* pseudo_element = DynamicTo<PseudoElement>(element)) {
+-    return &pseudo_element->UltimateOriginatingElement();
++    element = &pseudo_element->UltimateOriginatingElement();
+   }
+-  return element;
++  return &EventTargetNode()->GetTreeScope().Retarget(*element);
+ }
+ 
+ Element* PaintLayerScrollableArea::GetSnappedQueryTargetAlongAxis(
+diff --git a/third_party/blink/renderer/core/paint/paint_layer_scrollable_area_test.cc b/third_party/blink/renderer/core/paint/paint_layer_scrollable_area_test.cc
+index 5c89596f4fac89bc70fc892aec8b31364fa0d0ef..d76a64de93633b7c5439838ab77a90b831864c89 100644
+--- a/third_party/blink/renderer/core/paint/paint_layer_scrollable_area_test.cc
++++ b/third_party/blink/renderer/core/paint/paint_layer_scrollable_area_test.cc
+@@ -11,6 +11,7 @@
+ #include "third_party/blink/public/common/features.h"
+ #include "third_party/blink/renderer/core/animation/scroll_timeline.h"
+ #include "third_party/blink/renderer/core/css/css_numeric_literal_value.h"
++#include "third_party/blink/renderer/core/dom/shadow_root.h"
+ #include "third_party/blink/renderer/core/event_type_names.h"
+ #include "third_party/blink/renderer/core/frame/frame_test_helpers.h"
+ #include "third_party/blink/renderer/core/frame/local_frame_view.h"
+@@ -1578,6 +1579,101 @@ TEST_P(PaintLayerScrollableAreaTest,
+                          cc::SnapAxis::kBlock));
+ }
+ 
++TEST_P(PaintLayerScrollableAreaTest,
++       SnapEventTargetRetargetsClosedShadowElement) {
++  SetBodyInnerHTML(R"HTML(
++    <style>
++      #scroller {
++        overflow: auto;
++        width: 100px;
++        height: 100px;
++        scroll-snap-type: y mandatory;
++      }
++      #spacer {
++        height: 300px;
++      }
++    </style>
++    <div id="scroller">
++      <div id="shadow-host"></div>
++      <div id="spacer"></div>
++    </div>
++  )HTML");
++
++  Element* shadow_host = GetElementById("shadow-host");
++  ShadowRoot& closed_root =
++      shadow_host->AttachShadowRootForTesting(ShadowRootMode::kClosed);
++  closed_root.SetInnerHTMLWithoutTrustedTypes(R"HTML(
++    <style>
++      #inner {
++        height: 50px;
++        scroll-snap-align: start;
++      }
++    </style>
++    <div id="inner"></div>
++  )HTML");
++  UpdateAllLifecyclePhasesForTest();
++
++  auto* area = GetLayoutBoxByElementId("scroller")->GetScrollableArea();
++  Element* inner = closed_root.getElementById(AtomicString("inner"));
++  ASSERT_TRUE(area && inner);
++  ASSERT_TRUE(area->GetSnapContainerData());
++  EXPECT_EQ(CompositorElementIdFromDOMNodeId(inner->GetDomNodeId()),
++            area->GetSnapContainerData()->GetTargetSnapAreaElementIds().y);
++  EXPECT_EQ(shadow_host, GetSnapEventTargetAlongAxis(
++                             *area, event_type_names::kScrollsnapchange,
++                             cc::SnapAxis::kBlock));
++}
++
++TEST_P(PaintLayerScrollableAreaTest,
++       SnapEventTargetDoesNotRetargetSlottedLightDomElement) {
++  SetBodyInnerHTML(R"HTML(
++    <style>
++      #slotted {
++        height: 50px;
++        scroll-snap-align: start;
++      }
++    </style>
++    <div id="slot-host">
++      <div id="slotted"></div>
++    </div>
++  )HTML");
++
++  Element* slot_host = GetElementById("slot-host");
++  ShadowRoot& slot_root =
++      slot_host->AttachShadowRootForTesting(ShadowRootMode::kClosed);
++  slot_root.SetInnerHTMLWithoutTrustedTypes(R"HTML(
++    <style>
++      #shadow-scroller {
++        overflow: auto;
++        width: 100px;
++        height: 100px;
++        scroll-snap-type: y mandatory;
++      }
++      #spacer {
++        height: 300px;
++      }
++    </style>
++    <div id="shadow-scroller">
++      <slot></slot>
++      <div id="spacer"></div>
++    </div>
++  )HTML");
++  UpdateAllLifecyclePhasesForTest();
++
++  auto* shadow_area = slot_root.getElementById(AtomicString("shadow-scroller"))
++                          ->GetLayoutBox()
++                          ->GetScrollableArea();
++  Element* slotted = GetElementById("slotted");
++  ASSERT_TRUE(shadow_area && slotted);
++  ASSERT_TRUE(shadow_area->GetSnapContainerData());
++  EXPECT_EQ(
++      CompositorElementIdFromDOMNodeId(slotted->GetDomNodeId()),
++      shadow_area->GetSnapContainerData()->GetTargetSnapAreaElementIds().y);
++  EXPECT_EQ(slotted, GetSnapEventTargetAlongAxis(
++                         *shadow_area, event_type_names::kScrollsnapchange,
++                         cc::SnapAxis::kBlock));
++}
++
+ TEST_P(PaintLayerScrollableAreaTest, RtlScrollOriginSnapping) {
+   SetBodyInnerHTML(R"HTML(
+     <style>

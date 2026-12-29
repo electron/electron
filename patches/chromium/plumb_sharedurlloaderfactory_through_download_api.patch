@@ -1,0 +1,998 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Chris Thompson <cthomp@chromium.org>
+Date: Mon, 3 Aug 2026 11:54:20 -0700
+Subject: Plumb SharedURLLoaderFactory through Download API
+
+This CL expands the Download Service and Download Manager to
+conditionally accept a custom SharedURLLoaderFactory parameter. The
+factory is plumbed through DownloadUrlParameters but no callers are
+using it yet. This sets up the infrastructure for enforcing Local
+Network Access (LNA) in Background Fetch.
+
+TAG=agy
+CONV=96c12324-004c-4da1-bec2-9436ea828a56
+
+Bug: 455486148
+Change-Id: I4f08681691bf1d5cbd05c41b3a6c9c7cd8eacc83
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8087331
+Reviewed-by: Peter Beverloo <peter@chromium.org>
+Auto-Submit: Chris Thompson <cthomp@chromium.org>
+Reviewed-by: Min Qin <qinmin@chromium.org>
+Reviewed-by: Steven Holte <holte@chromium.org>
+Reviewed-by: Joel Hockey <joelhockey@chromium.org>
+Commit-Queue: Chris Thompson <cthomp@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#1672808}
+
+Electron adaptation notes (44-x-y): Prerequisite for https://chromium-review.googlesource.com/c/chromium/src/+/8882823, which relies on DownloadDriver::ResumeWithFactory(), Client::RequiresCustomRequestParameters() and ControllerImpl::guids_with_custom_request_params_ introduced here; this branch (M152) predates it. Applied cleanly from upstream commit 8bc07492a94f923d0aa3074824fc88ef3ae9725f.
+
+diff --git a/chrome/browser/ash/plugin_vm/plugin_vm_image_download_client.cc b/chrome/browser/ash/plugin_vm/plugin_vm_image_download_client.cc
+index 7722e669063b75fdcc167343288bf419fed3d042..09849350679ac8ce32c01332ed2a74cb668597a2 100644
+--- a/chrome/browser/ash/plugin_vm/plugin_vm_image_download_client.cc
++++ b/chrome/browser/ash/plugin_vm/plugin_vm_image_download_client.cc
+@@ -138,7 +138,8 @@ void PluginVmImageDownloadClient::GetUploadData(
+     const std::string& guid,
+     download::GetUploadDataCallback callback) {
+   base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+-      FROM_HERE, base::BindOnce(std::move(callback), nullptr));
++      FROM_HERE, base::BindOnce(std::move(callback),
++                                download::DownloadRequestParameters()));
+ }
+ 
+ }  // namespace plugin_vm
+diff --git a/chrome/browser/download/deferred_client_wrapper_unittest.cc b/chrome/browser/download/deferred_client_wrapper_unittest.cc
+index 8dc78977e5e5566490ff112f936b3d9c03613d0f..2605a2480c5bcbef7d6c271ccfcb62164c66a32d 100644
+--- a/chrome/browser/download/deferred_client_wrapper_unittest.cc
++++ b/chrome/browser/download/deferred_client_wrapper_unittest.cc
+@@ -50,7 +50,7 @@ TEST_F(DeferredClientWrapperTest, Reentrancy) {
+                     uint64_t bytes_downloaded) {
+         deferred_wrapper->GetUploadData(
+             guid,
+-            base::BindOnce([](scoped_refptr<network::ResourceRequestBody>) {}));
++            base::BindOnce([](download::DownloadRequestParameters) {}));
+       });
+ 
+   deferred_wrapper_->OnDownloadUpdated("guid", 0, 0);
+diff --git a/chrome/browser/optimization_guide/prediction/prediction_model_download_client.cc b/chrome/browser/optimization_guide/prediction/prediction_model_download_client.cc
+index 5238cdea1f44bf01435bb83e92ba5c1940d5b154..7b440b6a3df1d4c8f3892261c08dc36465bb37e2 100644
+--- a/chrome/browser/optimization_guide/prediction/prediction_model_download_client.cc
++++ b/chrome/browser/optimization_guide/prediction/prediction_model_download_client.cc
+@@ -131,7 +131,8 @@ void PredictionModelDownloadClient::GetUploadData(
+     const std::string& guid,
+     download::GetUploadDataCallback callback) {
+   base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+-      FROM_HERE, base::BindOnce(std::move(callback), nullptr));
++      FROM_HERE, base::BindOnce(std::move(callback),
++                                download::DownloadRequestParameters()));
+ }
+ 
+ }  // namespace optimization_guide
+diff --git a/components/background_fetch/background_fetch_delegate_base.cc b/components/background_fetch/background_fetch_delegate_base.cc
+index e3dc34f27782945513491ebd744fde942cea7848..f5ddb593ff43a7db4df48b7c4e74853fa2cacabe 100644
+--- a/components/background_fetch/background_fetch_delegate_base.cc
++++ b/components/background_fetch/background_fetch_delegate_base.cc
+@@ -477,7 +477,8 @@ void BackgroundFetchDelegateBase::GetUploadData(
+   if (job_it == download_job_id_map_.end()) {
+     base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+         FROM_HERE,
+-        base::BindOnce(std::move(callback), /* request_body= */ nullptr));
++        base::BindOnce(std::move(callback),
++                       download::DownloadRequestParameters()));
+     return;
+   }
+ 
+@@ -487,7 +488,8 @@ void BackgroundFetchDelegateBase::GetUploadData(
+       JobDetails::RequestData::Status::kAbsent) {
+     base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+         FROM_HERE,
+-        base::BindOnce(std::move(callback), /* request_body= */ nullptr));
++        base::BindOnce(std::move(callback),
++                       download::DownloadRequestParameters()));
+     return;
+   }
+ 
+@@ -506,13 +508,13 @@ void BackgroundFetchDelegateBase::DidGetUploadData(
+     download::GetUploadDataCallback callback,
+     blink::mojom::SerializedBlobPtr blob) {
+   if (!blob || blob->uuid.empty()) {
+-    std::move(callback).Run(/* request_body= */ nullptr);
++    std::move(callback).Run(download::DownloadRequestParameters());
+     return;
+   }
+ 
+   JobDetails* job_details = GetJobDetails(job_id, /*allow_null=*/true);
+   if (!job_details) {
+-    std::move(callback).Run(/* request_body= */ nullptr);
++    std::move(callback).Run(download::DownloadRequestParameters());
+     return;
+   }
+ 
+@@ -528,7 +530,9 @@ void BackgroundFetchDelegateBase::DidGetUploadData(
+   auto request_body = base::MakeRefCounted<network::ResourceRequestBody>();
+   request_body->AppendDataPipe(std::move(data_pipe_getter_remote));
+ 
+-  std::move(callback).Run(request_body);
++  download::DownloadRequestParameters params;
++  params.post_body = std::move(request_body);
++  std::move(callback).Run(std::move(params));
+ }
+ 
+ base::WeakPtr<content::BackgroundFetchDelegate::Client>
+diff --git a/components/background_fetch/download_client.cc b/components/background_fetch/download_client.cc
+index bd040d643de7ed8f7bc38d8b0348e8c3c5b23452..ae2e099463dbe43125e97f64f5de5c64fb6a1257 100644
+--- a/components/background_fetch/download_client.cc
++++ b/components/background_fetch/download_client.cc
+@@ -148,6 +148,10 @@ void DownloadClient::GetUploadData(const std::string& guid,
+   GetDelegate()->GetUploadData(guid, std::move(callback));
+ }
+ 
++bool DownloadClient::RequiresCustomRequestParameters() const {
++  return true;
++}
++
+ BackgroundFetchDelegateBase* DownloadClient::GetDelegate() {
+   return static_cast<BackgroundFetchDelegateBase*>(
+       browser_context_->GetBackgroundFetchDelegate());
+diff --git a/components/background_fetch/download_client.h b/components/background_fetch/download_client.h
+index 5ba3f272e8f8348fb1906af980bfd095d28c9e28..f0771c282c5a4978d11d067a40c6131343e0a672 100644
+--- a/components/background_fetch/download_client.h
++++ b/components/background_fetch/download_client.h
+@@ -51,6 +51,7 @@ class DownloadClient : public download::Client {
+                                       bool force_delete) override;
+   void GetUploadData(const std::string& guid,
+                      download::GetUploadDataCallback callback) override;
++  bool RequiresCustomRequestParameters() const override;
+ 
+   raw_ptr<content::BrowserContext> browser_context_;
+ };
+diff --git a/components/download/content/internal/download_driver_impl.cc b/components/download/content/internal/download_driver_impl.cc
+index d73ac7d7be470f48f17bfef482f49ae1f5b31d4a..e941af37ebac6d08fe4c5dee8598451041649c8f 100644
+--- a/components/download/content/internal/download_driver_impl.cc
++++ b/components/download/content/internal/download_driver_impl.cc
+@@ -232,6 +232,10 @@ void DownloadDriverImpl::Start(
+   if (request_params.initiator) {
+     download_url_params->set_initiator(request_params.initiator.value());
+   }
++  if (request_params.url_loader_factory) {
++    download_url_params->set_url_loader_factory(
++        request_params.url_loader_factory->Clone());
++  }
+ 
+   download_manager_coordinator_->DownloadUrl(std::move(download_url_params));
+ }
+@@ -269,12 +273,18 @@ void DownloadDriverImpl::Pause(const std::string& guid) {
+     item->Pause();
+ }
+ 
+-void DownloadDriverImpl::Resume(const std::string& guid) {
++void DownloadDriverImpl::ResumeWithFactory(
++    const std::string& guid,
++    scoped_refptr<network::SharedURLLoaderFactory> factory) {
+   if (!download_manager_coordinator_)
+     return;
+   DownloadItem* item = download_manager_coordinator_->GetDownloadByGuid(guid);
+-  if (item)
++  if (item) {
++    if (factory) {
++      item->SetURLLoaderFactory(std::move(factory));
++    }
+     item->Resume(true);
++  }
+ }
+ 
+ std::optional<DriverEntry> DownloadDriverImpl::Find(const std::string& guid) {
+diff --git a/components/download/content/internal/download_driver_impl.h b/components/download/content/internal/download_driver_impl.h
+index 8d0be50dcc9560bbaf8ae79ccafbbb7c28b24bdd..9e8f11ac77df9cfa8ae7f0466414ec37ef8c4e3a 100644
+--- a/components/download/content/internal/download_driver_impl.h
++++ b/components/download/content/internal/download_driver_impl.h
+@@ -53,7 +53,9 @@ class DownloadDriverImpl : public DownloadDriver,
+       const net::NetworkTrafficAnnotationTag& traffic_annotation) override;
+   void Remove(const std::string& guid, bool remove_file) override;
+   void Pause(const std::string& guid) override;
+-  void Resume(const std::string& guid) override;
++  void ResumeWithFactory(
++      const std::string& guid,
++      scoped_refptr<network::SharedURLLoaderFactory> factory) override;
+   std::optional<DriverEntry> Find(const std::string& guid) override;
+   std::set<std::string> GetActiveDownloads() override;
+   size_t EstimateMemoryUsage() const override;
+diff --git a/components/download/internal/background_service/controller_impl.cc b/components/download/internal/background_service/controller_impl.cc
+index 03a540f9391e6bd402a046de47c9cc79bbe55632..697f597f0adf4f76a9efbe241b1316eee269405c 100644
+--- a/components/download/internal/background_service/controller_impl.cc
++++ b/components/download/internal/background_service/controller_impl.cc
+@@ -52,11 +52,10 @@ void TransitTo(Entry* entry, Entry::State new_state, Model* model) {
+ }
+ 
+ // Helper function to post the callback once again before starting a download.
+-void RunOnDownloadReadyToStart(
+-    GetUploadDataCallback callback,
+-    scoped_refptr<network::ResourceRequestBody> post_body) {
++void RunOnDownloadReadyToStart(GetUploadDataCallback callback,
++                               DownloadRequestParameters params) {
+   base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+-      FROM_HERE, base::BindOnce(std::move(callback), post_body));
++      FROM_HERE, base::BindOnce(std::move(callback), std::move(params)));
+ }
+ 
+ // Helper function to move from a CompletionType to a Client::FailureReason.
+@@ -417,6 +416,7 @@ void ControllerImpl::RemoveCleanupEligibleDownloads() {
+ 
+   for (auto* entry : entries_to_remove) {
+     DCHECK_EQ(Entry::State::COMPLETE, entry->state);
++    guids_with_custom_request_params_.erase(entry->guid);
+     model_->Remove(entry->guid);
+   }
+ }
+@@ -802,6 +802,7 @@ void ControllerImpl::CancelOrphanedRequests() {
+ 
+   for (const auto& guid : guids_to_remove) {
+     driver_->Remove(guid, false);
++    guids_with_custom_request_params_.erase(guid);
+     model_->Remove(guid);
+   }
+ 
+@@ -1034,14 +1035,19 @@ void ControllerImpl::UpdateDriverState(Entry* entry) {
+       }
+     }
+ 
+-    if (driver_entry.has_value()) {
+-      // For uploads, we should never call resume unless it is already in
+-      // progress, since we have to re-supply the upload data from client.
+-      DCHECK(!entry->has_upload_data ||
+-             driver_entry->state == DriverEntry::State::IN_PROGRESS);
++    download::Client* client = clients_->GetClient(entry->client);
++    bool requires_custom_params =
++        (entry->has_upload_data ||
++         (client && client->RequiresCustomRequestParameters())) &&
++        !guids_with_custom_request_params_.contains(entry->guid);
+ 
++    if (driver_entry.has_value() && !requires_custom_params) {
+       driver_->Resume(entry->guid);
+     } else {
++      if (driver_entry.has_value() && entry->has_upload_data) {
++        // HTTP POST requests cannot be resumed, they must be restarted.
++        driver_->Remove(entry->guid, /*remove_file=*/false);
++      }
+       stats::LogEntryEvent(stats::DownloadEvent::START);
+       PrepareToStartDownload(entry);
+     }
+@@ -1072,22 +1078,35 @@ void ControllerImpl::PrepareToStartDownload(Entry* entry) {
+       config_->pending_upload_timeout_delay);
+ }
+ 
+-void ControllerImpl::OnDownloadReadyToStart(
+-    const std::string& guid,
+-    scoped_refptr<network::ResourceRequestBody> post_body) {
++void ControllerImpl::OnDownloadReadyToStart(const std::string& guid,
++                                            DownloadRequestParameters params) {
+   DCHECK(pending_uploads_.find(guid) != pending_uploads_.end());
+   pending_uploads_.erase(guid);
++  guids_with_custom_request_params_.insert(guid);
+ 
+   auto* entry = model_->Get(guid);
+   if (!entry) {
+     return;
+   }
+ 
+-  if (post_body) {
++  if (params.post_body) {
+     entry->has_upload_data = true;
+     model_->Update(*entry);
+   }
+ 
++  if (params.url_loader_factory) {
++    entry->request_params.url_loader_factory =
++        std::move(params.url_loader_factory);
++  }
++
++  if (params.initiator) {
++    entry->request_params.initiator = std::move(params.initiator);
++  }
++
++  if (params.isolation_info) {
++    entry->request_params.isolation_info = std::move(params.isolation_info);
++  }
++
+   auto blockage_status = IsDownloadBlocked(entry);
+   if (blockage_status.IsBlocked()) {
+     stats::LogDownloadPauseReason(blockage_status,
+@@ -1097,12 +1116,14 @@ void ControllerImpl::OnDownloadReadyToStart(
+ 
+   auto driver_entry = driver_->Find(guid);
+   if (driver_entry.has_value()) {
+-    DVLOG(1) << "Download already exists.";
++    DVLOG(1) << "Download already exists. Resuming.";
++    driver_->ResumeWithFactory(entry->guid,
++                               entry->request_params.url_loader_factory);
+     return;
+   }
+ 
+   driver_->Start(entry->request_params, entry->guid, entry->target_file_path,
+-                 post_body,
++                 params.post_body,
+                  net::NetworkTrafficAnnotationTag(entry->traffic_annotation));
+ }
+ 
+@@ -1174,6 +1195,7 @@ void ControllerImpl::HandleStartDownloadResponse(
+   if (result != DownloadParams::StartResult::ACCEPTED &&
+       result != DownloadParams::StartResult::UNEXPECTED_GUID &&
+       model_->Get(guid) != nullptr) {
++    guids_with_custom_request_params_.erase(guid);
+     model_->Remove(guid);
+   }
+ 
+@@ -1239,6 +1261,7 @@ void ControllerImpl::HandleCompleteDownload(CompletionType type,
+     // TODO(dtrainor): Handle the case where we crash before the model write
+     // happens and we have no driver entry.
+     driver_->Remove(entry->guid, false);
++    guids_with_custom_request_params_.erase(guid);
+     model_->Remove(guid);
+   }
+ 
+diff --git a/components/download/internal/background_service/controller_impl.h b/components/download/internal/background_service/controller_impl.h
+index a62f92b6602a99d43fd76717b7f4b34196f3de92..0056defd4e9806dd2caa924b5fab74245d7b17f8 100644
+--- a/components/download/internal/background_service/controller_impl.h
++++ b/components/download/internal/background_service/controller_impl.h
+@@ -222,9 +222,8 @@ class ControllerImpl : public Controller,
+ 
+   void HandleExternalDownload(const std::string& guid, bool active);
+   void PrepareToStartDownload(Entry* entry);
+-  void OnDownloadReadyToStart(
+-      const std::string& guid,
+-      scoped_refptr<network::ResourceRequestBody> post_body);
++  void OnDownloadReadyToStart(const std::string& guid,
++                              DownloadRequestParameters params);
+ 
+   // Postable methods meant to just be pass throughs to Client APIs.  This is
+   // meant to help prevent reentrancy.
+@@ -282,6 +281,7 @@ class ControllerImpl : public Controller,
+   StartupStatus startup_status_;
+   std::set<std::string> externally_active_downloads_;
+   std::set<std::string> pending_uploads_;
++  std::set<std::string> guids_with_custom_request_params_;
+   std::map<std::string, DownloadParams::StartCallback> start_callbacks_;
+   std::map<DownloadTaskType, TaskFinishedCallback> task_finished_callbacks_;
+   base::CancelableOnceClosure cancel_downloads_callback_;
+diff --git a/components/download/internal/background_service/controller_impl_unittest.cc b/components/download/internal/background_service/controller_impl_unittest.cc
+index e1e978f4be81e1dbaddbb4592d3a5f91624201e7..e935c9f0ba50da529986ee262cc5879030422fc7 100644
+--- a/components/download/internal/background_service/controller_impl_unittest.cc
++++ b/components/download/internal/background_service/controller_impl_unittest.cc
+@@ -5,6 +5,7 @@
+ #include "components/download/internal/background_service/controller_impl.h"
+ 
+ #include <stdint.h>
++
+ #include <algorithm>
+ #include <memory>
+ #include <utility>
+@@ -90,11 +91,11 @@ class UploadClient : public test::MockClient {
+ 
+ void UploadClient::GetUploadData(const std::string& guid,
+                                  GetUploadDataCallback callback) {
+-  scoped_refptr<network::ResourceRequestBody> post_body =
+-      new network::ResourceRequestBody();
++  DownloadRequestParameters params;
++  params.post_body = base::MakeRefCounted<network::ResourceRequestBody>();
+   unsigned int delay = upload_response_delay_[guid];
+   base::SingleThreadTaskRunner::GetCurrentDefault()->PostDelayedTask(
+-      FROM_HERE, base::BindOnce(std::move(callback), post_body),
++      FROM_HERE, base::BindOnce(std::move(callback), std::move(params)),
+       base::Seconds(delay));
+ }
+ 
+diff --git a/components/download/internal/background_service/debugging_client.cc b/components/download/internal/background_service/debugging_client.cc
+index 9fec364dc33c418c4d9ce2217d01a3ff11dde3f0..e0429f7d57b19c9e15af10d592bad8075df569f6 100644
+--- a/components/download/internal/background_service/debugging_client.cc
++++ b/components/download/internal/background_service/debugging_client.cc
+@@ -45,7 +45,8 @@ bool DebuggingClient::CanServiceRemoveDownloadedFile(const std::string& guid,
+ void DebuggingClient::GetUploadData(const std::string& guid,
+                                     GetUploadDataCallback callback) {
+   base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+-      FROM_HERE, base::BindOnce(std::move(callback), nullptr));
++      FROM_HERE,
++      base::BindOnce(std::move(callback), DownloadRequestParameters()));
+ }
+ 
+ }  // namespace download
+diff --git a/components/download/internal/background_service/download_driver.h b/components/download/internal/background_service/download_driver.h
+index 2c78f0980075459a520899bd825cc9c179094e6c..2dd84d7ba1cd2a0dec44317635facccbc80f5709 100644
+--- a/components/download/internal/background_service/download_driver.h
++++ b/components/download/internal/background_service/download_driver.h
+@@ -13,6 +13,7 @@
+ 
+ #include "components/download/internal/background_service/driver_entry.h"
+ #include "net/traffic_annotation/network_traffic_annotation.h"
++#include "services/network/public/cpp/shared_url_loader_factory.h"
+ 
+ namespace base {
+ class FilePath;
+@@ -107,7 +108,14 @@ class DownloadDriver {
+   virtual void Pause(const std::string& guid) = 0;
+ 
+   // Resumes the download
+-  virtual void Resume(const std::string& guid) = 0;
++  void Resume(const std::string& guid) { ResumeWithFactory(guid, nullptr); }
++
++  // Resumes a paused/interrupted download while providing a brand new
++  // URLLoaderFactory. Used by clients that need to repopulate the factory
++  // during repreparation.
++  virtual void ResumeWithFactory(
++      const std::string& guid,
++      scoped_refptr<network::SharedURLLoaderFactory> factory) = 0;
+ 
+   // Finds a download record from low level download library.
+   virtual std::optional<DriverEntry> Find(const std::string& guid) = 0;
+diff --git a/components/download/internal/background_service/in_memory_download.cc b/components/download/internal/background_service/in_memory_download.cc
+index b5d7eebe994b0b65d8cc8ea0077b0d69b068edec..3bd11ee31de6032a46afe80c050e11f30309e3f8 100644
+--- a/components/download/internal/background_service/in_memory_download.cc
++++ b/components/download/internal/background_service/in_memory_download.cc
+@@ -56,9 +56,17 @@ InMemoryDownloadImpl::~InMemoryDownloadImpl() {
+ void InMemoryDownloadImpl::Start() {
+   DCHECK(state_ == State::INITIAL) << "Only call Start() for new download.";
+   state_ = State::RETRIEVE_URL_LOADER_FACTIORY;
+-  delegate_->RetrievedURLLoaderFactory(
+-      base::BindOnce(&InMemoryDownloadImpl::OnRetrievedURLLoaderFactory,
+-                     weak_ptr_factory_.GetWeakPtr()));
++  if (request_params_.url_loader_factory) {
++    base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
++        FROM_HERE,
++        base::BindOnce(&InMemoryDownloadImpl::OnRetrievedURLLoaderFactory,
++                       weak_ptr_factory_.GetWeakPtr(),
++                       request_params_.url_loader_factory));
++  } else {
++    delegate_->RetrievedURLLoaderFactory(
++        base::BindOnce(&InMemoryDownloadImpl::OnRetrievedURLLoaderFactory,
++                       weak_ptr_factory_.GetWeakPtr()));
++  }
+ }
+ 
+ void InMemoryDownloadImpl::OnRetrievedURLLoaderFactory(
+diff --git a/components/download/internal/background_service/in_memory_download_driver.cc b/components/download/internal/background_service/in_memory_download_driver.cc
+index f5ced89168fa136c977bef8adddbd04a46ec8d64..d0725e9db0f69967cc22ecd7adc6d94788f2b669 100644
+--- a/components/download/internal/background_service/in_memory_download_driver.cc
++++ b/components/download/internal/background_service/in_memory_download_driver.cc
+@@ -142,7 +142,9 @@ void InMemoryDownloadDriver::Pause(const std::string& guid) {
+   }
+ }
+ 
+-void InMemoryDownloadDriver::Resume(const std::string& guid) {
++void InMemoryDownloadDriver::ResumeWithFactory(
++    const std::string& guid,
++    scoped_refptr<network::SharedURLLoaderFactory> factory) {
+   auto it = downloads_.find(guid);
+   if (it != downloads_.end()) {
+     it->second->Resume();
+diff --git a/components/download/internal/background_service/in_memory_download_driver.h b/components/download/internal/background_service/in_memory_download_driver.h
+index d7ac84b1c2b0cc0a08c28204e43720ea12023d6d..63c98d5c330f0d00b8f7d060bc981ee015cf10d3 100644
+--- a/components/download/internal/background_service/in_memory_download_driver.h
++++ b/components/download/internal/background_service/in_memory_download_driver.h
+@@ -69,7 +69,9 @@ class InMemoryDownloadDriver : public DownloadDriver,
+       const net::NetworkTrafficAnnotationTag& traffic_annotation) override;
+   void Remove(const std::string& guid, bool remove_file) override;
+   void Pause(const std::string& guid) override;
+-  void Resume(const std::string& guid) override;
++  void ResumeWithFactory(
++      const std::string& guid,
++      scoped_refptr<network::SharedURLLoaderFactory> factory) override;
+   std::optional<DriverEntry> Find(const std::string& guid) override;
+   std::set<std::string> GetActiveDownloads() override;
+   size_t EstimateMemoryUsage() const override;
+diff --git a/components/download/internal/background_service/test/test_download_driver.cc b/components/download/internal/background_service/test/test_download_driver.cc
+index ca39026f55bee4191c93dbaad3657eadf0bfe302..c4802faa62de28310d70cae14014e5d7f5f3c28c 100644
+--- a/components/download/internal/background_service/test/test_download_driver.cc
++++ b/components/download/internal/background_service/test/test_download_driver.cc
+@@ -101,7 +101,9 @@ void TestDownloadDriver::Pause(const std::string& guid) {
+   it->second.paused = true;
+ }
+ 
+-void TestDownloadDriver::Resume(const std::string& guid) {
++void TestDownloadDriver::ResumeWithFactory(
++    const std::string& guid,
++    scoped_refptr<network::SharedURLLoaderFactory> factory) {
+   auto it = entries_.find(guid);
+   if (it == entries_.end())
+     return;
+diff --git a/components/download/internal/background_service/test/test_download_driver.h b/components/download/internal/background_service/test/test_download_driver.h
+index c887624d5a68e7f55b69714dbc020f6de27cb33a..8854d491ab2daf97a5b3e8c17af977e54879c45f 100644
+--- a/components/download/internal/background_service/test/test_download_driver.h
++++ b/components/download/internal/background_service/test/test_download_driver.h
+@@ -50,7 +50,9 @@ class TestDownloadDriver : public DownloadDriver {
+       const net::NetworkTrafficAnnotationTag& traffic_annotation) override;
+   void Remove(const std::string& guid, bool remove_file) override;
+   void Pause(const std::string& guid) override;
+-  void Resume(const std::string& guid) override;
++  void ResumeWithFactory(
++      const std::string& guid,
++      scoped_refptr<network::SharedURLLoaderFactory> factory) override;
+   std::optional<DriverEntry> Find(const std::string& guid) override;
+   std::set<std::string> GetActiveDownloads() override;
+   size_t EstimateMemoryUsage() const override;
+diff --git a/components/download/internal/common/download_item_impl.cc b/components/download/internal/common/download_item_impl.cc
+index 4b6015cc2d57d84eee0725499ed9218175b4dbc0..3568aaca8ad3b60bdb30de660d5f6ab6fb2c0ced 100644
+--- a/components/download/internal/common/download_item_impl.cc
++++ b/components/download/internal/common/download_item_impl.cc
+@@ -67,6 +67,7 @@
+ #include "net/traffic_annotation/network_traffic_annotation.h"
+ #include "net/url_request/referrer_policy.h"
+ #include "services/metrics/public/cpp/ukm_source_id.h"
++#include "services/network/public/cpp/shared_url_loader_factory.h"
+ #include "third_party/perfetto/include/perfetto/tracing/track.h"
+ 
+ #if BUILDFLAG(IS_ANDROID)
+@@ -938,6 +939,11 @@ const std::vector<GURL>& DownloadItemImpl::GetUrlChain() const {
+   return request_info_.url_chain;
+ }
+ 
++void DownloadItemImpl::SetURLLoaderFactory(
++    scoped_refptr<network::SharedURLLoaderFactory> url_loader_factory) {
++  url_loader_factory_ = std::move(url_loader_factory);
++}
++
+ const GURL& DownloadItemImpl::GetOriginalUrl() const {
+   // Be careful about taking the front() of possibly-empty vectors!
+   // http://crbug.com/190096
+@@ -2657,6 +2663,10 @@ void DownloadItemImpl::ResumeInterruptedDownload(
+   download_params->set_hash_of_partial_file(GetHash());
+   download_params->set_hash_state(std::move(hash_state_));
+   download_params->set_guid(guid_);
++
++  if (url_loader_factory_) {
++    download_params->set_url_loader_factory(url_loader_factory_->Clone());
++  }
+   if (!HasStrongValidators() &&
+       base::FeatureList::IsEnabled(
+           features::kAllowDownloadResumptionWithoutStrongValidators)) {
+diff --git a/components/download/internal/common/in_progress_download_manager.cc b/components/download/internal/common/in_progress_download_manager.cc
+index 9939196c631375c9d7134a11e518928f7ab1be41..3c9d80281bd4af23fe504d223ec1dc14dfe624c7 100644
+--- a/components/download/internal/common/in_progress_download_manager.cc
++++ b/components/download/internal/common/in_progress_download_manager.cc
+@@ -277,8 +277,11 @@ void InProgressDownloadManager::DownloadUrl(
+       params->download_source());
+ 
+   // Start the new download, the download should be saved to the file path
+-  // specifcied in the |params|.
+-  BeginDownload(std::move(params), url_loader_factory_->Clone(),
++  // specified in the |params|.
++  std::unique_ptr<network::PendingSharedURLLoaderFactory> factory =
++      params->url_loader_factory() ? params->take_url_loader_factory()
++                                   : url_loader_factory_->Clone();
++  BeginDownload(std::move(params), std::move(factory),
+                 true /* is_new_download */,
+                 std::string() /* serialized_embedder_download_data */,
+                 GURL() /* tab_url */, GURL() /* tab_referral_url */);
+@@ -288,7 +291,7 @@ bool InProgressDownloadManager::CanDownload(DownloadUrlParameters* params) {
+   if (!params->is_transient())
+     return false;
+ 
+-  if (!url_loader_factory_)
++  if (!url_loader_factory_ && !params->url_loader_factory())
+     return false;
+ 
+   if (params->require_safety_checks())
+@@ -463,7 +466,7 @@ void InProgressDownloadManager::DetermineDownloadTarget(
+ void InProgressDownloadManager::ResumeInterruptedDownload(
+     std::unique_ptr<DownloadUrlParameters> params,
+     const std::string& serialized_embedder_download_data) {
+-  if (!url_loader_factory_)
++  if (!url_loader_factory_ && !params->url_loader_factory())
+     return;
+ 
+   // If the original response came from a Service Worker, the bytes on disk
+@@ -479,7 +482,11 @@ void InProgressDownloadManager::ResumeInterruptedDownload(
+     return;
+   }
+ 
+-  BeginDownload(std::move(params), url_loader_factory_->Clone(), false,
++  std::unique_ptr<network::PendingSharedURLLoaderFactory> factory =
++      params->url_loader_factory() ? params->take_url_loader_factory()
++                                   : url_loader_factory_->Clone();
++
++  BeginDownload(std::move(params), std::move(factory), false,
+                 serialized_embedder_download_data, GURL(), GURL());
+ }
+ 
+diff --git a/components/download/public/background_service/BUILD.gn b/components/download/public/background_service/BUILD.gn
+index f5b1cb64a876718afde6f5c8a880c043fc4db7fd..79c54d3cd2bc9a1796ca5f98d7ed3cf54a8aa5f3 100644
+--- a/components/download/public/background_service/BUILD.gn
++++ b/components/download/public/background_service/BUILD.gn
+@@ -41,6 +41,8 @@ component("public") {
+   deps = [
+     "//build:blink_buildflags",
+     "//components/keyed_service/core",
++    "//services/network/public/cpp",
++    "//services/network/public/cpp:cpp_base",
+     "//services/network/public/mojom:url_loader_base",
+   ]
+ 
+diff --git a/components/download/public/background_service/client.cc b/components/download/public/background_service/client.cc
+index 6540443c050c43d3e71aac42043b0a8ab15372d7..885ba501964130e8610e17d53aaf508f3706ec91 100644
+--- a/components/download/public/background_service/client.cc
++++ b/components/download/public/background_service/client.cc
+@@ -3,9 +3,21 @@
+ // found in the LICENSE file.
+ 
+ #include "components/download/public/background_service/client.h"
++#include "services/network/public/cpp/resource_request_body.h"
++#include "services/network/public/cpp/shared_url_loader_factory.h"
+ 
+ namespace download {
+ 
++DownloadRequestParameters::DownloadRequestParameters() = default;
++
++DownloadRequestParameters::~DownloadRequestParameters() = default;
++
++DownloadRequestParameters::DownloadRequestParameters(
++    DownloadRequestParameters&& other) = default;
++
++DownloadRequestParameters& DownloadRequestParameters::operator=(
++    DownloadRequestParameters&& other) = default;
++
+ void Client::OnDownloadStarted(
+     const std::string& guid,
+     const std::vector<GURL>& url_chain,
+@@ -19,4 +31,8 @@ void Client::OnDownloadFailed(const std::string& guid,
+                               const download::CompletionInfo& completion_info,
+                               download::Client::FailureReason reason) {}
+ 
++bool Client::RequiresCustomRequestParameters() const {
++  return false;
++}
++
+ }  // namespace download
+diff --git a/components/download/public/background_service/client.h b/components/download/public/background_service/client.h
+index a509f6411514b4033f770508b8b37b06d96f7dae..943d8d97d70c30c3b1dced2db416e735664cfb39 100644
+--- a/components/download/public/background_service/client.h
++++ b/components/download/public/background_service/client.h
+@@ -5,16 +5,21 @@
+ #ifndef COMPONENTS_DOWNLOAD_PUBLIC_BACKGROUND_SERVICE_CLIENT_H_
+ #define COMPONENTS_DOWNLOAD_PUBLIC_BACKGROUND_SERVICE_CLIENT_H_
+ 
++#include <optional>
+ #include <string>
+ #include <vector>
+ 
+ #include "base/component_export.h"
+ #include "base/functional/callback.h"
++#include "base/memory/scoped_refptr.h"
++#include "net/base/isolation_info.h"
+ #include "net/http/http_response_headers.h"
+ #include "url/gurl.h"
++#include "url/origin.h"
+ 
+ namespace network {
+ class ResourceRequestBody;
++class SharedURLLoaderFactory;
+ }  // namespace network
+ 
+ namespace download {
+@@ -22,8 +27,33 @@ namespace download {
+ struct CompletionInfo;
+ struct DownloadMetaData;
+ 
++// Contains request parameters that are not persisted and need to be re-provided
++// by the client when a download is resumed after a restart.
++struct COMPONENT_EXPORT(COMPONENTS_DOWNLOAD_PUBLIC_BACKGROUND_SERVICE)
++    DownloadRequestParameters {
++  DownloadRequestParameters();
++  ~DownloadRequestParameters();
++  DownloadRequestParameters(const DownloadRequestParameters&) = delete;
++  DownloadRequestParameters& operator=(const DownloadRequestParameters&) = delete;
++  DownloadRequestParameters(DownloadRequestParameters&& other);
++  DownloadRequestParameters& operator=(DownloadRequestParameters&& other);
++
++  // The request body to use for the download.
++  scoped_refptr<network::ResourceRequestBody> post_body;
++
++  // The custom URLLoaderFactory to use for the request.
++  scoped_refptr<network::SharedURLLoaderFactory> url_loader_factory;
++
++  // The initiator of the request.
++  std::optional<url::Origin> initiator;
++
++  // The IsolationInfo to use for the request.
++  std::optional<net::IsolationInfo> isolation_info;
++};
++
++// TODO(crbug.com/455486148): Rename to GetRequestParametersCallback.
+ using GetUploadDataCallback =
+-    base::OnceCallback<void(scoped_refptr<network::ResourceRequestBody>)>;
++    base::OnceCallback<void(DownloadRequestParameters)>;
+ 
+ // The Client interface required by any feature that wants to start a download
+ // through the DownloadService.  Should be registered immediately at startup
+@@ -126,6 +156,10 @@ class COMPONENT_EXPORT(COMPONENTS_DOWNLOAD_PUBLIC_BACKGROUND_SERVICE) Client {
+   // on iOS.
+   virtual void GetUploadData(const std::string& guid,
+                              GetUploadDataCallback callback) = 0;
++
++  // Called by the service to ask whether the client needs to repopulate request
++  // parameters (e.g. re-providing URLLoaderFactory) upon a restart.
++  virtual bool RequiresCustomRequestParameters() const;
+ };
+ 
+ }  // namespace download
+diff --git a/components/download/public/background_service/download_params.cc b/components/download/public/background_service/download_params.cc
+index bcdf6846eb38173405229a34aa2d9bf385b0f5dc..0476c522b21c6f2f60d58d9db56031bc8d0b9202 100644
+--- a/components/download/public/background_service/download_params.cc
++++ b/components/download/public/background_service/download_params.cc
+@@ -6,6 +6,8 @@
+ 
+ #include "components/download/public/background_service/clients.h"
+ 
++#include "services/network/public/cpp/shared_url_loader_factory.h"
++
+ namespace download {
+ 
+ SchedulingParams::SchedulingParams()
+@@ -27,6 +29,9 @@ RequestParams::RequestParams()
+       credentials_mode(::network::mojom::CredentialsMode::kInclude) {}
+ 
+ RequestParams::RequestParams(const RequestParams& other) = default;
++RequestParams& RequestParams::operator=(const RequestParams& other) = default;
++RequestParams::RequestParams(RequestParams&& other) = default;
++RequestParams& RequestParams::operator=(RequestParams&& other) = default;
+ RequestParams::~RequestParams() = default;
+ 
+ DownloadParams::DownloadParams() : client(DownloadClient::INVALID) {}
+diff --git a/components/download/public/background_service/download_params.h b/components/download/public/background_service/download_params.h
+index 5277fcc56a233b836b3cd9f4cc4fd115937b22d9..5f1a682f68e172699c1c1acac362c112acc35d7e 100644
+--- a/components/download/public/background_service/download_params.h
++++ b/components/download/public/background_service/download_params.h
+@@ -20,6 +20,10 @@
+ #include "url/gurl.h"
+ #include "url/origin.h"
+ 
++namespace network {
++class SharedURLLoaderFactory;
++}  // namespace network
++
+ namespace download {
+ 
+ // The parameters describing when to run a download.  This allows the caller to
+@@ -107,6 +111,9 @@ struct COMPONENT_EXPORT(COMPONENTS_DOWNLOAD_PUBLIC_BACKGROUND_SERVICE)
+  public:
+   RequestParams();
+   RequestParams(const RequestParams& other);
++  RequestParams& operator=(const RequestParams& other);
++  RequestParams(RequestParams&& other);
++  RequestParams& operator=(RequestParams&& other);
+   ~RequestParams();
+ 
+   GURL url;
+@@ -143,6 +150,10 @@ struct COMPONENT_EXPORT(COMPONENTS_DOWNLOAD_PUBLIC_BACKGROUND_SERVICE)
+   // See |request_initiator| in url_request.mojom for a more detailed
+   // explanation.
+   std::optional<url::Origin> initiator;
++
++  // The custom URLLoaderFactory to use for the request. If null, a default
++  // URLLoaderFactory will be used.
++  scoped_refptr<network::SharedURLLoaderFactory> url_loader_factory;
+ };
+ 
+ // The parameters that describe a download request made to the DownloadService.
+diff --git a/components/download/public/background_service/test/empty_client.cc b/components/download/public/background_service/test/empty_client.cc
+index ab4d448611975bd4600e0e3d0038bb2c53b74dbb..71a3a242317bea0f4b811e5bc42853985b35d34a 100644
+--- a/components/download/public/background_service/test/empty_client.cc
++++ b/components/download/public/background_service/test/empty_client.cc
+@@ -40,7 +40,8 @@ bool EmptyClient::CanServiceRemoveDownloadedFile(const std::string& guid,
+ void EmptyClient::GetUploadData(const std::string& guid,
+                                 GetUploadDataCallback callback) {
+   base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+-      FROM_HERE, base::BindOnce(std::move(callback), nullptr));
++      FROM_HERE,
++      base::BindOnce(std::move(callback), DownloadRequestParameters()));
+ }
+ 
+ }  // namespace test
+diff --git a/components/download/public/background_service/test/mock_client.cc b/components/download/public/background_service/test/mock_client.cc
+index cdb131e9af4f509711278b6efcca759558357f8a..e71e99a26631d994a41058db64057363c8d38c99 100644
+--- a/components/download/public/background_service/test/mock_client.cc
++++ b/components/download/public/background_service/test/mock_client.cc
+@@ -17,7 +17,8 @@ MockClient::~MockClient() = default;
+ void MockClient::GetUploadData(const std::string& guid,
+                                GetUploadDataCallback callback) {
+   base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+-      FROM_HERE, base::BindOnce(std::move(callback), nullptr));
++      FROM_HERE,
++      base::BindOnce(std::move(callback), DownloadRequestParameters()));
+ }
+ 
+ }  // namespace test
+diff --git a/components/download/public/common/download_item.cc b/components/download/public/common/download_item.cc
+index fc81a52c1bba53e774ddf24da482a2f4d10fa88f..540af6e4efe1fc5ce2c45a4b224033729b077307 100644
+--- a/components/download/public/common/download_item.cc
++++ b/components/download/public/common/download_item.cc
+@@ -4,6 +4,8 @@
+ 
+ #include "components/download/public/common/download_item.h"
+ 
++#include "services/network/public/cpp/shared_url_loader_factory.h"
++
+ #include "base/check.h"
+ #include "base/notreached.h"
+ 
+@@ -21,4 +23,8 @@ void DownloadItem::SetDownloadUrlForTesting(const GURL& url) {
+   NOTREACHED();
+ }
+ 
++void DownloadItem::SetURLLoaderFactory(
++    scoped_refptr<network::SharedURLLoaderFactory> url_loader_factory) {}
++
++
+ }  // namespace download
+diff --git a/components/download/public/common/download_item.h b/components/download/public/common/download_item.h
+index b147d97f3ac014ec8dbe3d65caa791b7e5147b7e..8e4839c47334eb09f21f027729e0e1516c8a16a6 100644
+--- a/components/download/public/common/download_item.h
++++ b/components/download/public/common/download_item.h
+@@ -49,6 +49,10 @@ namespace net {
+ class HttpResponseHeaders;
+ }
+ 
++namespace network {
++class SharedURLLoaderFactory;
++}  // namespace network
++
+ namespace download {
+ class DownloadFile;
+ class DownloadItemRenameHandler;
+@@ -290,6 +294,9 @@ class COMPONENTS_DOWNLOAD_EXPORT DownloadItem : public base::SupportsUserData {
+   // URL at index i+1.
+   virtual const std::vector<GURL>& GetUrlChain() const = 0;
+ 
++  virtual void SetURLLoaderFactory(
++      scoped_refptr<network::SharedURLLoaderFactory> url_loader_factory);
++
+   // The URL that the download request originally attempted to fetch. This may
+   // differ from GetURL() if there were redirects. The return value from this
+   // accessor is the same as the head of GetUrlChain().
+diff --git a/components/download/public/common/download_item_impl.h b/components/download/public/common/download_item_impl.h
+index b095317ad4d7022671f06d67c8ce281372d879c7..046f9a73322d3902df146bf9e6051eedd57cbb7b 100644
+--- a/components/download/public/common/download_item_impl.h
++++ b/components/download/public/common/download_item_impl.h
+@@ -287,6 +287,9 @@ class COMPONENTS_DOWNLOAD_EXPORT DownloadItemImpl
+   int32_t GetAutoResumeCount() const override;
+   const GURL& GetURL() const override;
+   const std::vector<GURL>& GetUrlChain() const override;
++  void SetURLLoaderFactory(
++      scoped_refptr<network::SharedURLLoaderFactory> url_loader_factory)
++      override;
+   const GURL& GetOriginalUrl() const override;
+   const GURL& GetReferrerUrl() const override;
+   const std::string& GetSerializedEmbedderDownloadData() const override;
+@@ -925,6 +928,8 @@ class COMPONENTS_DOWNLOAD_EXPORT DownloadItemImpl
+ 
+   THREAD_CHECKER(thread_checker_);
+ 
++  scoped_refptr<network::SharedURLLoaderFactory> url_loader_factory_;
++
+   base::WeakPtrFactory<DownloadItemImpl> weak_ptr_factory_{this};
+ };
+ 
+diff --git a/components/download/public/common/download_url_parameters.cc b/components/download/public/common/download_url_parameters.cc
+index e8de3917b53f383d205cfad0a538891421936a0d..b6f641671f0ac292d34e4871164a60d0e820df87 100644
+--- a/components/download/public/common/download_url_parameters.cc
++++ b/components/download/public/common/download_url_parameters.cc
+@@ -4,6 +4,8 @@
+ 
+ #include "components/download/public/common/download_url_parameters.h"
+ 
++#include "services/network/public/cpp/shared_url_loader_factory.h"
++
+ #include "base/types/pass_key.h"
+ 
+ namespace download {
+@@ -57,4 +59,15 @@ DownloadUrlParameters::DownloadUrlParameters(
+ 
+ DownloadUrlParameters::~DownloadUrlParameters() = default;
+ 
++void DownloadUrlParameters::set_url_loader_factory(
++    std::unique_ptr<network::PendingSharedURLLoaderFactory>
++        url_loader_factory) {
++  url_loader_factory_ = std::move(url_loader_factory);
++}
++
++std::unique_ptr<network::PendingSharedURLLoaderFactory>
++DownloadUrlParameters::take_url_loader_factory() {
++  return std::move(url_loader_factory_);
++}
++
+ }  // namespace download
+diff --git a/components/download/public/common/download_url_parameters.h b/components/download/public/common/download_url_parameters.h
+index fdf975c989517311db4123c45a5d3d56412807be..5afeb01a628f5177547293a7794ca274278f7d53 100644
+--- a/components/download/public/common/download_url_parameters.h
++++ b/components/download/public/common/download_url_parameters.h
+@@ -35,6 +35,10 @@ namespace content {
+ class RenderFrameHostImpl;
+ }  // namespace content
+ 
++namespace network {
++class PendingSharedURLLoaderFactory;
++}  // namespace network
++
+ namespace download {
+ 
+ class DownloadItem;
+@@ -127,6 +131,10 @@ class COMPONENTS_DOWNLOAD_EXPORT DownloadUrlParameters {
+     initiator_ = std::move(initiator);
+   }
+ 
++  void set_url_loader_factory(
++      std::unique_ptr<network::PendingSharedURLLoaderFactory>
++          url_loader_factory);
++
+   // If this is a request for resuming an HTTP/S download, |last_modified|
+   // should be the value of the last seen Last-Modified response header.
+   void set_last_modified(const std::string& last_modified) {
+@@ -325,6 +333,11 @@ class COMPONENTS_DOWNLOAD_EXPORT DownloadUrlParameters {
+   net::ReferrerPolicy referrer_policy() const { return referrer_policy_; }
+   const std::string& referrer_encoding() const { return referrer_encoding_; }
+   const std::optional<url::Origin>& initiator() const { return initiator_; }
++  std::unique_ptr<network::PendingSharedURLLoaderFactory>
++  take_url_loader_factory();
++  network::PendingSharedURLLoaderFactory* url_loader_factory() {
++    return url_loader_factory_.get();
++  }
+   const std::string& request_origin() const { return request_origin_; }
+ 
+   // These will be -1 if the request is not associated with a frame. See
+@@ -408,6 +421,7 @@ class COMPONENTS_DOWNLOAD_EXPORT DownloadUrlParameters {
+   GURL referrer_;
+   net::ReferrerPolicy referrer_policy_;
+   std::optional<url::Origin> initiator_;
++  std::unique_ptr<network::PendingSharedURLLoaderFactory> url_loader_factory_;
+   std::string referrer_encoding_;
+   int render_process_host_id_;
+   int render_frame_host_routing_id_;
+diff --git a/content/browser/download/download_manager_impl.cc b/content/browser/download/download_manager_impl.cc
+index e2e69eee6670fdeb7b0869d059c8dfbc4e558302..d39326aee7fc7cba77b498ad4646aa771a8ba6b0 100644
+--- a/content/browser/download/download_manager_impl.cc
++++ b/content/browser/download/download_manager_impl.cc
+@@ -1621,7 +1621,9 @@ void DownloadManagerImpl::BeginResourceDownloadOnChecksComplete(
+   DCHECK_EQ(params->url().SchemeIsBlob(), bool{blob_url_loader_factory});
+   std::unique_ptr<network::PendingSharedURLLoaderFactory>
+       pending_url_loader_factory;
+-  if (blob_url_loader_factory) {
++  if (params->url_loader_factory()) {
++    pending_url_loader_factory = params->take_url_loader_factory();
++  } else if (blob_url_loader_factory) {
+     DCHECK(params->url().SchemeIsBlob());
+     pending_url_loader_factory = blob_url_loader_factory->Clone();
+   } else if (params->url().SchemeIsFile()) {
+diff --git a/content/web_test/browser/web_test_background_fetch_delegate.cc b/content/web_test/browser/web_test_background_fetch_delegate.cc
+index 6e092540df8c5f0b3bbe7eb3cc1990f47453d307..7400419c8f59a440aac402764a464677199aa7e7 100644
+--- a/content/web_test/browser/web_test_background_fetch_delegate.cc
++++ b/content/web_test/browser/web_test_background_fetch_delegate.cc
+@@ -224,7 +224,8 @@ class WebTestBackgroundFetchDelegate::WebTestBackgroundFetchDownloadClient
+                      download::GetUploadDataCallback callback) override {
+     if (!guid_to_request_body_mapping_[guid]) {
+       base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+-          FROM_HERE, base::BindOnce(std::move(callback), nullptr));
++          FROM_HERE, base::BindOnce(std::move(callback),
++                                    download::DownloadRequestParameters()));
+       return;
+     }
+ 
+@@ -243,7 +244,9 @@ class WebTestBackgroundFetchDelegate::WebTestBackgroundFetchDownloadClient
+ 
+     auto request_body = base::MakeRefCounted<network::ResourceRequestBody>();
+     request_body->AppendDataPipe(std::move(data_pipe_getter_remote));
+-    std::move(callback).Run(std::move(request_body));
++    download::DownloadRequestParameters params;
++    params.post_body = std::move(request_body);
++    std::move(callback).Run(std::move(params));
+   }
+ 
+   const base::WeakPtr<content::BackgroundFetchDelegate::Client>& client()
+diff --git a/ios/chrome/browser/optimization_guide/model/prediction_model_download_client.mm b/ios/chrome/browser/optimization_guide/model/prediction_model_download_client.mm
+index 9891b34ca923ba4685ec031463c7eaf129a0d519..f7bf89317a0fab8244087024d8d0ba1b42b5e93b 100644
+--- a/ios/chrome/browser/optimization_guide/model/prediction_model_download_client.mm
++++ b/ios/chrome/browser/optimization_guide/model/prediction_model_download_client.mm
+@@ -136,7 +136,8 @@
+     const std::string& guid,
+     download::GetUploadDataCallback callback) {
+   base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+-      FROM_HERE, base::BindOnce(std::move(callback), nullptr));
++      FROM_HERE, base::BindOnce(std::move(callback),
++                                download::DownloadRequestParameters()));
+ }
+ 
+ }  // namespace optimization_guide
