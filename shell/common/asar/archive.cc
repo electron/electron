@@ -17,6 +17,7 @@
 #include "base/logging.h"
 #include "base/pickle.h"
 #include "base/strings/string_number_conversions.h"
+#include "base/strings/string_util.h"
 #include "base/values.h"
 #include "electron/fuses.h"
 #include "shell/common/asar/asar_util.h"
@@ -436,6 +437,57 @@ bool Archive::Realpath(std::string_view path, std::string* realpath) const {
   }
 
   realpath->assign(path);
+  return true;
+}
+
+bool Archive::ResolvePath(const base::FilePath& path,
+                          base::FilePath* resolved) const {
+  if (!header_)
+    return false;
+
+  // Components still to walk, last one first. A link restarts the walk at the
+  // archive root with its target's components ahead of the ones left over.
+  std::vector<std::string> pending;
+  const auto push_components = [&pending](std::string_view value) {
+    std::vector<std::string> components;
+    while (!value.empty()) {
+      const size_t delimiter_position = value.find_first_of(kSeparators);
+      const std::string_view component = value.substr(0, delimiter_position);
+      if (!component.empty())
+        components.emplace_back(component);
+      if (delimiter_position == std::string_view::npos)
+        break;
+      value.remove_prefix(delimiter_position + 1);
+    }
+    pending.insert(pending.end(), components.rbegin(), components.rend());
+  };
+  push_components(path.AsUTF8Unsafe());
+
+  const base::DictValue* node = &*header_;
+  std::vector<std::string> walked;
+  int hops = 0;
+  while (!pending.empty()) {
+    const std::string name = std::move(pending.back());
+    pending.pop_back();
+    const base::DictValue* files = node->FindDict("files");
+    const base::DictValue* child = files ? files->FindDict(name) : nullptr;
+    // A NUL would cut the name short once it is a base::FilePath.
+    if (!child || name.find('\0') != std::string::npos)
+      return false;
+    if (const std::string* link = child->FindString("link")) {
+      if (++hops > kMaxLinkDepth)
+        return false;
+      push_components(*link);
+      node = &*header_;
+      walked.clear();
+      continue;
+    }
+    node = child;
+    walked.push_back(name);
+  }
+
+  *resolved = base::FilePath::FromUTF8Unsafe(
+      base::JoinString(walked, std::string_view(kSeparators, 1)));
   return true;
 }
 
