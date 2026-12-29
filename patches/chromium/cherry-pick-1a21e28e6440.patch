@@ -52,7 +52,7 @@ index d37cf9f8df00ee2e7d8973bad7f96f726d2fd68e..e226250d546d90cb4e06274bf0c1d75e
  }
  
 diff --git a/third_party/blink/renderer/core/layout/block_child_iterator.h b/third_party/blink/renderer/core/layout/block_child_iterator.h
-index cd490c5e8c0d97435d446d8cb90b9f3adb965d08..93bad56b379977e123cd714ce4746b9f1e659c1f 100644
+index cd490c5e8c0d97435d446d8cb90b9f3adb965d08..c9aaea0af67d5f45ba87e5637076d4ffd1b52f54 100644
 --- a/third_party/blink/renderer/core/layout/block_child_iterator.h
 +++ b/third_party/blink/renderer/core/layout/block_child_iterator.h
 @@ -7,7 +7,9 @@
@@ -78,9 +78,9 @@ index cd490c5e8c0d97435d446d8cb90b9f3adb965d08..93bad56b379977e123cd714ce4746b9f
 +    // hot path and only release-CHECK when resuming from a break token.
 +    if (const LayoutBox* box = node.GetLayoutBox()) {
 +      if (token && node.IsBlock()) {
-+        CHECK(box->IsInDetachedNonDomTree() || box->Parent());
++        CHECK(box->Parent());
 +      } else {
-+        DCHECK(box->IsInDetachedNonDomTree() || box->Parent());
++        DCHECK(box->Parent());
 +      }
 +    }
 +  }
