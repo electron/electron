@@ -1,0 +1,194 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: David Awogbemila <awogbemila@chromium.org>
+Date: Mon, 14 Dec 2026 07:52:39 -0800
+Subject: [animation-trigger] Compare CSS trigger attachments by value
+
+This CL compares CSS animation trigger attachments by value rather than
+by pointer identity during CSS animation updates. Previously, resolving
+style without reusing the cached base style (for example when an
+!important declaration overrides an animated property) allocated a new
+attachment list that looked modified even when unchanged, causing
+spurious animation updates and a DCHECK failure during animation style
+changes.
+
+Bug: 593904839
+Change-Id: Ie380654dfaf10bc4d432447c98c9f6cddaa44f14
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8966803
+Commit-Queue: David A <awogbemila@chromium.org>
+Reviewed-by: Kevin Ellis <kevers@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#1771702}
+
+Electron adaptation notes (43-x-y):
+third_party/blink/renderer/core/animation/css/css_animations_test.cc: an
+include-block conflict was resolved by adding only the
+style_trigger_attachment.h include that upstream adds. Production files
+applied as upstream.
+
+diff --git a/third_party/blink/renderer/core/animation/css/css_animations.cc b/third_party/blink/renderer/core/animation/css/css_animations.cc
+index 6bbd3c0866f76e8cdcdd1c1dacb91548a22e91f9..49deafa7090cac8e1fa528422b5720c0a9bc107d 100644
+--- a/third_party/blink/renderer/core/animation/css/css_animations.cc
++++ b/third_party/blink/renderer/core/animation/css/css_animations.cc
+@@ -99,6 +99,7 @@
+ #include "third_party/blink/renderer/core/paint/paint_layer.h"
+ #include "third_party/blink/renderer/core/probe/core_probes.h"
+ #include "third_party/blink/renderer/core/style/style_timeline_scope.h"
++#include "third_party/blink/renderer/core/style/style_trigger_attachment.h"
+ #include "third_party/blink/renderer/core/style_property_shorthand.h"
+ #include "third_party/blink/renderer/platform/animation/timing_function.h"
+ #include "third_party/blink/renderer/platform/heap/garbage_collected.h"
+@@ -1999,7 +2000,8 @@ void CSSAnimations::CalculateAnimationUpdate(
+             existing_animation->specified_timing != specified_timing ||
+             is_paused != was_paused || logical_property_mapping_change ||
+             timeline != existing_animation->Timeline() || range_changed ||
+-            trigger_attachments != existing_trigger_attachments) {
++            !TriggerAttachmentsEqual(trigger_attachments,
++                                     existing_trigger_attachments)) {
+           DCHECK(!is_animation_style_change);
+ 
+           CSSAnimationProxy animation_proxy(timeline, trigger_attachments,
+diff --git a/third_party/blink/renderer/core/animation/css/css_animations_test.cc b/third_party/blink/renderer/core/animation/css/css_animations_test.cc
+index b01f03ad3dba242a5ee8af540f63fa22fcc92353..dec670de5529dfdc46dc8cfabb495dcc7143a665 100644
+--- a/third_party/blink/renderer/core/animation/css/css_animations_test.cc
++++ b/third_party/blink/renderer/core/animation/css/css_animations_test.cc
+@@ -28,6 +28,7 @@
+ #include "third_party/blink/renderer/core/layout/layout_object_inlines.h"
+ #include "third_party/blink/renderer/core/layout/physical_box_fragment.h"
+ #include "third_party/blink/renderer/core/page/page_animator.h"
++#include "third_party/blink/renderer/core/style/style_trigger_attachment.h"
+ #include "third_party/blink/renderer/core/testing/core_unit_test_helper.h"
+ #include "third_party/blink/renderer/platform/animation/compositor_animation.h"
+ #include "third_party/blink/renderer/platform/animation/compositor_animation_delegate.h"
+@@ -1663,6 +1664,65 @@ TEST_P(CSSAnimationsTest, AnimationTriggerNames) {
+   EXPECT_EQ(trigger_attachments2, nullptr);
+ }
+ 
++TEST_P(CSSAnimationsTest, TriggerAttachmentsComparedByValue) {
++  SetBodyInnerHTML(R"HTML(
++    <style>
++      @keyframes move {
++        from { transform: translateX(0px); }
++        to { transform: translateX(100px); }
++      }
++      #target {
++        width: 100px;
++        height: 100px;
++        animation: move 1s;
++        animation-trigger: --trigger play;
++      }
++    </style>
++    <div id="target"></div>
++  )HTML");
++
++  Element* target = GetElementById("target");
++  ASSERT_TRUE(target);
++  ElementAnimations* element_animations = target->GetElementAnimations();
++  ASSERT_TRUE(element_animations);
++  ASSERT_FALSE(element_animations->Animations().empty());
++  auto* animation = DynamicTo<CSSAnimation>(
++      element_animations->Animations().begin()->key.Get());
++  ASSERT_TRUE(animation);
++  const StyleTriggerAttachmentVector* initial_attachments =
++      animation->GetTriggerAttachments();
++  ASSERT_TRUE(initial_attachments);
++  ASSERT_EQ(initial_attachments->size(), 1u);
++  ASSERT_EQ(initial_attachments->at(0)->EnterBehavior(),
++            EAnimationTriggerBehavior::kPlay);
++
++  // Applying an unrelated !important override must not spuriously treat
++  // unchanged trigger attachments as modified.
++  target->SetInlineStyleProperty(CSSPropertyID::kTransform, CSSValueID::kNone,
++                                 /*important=*/true);
++  UpdateAllLifecyclePhasesForTest();
++  EXPECT_EQ(animation->GetTriggerAttachments(), initial_attachments);
++
++  // Trigger an animation style change while the !important override disables
++  // base computed style reuse. This must not hit
++  // DCHECK(!is_animation_style_change) or replace trigger attachments.
++  animation->setCurrentTime(MakeGarbageCollected<V8CSSNumberish>(500),
++                            ASSERT_NO_EXCEPTION);
++  UpdateAllLifecyclePhasesForTest();
++  EXPECT_EQ(animation->GetTriggerAttachments(), initial_attachments);
++
++  // Changing the trigger behavior must still update trigger attachments.
++  target->SetInlineStyleProperty(CSSPropertyID::kAnimationTrigger,
++                                 "--trigger pause");
++  UpdateAllLifecyclePhasesForTest();
++  const StyleTriggerAttachmentVector* updated_attachments =
++      animation->GetTriggerAttachments();
++  ASSERT_NE(updated_attachments, nullptr);
++  ASSERT_EQ(updated_attachments->size(), 1u);
++  EXPECT_EQ(updated_attachments->at(0)->EnterBehavior(),
++            EAnimationTriggerBehavior::kPause);
++}
++
+ void VerifyTriggerRangeBoundary(
+     const TimelineTrigger::RangeBoundary* actual,
+     const TimelineTrigger::RangeBoundary* expected) {
+diff --git a/third_party/blink/renderer/core/style/style_trigger_attachment.cc b/third_party/blink/renderer/core/style/style_trigger_attachment.cc
+index 6f719813ad2e815245c45fd1677813688f0c2c0e..923f661cd75b24e59cdf5be80c62fdb1aa113424 100644
+--- a/third_party/blink/renderer/core/style/style_trigger_attachment.cc
++++ b/third_party/blink/renderer/core/style/style_trigger_attachment.cc
+@@ -4,12 +4,35 @@
+ 
+ #include "third_party/blink/renderer/core/style/style_trigger_attachment.h"
+ 
++#include <algorithm>
++
++#include "base/memory/values_equivalent.h"
+ #include "third_party/blink/renderer/bindings/core/v8/v8_animation_trigger_behavior.h"
+ #include "third_party/blink/renderer/core/animation/animation_trigger.h"
+ #include "third_party/blink/renderer/core/animation/css/css_animation.h"
+ 
+ namespace blink {
+ 
++bool operator==(const StyleTriggerAttachment& lhs,
++                const StyleTriggerAttachment& rhs) {
++  return base::ValuesEquivalent(lhs.trigger_name_, rhs.trigger_name_) &&
++         lhs.enter_behavior_ == rhs.enter_behavior_ &&
++         lhs.exit_behavior_ == rhs.exit_behavior_;
++}
++
++bool TriggerAttachmentsEqual(const StyleTriggerAttachmentVector* lhs,
++                             const StyleTriggerAttachmentVector* rhs) {
++  return base::ValuesEquivalent(
++      lhs, rhs,
++      [](const StyleTriggerAttachmentVector& lhs_vec,
++         const StyleTriggerAttachmentVector& rhs_vec) {
++        return std::ranges::equal(
++            lhs_vec, rhs_vec, [](const auto& lhs_item, const auto& rhs_item) {
++              return base::ValuesEquivalent(lhs_item, rhs_item);
++            });
++      });
++}
++
+ void StyleTriggerAttachment::Attach(AnimationTrigger& trigger,
+                                     const TriggerScopedName& scope,
+                                     CSSAnimation& animation) const {
+diff --git a/third_party/blink/renderer/core/style/style_trigger_attachment.h b/third_party/blink/renderer/core/style/style_trigger_attachment.h
+index 70f4ed5ac2ce5f7dfe26324b4ff01ddc53b383d1..d65fe9096eb9fce8c8e81c53b4d83160dd093122 100644
+--- a/third_party/blink/renderer/core/style/style_trigger_attachment.h
++++ b/third_party/blink/renderer/core/style/style_trigger_attachment.h
+@@ -37,6 +37,11 @@ class StyleTriggerAttachment : public GarbageCollected<StyleTriggerAttachment> {
+               const TriggerScopedName& scope,
+               CSSAnimation& animation) const;
+ 
++  // Returns true if two attachments target the same trigger name and have the
++  // same enter and exit behaviors.
++  friend bool operator==(const StyleTriggerAttachment& lhs,
++                         const StyleTriggerAttachment& rhs);
++
+   void Trace(Visitor* visitor) const {
+     visitor->Trace(trigger_name_);
+   }
+@@ -52,6 +57,11 @@ class StyleTriggerAttachment : public GarbageCollected<StyleTriggerAttachment> {
+ typedef GCedHeapVector<Member<const StyleTriggerAttachment>>
+     StyleTriggerAttachmentVector;
+ 
++// Compares two trigger attachment lists by value. Either `lhs` or `rhs` may be
++// nullptr; two null pointers compare equal.
++bool TriggerAttachmentsEqual(const StyleTriggerAttachmentVector* lhs,
++                             const StyleTriggerAttachmentVector* rhs);
++
+ }  // namespace blink
+ 
+ #endif  // THIRD_PARTY_BLINK_RENDERER_CORE_STYLE_STYLE_TRIGGER_ATTACHMENT_H_

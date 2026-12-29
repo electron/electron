@@ -1,0 +1,360 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Philip Rogers <pdr@chromium.org>
+Date: Tue, 24 Nov 2026 10:05:56 -0800
+Subject: Retain SaveLayer decoded images until restore in
+ PaintOpBuffer::Playback
+
+This patch keeps decoded image results stashed by ScopedRasterFlags for
+SaveLayerOp and SaveLayerFiltersOp alive in PaintOpBuffer::Playback()
+until the matching layer is restored on SkCanvas. Any remaining stashed
+layers are restored before unlocking at the end of Playback(), even if
+unbalanced RestoreOps lowered the save count below entry.
+
+SkCanvas assumes SkImages passed into saveLayer() remain valid until
+restore(), when layer filters and shaders are evaluated. However,
+SoftwareImageDecodeCache wraps discardable memory in non-owning SkImages
+and relies on ImageProvider::ScopedResult, rather than SkImage
+refcounting, to keep entries locked. Previously, ScopedRasterFlags
+released its DecodeStashingImageProvider at the end of the SaveLayerOp
+loop iteration, unlocking the cache entry prematurely and allowing
+in-layer image decodes to evict and reuse its memory before RestoreOp
+read the pixels.
+
+An alternative approach of tying SoftwareImageDecodeCache's discardable
+memory lock to SkImage lifetime was explored in
+https://crrev.com/c/8848875/6 but that seems too invasive.
+
+Fixed: 581362637
+Change-Id: I491365ac85de997ae2bf39809c72618e307c2c00
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8848875
+Reviewed-by: Jonathan Ross <jonross@chromium.org>
+Commit-Queue: Philip Rogers <pdr@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#1753490}
+
+Electron adaptation notes (43-x-y): cc/paint/paint_op_buffer.cc: this
+branch's ScopedRasterFlags constructor has no raster_inducing_values
+parameter, so the call site keeps the branch's argument list; the
+SaveLayer decode tracking logic is unchanged.
+cc/paint/paint_op_buffer_unittest.cc: only the new
+SaveLayerRetainsDecodedImagesUntilRestore test is added; two unrelated
+deferred-colour tests that the 3-way merge pulled in (they need
+RasterInducingValues, absent here) are not.
+
+diff --git a/cc/paint/decode_stashing_image_provider.cc b/cc/paint/decode_stashing_image_provider.cc
+index 926ae505937634124c6a7ad2231a1af14c07a1b5..35f4a4f61b8a124dede4fcc59041a6c671bf42e2 100644
+--- a/cc/paint/decode_stashing_image_provider.cc
++++ b/cc/paint/decode_stashing_image_provider.cc
+@@ -33,4 +33,9 @@ void DecodeStashingImageProvider::Reset() {
+   decoded_images_.clear();
+ }
+ 
++absl::InlinedVector<ImageProvider::ScopedResult, 1>
++DecodeStashingImageProvider::TakeDecodedImages() {
++  return std::exchange(decoded_images_, {});
++}
++
+ }  // namespace cc
+diff --git a/cc/paint/decode_stashing_image_provider.h b/cc/paint/decode_stashing_image_provider.h
+index e323a626ac02684ab786a550a38c65d8d9ba185e..8871f31e29523ade82f950012746a5b30efc3049 100644
+--- a/cc/paint/decode_stashing_image_provider.h
++++ b/cc/paint/decode_stashing_image_provider.h
+@@ -34,6 +34,12 @@ class CC_PAINT_EXPORT DecodeStashingImageProvider : public ImageProvider {
+   // unlock any images acquired before this.
+   void Reset();
+ 
++  // Returns true if any decoded images are currently stashed.
++  bool HasDecodedImages() const { return !decoded_images_.empty(); }
++
++  // Transfers ownership of all stashed images to the caller.
++  absl::InlinedVector<ScopedResult, 1> TakeDecodedImages();
++
+  private:
+   ImageProvider* source_provider_ = nullptr;
+   absl::InlinedVector<ScopedResult, 1> decoded_images_;
+diff --git a/cc/paint/paint_op_buffer.cc b/cc/paint/paint_op_buffer.cc
+index 3ec559f63b33fe3eecdbfc00a1af22c6276164b3..224b0bca54de59200915071ebc6f1cd940ec49d4 100644
+--- a/cc/paint/paint_op_buffer.cc
++++ b/cc/paint/paint_op_buffer.cc
+@@ -11,6 +11,7 @@
+ #include "base/notreached.h"
+ #include "base/types/optional_util.h"
+ #include "cc/paint/display_item_list.h"
++#include "cc/paint/image_provider.h"
+ #include "cc/paint/paint_flags.h"
+ #include "cc/paint/paint_image_builder.h"
+ #include "cc/paint/paint_op.h"
+@@ -20,6 +21,7 @@
+ #include "cc/paint/paint_record.h"
+ #include "cc/paint/scoped_raster_flags.h"
+ #include "cc/paint/skottie_serialization_history.h"
++#include "third_party/abseil-cpp/absl/container/inlined_vector.h"
+ #include "third_party/skia/include/core/SkTextBlob.h"
+ #include "third_party/skia/include/gpu/ganesh/GrRecordingContext.h"
+ #include "third_party/skia/include/gpu/graphite/Recorder.h"
+@@ -327,6 +329,63 @@ PaintRecord PaintOpBuffer::ReleaseAsRecord() {
+   return PaintRecord(std::move(result));
+ }
+ 
++namespace {
++
++// Keeps image decodes from SaveLayerOp/SaveLayerFiltersOp alive until the
++// matching layer is restored, since SkCanvas evaluates layer filters and
++// shaders during restore() rather than saveLayer().
++class ScopedSaveLayerDecodes {
++  STACK_ALLOCATED();
++
++ public:
++  explicit ScopedSaveLayerDecodes(SkCanvas* canvas) : canvas_(canvas) {}
++  ScopedSaveLayerDecodes(const ScopedSaveLayerDecodes&) = delete;
++  ScopedSaveLayerDecodes& operator=(const ScopedSaveLayerDecodes&) = delete;
++
++  ~ScopedSaveLayerDecodes() {
++    PopRestored();
++    if (!entries_.empty()) {
++      // Restore any remaining stashed layers before unlocking their decodes,
++      // even if unbalanced RestoreOps lowered the save count below the
++      // caller's SkAutoCanvasRestore.
++      canvas_->restoreToCount(entries_.front().save_count - 1);
++    }
++  }
++
++  void Push(int save_count_before,
++            int save_count_after,
++            absl::InlinedVector<ImageProvider::ScopedResult, 1> decodes) {
++    PopRestored(save_count_before);
++    DCHECK_GT(save_count_after, save_count_before);
++    DCHECK(!decodes.empty());
++    DCHECK(entries_.empty() || entries_.back().save_count < save_count_after);
++    entries_.push_back({save_count_after, std::move(decodes)});
++  }
++
++  void PopRestored() {
++    if (!entries_.empty()) {
++      PopRestored(canvas_->getSaveCount());
++    }
++  }
++
++ private:
++  struct Entry {
++    int save_count = 0;
++    absl::InlinedVector<ImageProvider::ScopedResult, 1> decodes;
++  };
++
++  void PopRestored(int save_count) {
++    while (!entries_.empty() && entries_.back().save_count > save_count) {
++      entries_.pop_back();
++    }
++  }
++
++  SkCanvas* const canvas_;
++  std::vector<Entry> entries_;
++};
++
++}  // namespace
++
+ void PaintOpBuffer::Playback(SkCanvas* canvas,
+                              const PlaybackParams& params,
+                              bool local_ctm,
+@@ -335,6 +394,11 @@ void PaintOpBuffer::Playback(SkCanvas* canvas,
+     return;
+   if (offsets && offsets->empty())
+     return;
++
++  // Declared before `save_restore` so `save_restore` restores pending saves
++  // above entry count first while stashed decodes are still alive.
++  ScopedSaveLayerDecodes save_layer_decodes(canvas);
++
+   // Make sure the there are no pending saves after we are done. Add a save if
+   // this `PaintOpBuffer` isn't meant to impact the global CTM (to prevent
+   // PaintOps from having side effects back into the canvas)
+@@ -395,16 +459,30 @@ void PaintOpBuffer::Playback(SkCanvas* canvas,
+       }
+ 
+       const auto& flags_op = static_cast<const PaintOpWithFlags&>(*op);
+-      const ScopedRasterFlags scoped_flags(
++      ScopedRasterFlags scoped_flags(
+           &flags_op.flags, new_params.image_provider, canvas->getTotalMatrix(),
+           max_texture_size, iter.alpha());
+-      if (const auto* raster_flags = scoped_flags.flags())
++      if (const auto* raster_flags = scoped_flags.flags()) {
++        const bool track_save_layer =
++            !op->IsDrawOp() && scoped_flags.HasDecodedImages();
++        const int save_count_before =
++            track_save_layer ? canvas->getSaveCount() : 0;
+         flags_op.RasterWithFlags(canvas, raster_flags, new_params);
++        if (track_save_layer) {
++          const int save_count_after = canvas->getSaveCount();
++          if (save_count_after > save_count_before) {
++            save_layer_decodes.Push(save_count_before, save_count_after,
++                                    scoped_flags.ReleaseDecodedImages());
++          }
++        }
++      }
+     } else {
+       DCHECK_EQ(iter.alpha(), 1.0f);
+       op->Raster(canvas, new_params);
+     }
+ 
++    save_layer_decodes.PopRestored();
++
+     if (!new_params.callbacks.did_draw_op_callback.is_null()) {
+       new_params.callbacks.did_draw_op_callback.Run();
+     }
+diff --git a/cc/paint/paint_op_buffer_unittest.cc b/cc/paint/paint_op_buffer_unittest.cc
+index 0ab1708ca7377ab0975f6d7b8504f79788e611d9..410755d6e70218eea1ce924ba8517cf757d5fa38 100644
+--- a/cc/paint/paint_op_buffer_unittest.cc
++++ b/cc/paint/paint_op_buffer_unittest.cc
+@@ -4922,4 +4922,91 @@ TEST(PaintOpBufferTest, SkSLShaderPrivilegeEnforcement) {
+   EXPECT_FALSE(deserialized_buffer);
+ }
+ 
++TEST(PaintOpBufferTest, SaveLayerRetainsDecodedImagesUntilRestore) {
++  // Simulates SoftwareImageDecodeCache's discardable memory lifetime: decoded
++  // SkImages borrow raw pixel memory without owning a cache reference, and the
++  // backing pixels are overwritten as soon as the cache entry is unlocked.
++  class LifetimeTrackingImageProvider : public ImageProvider {
++   public:
++    LifetimeTrackingImageProvider() {
++      bitmap_.allocN32Pixels(10, 10);
++      bitmap_.eraseColor(SK_ColorBLACK);
++    }
++    ~LifetimeTrackingImageProvider() override { EXPECT_EQ(ref_count_, 0); }
++
++    ScopedResult GetRasterContent(const DrawImage& draw_image) override {
++      if (ref_count_++ == 0) {
++        bitmap_.eraseColor(SK_ColorGREEN);
++      }
++      sk_sp<SkImage> image = SkImages::RasterFromPixmap(
++          bitmap_.pixmap(), [](const void*, void*) {}, nullptr);
++      return ScopedResult(
++          DecodedDrawImage(std::move(image), nullptr, SkSize::MakeEmpty(),
++                           SkSize::Make(1.0f, 1.0f),
++                           draw_image.filter_quality(),
++                           /*is_budgeted=*/true),
++          base::BindOnce(&LifetimeTrackingImageProvider::UnrefImage,
++                         base::Unretained(this)));
++    }
++
++    int ref_count() const { return ref_count_; }
++
++   private:
++    void UnrefImage() {
++      CHECK_GT(ref_count_, 0);
++      if (--ref_count_ == 0) {
++        bitmap_.eraseColor(SK_ColorRED);
++      }
++    }
++
++    SkBitmap bitmap_;
++    int ref_count_ = 0;
++  };
++
++  PaintImage filter_image = CreateDiscardablePaintImage(gfx::Size(10, 10));
++  auto image_filter = sk_make_sp<ImagePaintFilter>(
++      filter_image, SkRect::MakeWH(10, 10), SkRect::MakeWH(10, 10),
++      PaintFlags::FilterQuality::kNone);
++  // Combine SourceGraphic (nullptr) with the image filter so
++  // SkCanvas::saveLayer defers filter evaluation until SkCanvas::restore().
++  std::array<sk_sp<PaintFilter>, 2> merge_inputs = {nullptr, image_filter};
++  auto merge_filter = sk_make_sp<MergePaintFilter>(merge_inputs);
++  merge_filter->set_has_animated_images(true);
++
++  PaintFlags layer_flags;
++  layer_flags.setImageFilter(merge_filter);
++  PaintFlags rect_flags;
++  rect_flags.setColor(SK_ColorBLUE);
++
++  PaintOpBuffer buffer;
++  buffer.push<SaveLayerOp>(SkRect::MakeWH(10, 10), layer_flags);
++  buffer.push<SaveOp>();
++  buffer.push<DrawRectOp>(SkRect::MakeWH(10, 10), rect_flags);
++  buffer.push<RestoreOp>();
++  buffer.push<DrawImageOp>(CreateDiscardablePaintImage(gfx::Size(10, 10)), 0.0f,
++                           0.0f);
++  buffer.push<RestoreOp>();
++  buffer.push<NoopOp>();
++
++  LifetimeTrackingImageProvider provider;
++  std::vector<int> ref_counts_after_op;
++  PlaybackCallbacks callbacks;
++  callbacks.did_draw_op_callback = base::BindLambdaForTesting(
++      [&]() { ref_counts_after_op.push_back(provider.ref_count()); });
++
++  SkBitmap output;
++  output.allocN32Pixels(10, 10);
++  output.eraseColor(SK_ColorTRANSPARENT);
++  SkCanvas canvas(output);
++
++  buffer.Playback(&canvas, PlaybackParams(&provider, SkM44(), callbacks));
++
++  // The filter decode must remain referenced across SaveLayerOp, nested
++  // SaveOp/DrawRectOp/RestoreOp, and the in-layer DrawImageOp (which releases
++  // its own decode immediately), and be released upon the outer RestoreOp.
++  EXPECT_THAT(ref_counts_after_op, ElementsAre(1, 1, 1, 1, 1, 0, 0));
++  EXPECT_EQ(provider.ref_count(), 0);
++  EXPECT_EQ(output.getColor(5, 5), SK_ColorGREEN);
++}
++
+ }  // namespace cc
+diff --git a/cc/paint/scoped_raster_flags.cc b/cc/paint/scoped_raster_flags.cc
+index 175df32874d9d8c936ca0fecc6463e2555e72236..e622c5ea1748077e91994b37c71d356dd2bf2dd3 100644
+--- a/cc/paint/scoped_raster_flags.cc
++++ b/cc/paint/scoped_raster_flags.cc
+@@ -14,6 +14,14 @@
+ namespace cc {
+ ScopedRasterFlags::~ScopedRasterFlags() = default;
+ 
++absl::InlinedVector<ImageProvider::ScopedResult, 1>
++ScopedRasterFlags::ReleaseDecodedImages() {
++  if (!decode_stashing_image_provider_) {
++    return {};
++  }
++  return decode_stashing_image_provider_->TakeDecodedImages();
++}
++
+ void ScopedRasterFlags::DecodeImageShader(const SkMatrix& ctm) {
+   if (!flags()->HasShader() ||
+       flags()->getShader()->shader_type() != PaintShader::Type::kImage)
+diff --git a/cc/paint/scoped_raster_flags.h b/cc/paint/scoped_raster_flags.h
+index 24c50074026d3fb2f6dc67785ee0a692d362b806..943a1ddc085ccd1ef236bf91b4642f6ac4758335 100644
+--- a/cc/paint/scoped_raster_flags.h
++++ b/cc/paint/scoped_raster_flags.h
+@@ -11,6 +11,7 @@
+ #include "cc/paint/decode_stashing_image_provider.h"
+ #include "cc/paint/paint_export.h"
+ #include "cc/paint/paint_flags.h"
++#include "third_party/abseil-cpp/absl/container/inlined_vector.h"
+ 
+ namespace cc {
+ 
+@@ -56,8 +57,11 @@ class CC_PAINT_EXPORT ScopedRasterFlags {
+ 
+   ScopedRasterFlags& operator=(const ScopedRasterFlags&) = delete;
+ 
+-  // The usage of these flags should not extend beyond the lifetime of this
+-  // object.
++  // The returned PaintFlags* must not outlive this object. Copies of *flags()
++  // or Skia objects derived from it (e.g. an SkPaint passed to
++  // SkCanvas::saveLayer()) may outlive this object only if the caller retains
++  // any stashed image decodes via ReleaseDecodedImages() until their usage
++  // completes.
+   const PaintFlags* flags() const {
+     if (decode_failed_)
+       return nullptr;
+@@ -65,6 +69,16 @@ class CC_PAINT_EXPORT ScopedRasterFlags {
+     return modified_flags_ ? &*modified_flags_ : original_flags_;
+   }
+ 
++  // Returns true if any decoded images are currently stashed by this object.
++  bool HasDecodedImages() const {
++    return decode_stashing_image_provider_ &&
++           decode_stashing_image_provider_->HasDecodedImages();
++  }
++
++  // Moves out any stashed image decodes so the caller can keep them alive
++  // beyond the lifetime of this ScopedRasterFlags instance.
++  absl::InlinedVector<ImageProvider::ScopedResult, 1> ReleaseDecodedImages();
++
+  private:
+   void DecodeImageShader(const SkMatrix& ctm);
+   void DecodeRecordShader(const SkMatrix& ctm, int max_texture_size);
