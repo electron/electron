@@ -7,7 +7,6 @@
 #include <cstdint>
 #include <memory>
 #include <optional>
-#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -32,6 +31,7 @@
 #include "third_party/blink/renderer/bindings/modules/v8/v8_video_frame.h"  // nogncheck
 #include "third_party/blink/renderer/core/execution_context/execution_context.h"  // nogncheck
 #include "third_party/blink/renderer/modules/webcodecs/video_frame.h"  // nogncheck
+#include "v8/include/v8-container.h"
 
 namespace features {
 BASE_FEATURE(kContextBridgeMutability,
@@ -70,11 +70,14 @@ inline bool IsTrue(v8::Maybe<bool> maybe) {
 // Recursively freezes every v8 object on |object|.
 bool DeepFreeze(const v8::Local<v8::Object>& object,
                 const v8::Local<v8::Context>& context,
-                std::set<int> frozen = std::set<int>()) {
-  int hash = object->GetIdentityHash();
-  if (frozen.contains(hash))
+                v8::Local<v8::Set> visited) {
+  // Mark the object before descending so cycles and shared subgraphs are
+  // visited once. Identity hashes alone are not unique.
+  const size_t previous_size = visited->Size();
+  if (visited->Add(context, object).IsEmpty())
+    return false;
+  if (visited->Size() == previous_size)
     return true;
-  frozen.insert(hash);
 
   v8::Local<v8::Array> property_names;
   if (!object->GetOwnPropertyNames(context).ToLocal(&property_names))
@@ -89,7 +92,7 @@ bool DeepFreeze(const v8::Local<v8::Object>& object,
     if (!object->Get(context, name).ToLocal(&child))
       return false;
     if (child->IsObject() && !child->IsTypedArray()) {
-      if (!DeepFreeze(child.As<v8::Object>(), context, frozen))
+      if (!DeepFreeze(child.As<v8::Object>(), context, visited))
         return false;
     }
   }
@@ -768,7 +771,8 @@ void ExposeAPI(v8::Isolate* isolate,
   }
 
   if (proxy->IsObject() && !proxy->IsTypedArray() &&
-      !DeepFreeze(proxy.As<v8::Object>(), target_context))
+      !DeepFreeze(proxy.As<v8::Object>(), target_context,
+                  v8::Set::New(isolate)))
     return;
 
   global.SetReadOnlyNonConfigurable(key, proxy);

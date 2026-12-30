@@ -810,6 +810,28 @@ describe('contextBridge', () => {
         expect(result).toEqual([135, 135, 135]);
       });
 
+      it('should freeze a shared object only once', async () => {
+        await makeBindingWindow(() => {
+          // A DOM element keeps its main-world wrapper across the bridge, so
+          // its getter counts visits during the freeze pass.
+          const element = contextBridge.executeInMainWorld({
+            func: () => {
+              const node = document.createElement('div');
+              let reads = 0;
+              Object.defineProperty(node, 'value', { enumerable: true, get: () => ++reads });
+              return Object.assign(node, { getReads: () => reads });
+            }
+          });
+          const shared = { element };
+          contextBridge.exposeInMainWorld('example', { left: shared, right: shared });
+        });
+        const result = await callWithBindings((root: any) => {
+          const { left, right } = root.example;
+          return [left === right, Object.isFrozen(left), Object.isFrozen(left.element), left.element.getReads()];
+        });
+        expect(result).toEqual([true, true, true, 1]);
+      });
+
       it('should handle DOM elements', async () => {
         await makeBindingWindow(() => {
           contextBridge.exposeInMainWorld('example', {
