@@ -1,0 +1,103 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Carlos Barrera <carlosbarrera@google.com>
+Date: Tue, 28 Jul 2026 15:59:03 -0700
+Subject: [a11y] Fix missing VoiceOver typing feedback in contenteditable
+ fields on Mac.
+
+In https://crrev.com/c/7871739, NSAccessibilityTextChangeElement was
+omitted from both selection change and value change notifications sent
+to the root AXWebArea.
+
+While omitting NSAccessibilityTextChangeElement from selection change
+notifications prevents redundant VoiceOver announcements during caret
+movement, omitting it from value change notifications broke typing echo
+in contenteditable text fields (e.g., Google Chat). In contenteditable
+fields, VoiceOver tracks text edits via notifications sent to AXWebArea
+and requires NSAccessibilityTextChangeElement to associate character
+edits with the specific editable container.
+
+This CL restores NSAccessibilityTextChangeElement (and
+NSAccessibilityTextStateSyncKey) for value change notifications
+(VALUE_IN_TEXT_FIELD_CHANGED) posted to AXWebArea, while keeping it
+omitted for selection change notifications (DOCUMENT_SELECTION_CHANGED).
+This restores character and word typing feedback in contenteditable
+editors while maintaining the fix for redundant announcements in nested
+text fields.
+
+AX-Relnotes: Fixed an issue where VoiceOver did not announce typed characters in contenteditable fields (e.g. Google Chat) on macOS.
+Bug: 534871143
+Change-Id: I2a9d8f3014a0c6d12c6854f9070d38db12365511
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8090734
+Reviewed-by: David Tseng <dtseng@chromium.org>
+Commit-Queue: Carlos Marcelo Barrera Nolasco <carlosbarrera@google.com>
+Cr-Commit-Position: refs/heads/main@{#1669841}
+
+diff --git a/ui/accessibility/platform/browser_accessibility_manager_mac.h b/ui/accessibility/platform/browser_accessibility_manager_mac.h
+index a8773b3c40b139cf610058b8e7eb0ba4aa9239aa..72c8ea908ea3594a3a0446f5adf7f7c00b487bdf 100644
+--- a/ui/accessibility/platform/browser_accessibility_manager_mac.h
++++ b/ui/accessibility/platform/browser_accessibility_manager_mac.h
+@@ -88,8 +88,7 @@ class COMPONENT_EXPORT(AX_PLATFORM) BrowserAccessibilityManagerMac
+       const BrowserAccessibilityCocoa* native_node,
+       const std::u16string& deleted_text,
+       const std::u16string& inserted_text,
+-      id edit_text_marker,
+-      std::initializer_list<NSString*> omit_keys = {}) const;
++      id edit_text_marker) const;
+ 
+   bool IsInGeneratedEventBatch(AXEventGenerator::Event event_type) const;
+ 
+diff --git a/ui/accessibility/platform/browser_accessibility_manager_mac.mm b/ui/accessibility/platform/browser_accessibility_manager_mac.mm
+index c49b4e940606808132c06cd3e151d187e8fddec3..8b9713c7685e407455742f86516df1bd6e82d559 100644
+--- a/ui/accessibility/platform/browser_accessibility_manager_mac.mm
++++ b/ui/accessibility/platform/browser_accessibility_manager_mac.mm
+@@ -385,13 +385,8 @@ void PostAnnouncementNotification(NSString* announcement,
+         NSAccessibilityPostNotificationWithUserInfo(
+             native_node, mac_notification, user_info);
+ 
+-        NSDictionary* root_user_info = GetUserInfoForValueChangedNotification(
+-            native_node, deleted_text, inserted_text, edit_text_marker,
+-            /*omit_keys=*/{NSAccessibilityTextChangeElement});
+-
+         NSAccessibilityPostNotificationWithUserInfo(
+-            root->GetNativeViewAccessible().Get(), mac_notification,
+-            root_user_info);
++            root->GetNativeViewAccessible().Get(), mac_notification, user_info);
+         return;
+       }
+       break;
+@@ -682,8 +677,7 @@ void PostAnnouncementNotification(NSString* announcement,
+     const BrowserAccessibilityCocoa* native_node,
+     const std::u16string& deleted_text,
+     const std::u16string& inserted_text,
+-    id edit_text_marker,
+-    std::initializer_list<NSString*> omit_keys) const {
++    id edit_text_marker) const {
+   DCHECK(native_node);
+   if (deleted_text.empty() && inserted_text.empty())
+     return nil;
+@@ -720,19 +714,12 @@ void PostAnnouncementNotification(NSString* announcement,
+     [changes addObject:change];
+   }
+ 
+-  NSMutableDictionary* user_info =
+-      [NSMutableDictionary dictionaryWithDictionary:@{
+-        NSAccessibilityTextStateSyncKey : @YES,
+-        NSAccessibilityTextStateChangeTypeKey : @(AXTextStateChangeTypeEdit),
+-        NSAccessibilityTextChangeValues : changes,
+-        NSAccessibilityTextChangeElement : native_node
+-      }];
+-
+-  for (NSString* key : omit_keys) {
+-    [user_info removeObjectForKey:key];
+-  }
+-
+-  return user_info;
++  return @{
++    NSAccessibilityTextStateSyncKey : @YES,
++    NSAccessibilityTextStateChangeTypeKey : @(AXTextStateChangeTypeEdit),
++    NSAccessibilityTextChangeValues : changes,
++    NSAccessibilityTextChangeElement : native_node
++  };
+ }
+ 
+ id BrowserAccessibilityManagerMac::GetParentView() {
