@@ -99,11 +99,15 @@ describe('dialog module', () => {
   describe('showMessageBox', () => {
     afterEach(closeAllWindows);
 
-    // parentless message boxes are synchronous on macOS
+    // parentless message boxes are synchronous on macOS, and on Linux when no BrowserWindow exists
     // dangling message boxes on windows cause a DCHECK: https://source.chromium.org/chromium/chromium/src/+/main:base/win/message_window.cc;drc=7faa4bf236a866d007dc5672c9ce42660e67a6a6;l=68
     ifit(process.platform !== 'darwin' && process.platform !== 'win32')(
       'should not throw for a parentless message box',
       () => {
+        // Keep a BrowserWindow open on Linux so the parentless dialog stays async
+        // rather than entering gtk_dialog_run() and blocking headless CI.
+        const w = new BrowserWindow({ show: false });
+        expect(w.isDestroyed()).toBe(false);
         expect(() => {
           dialog.showMessageBox({ message: 'i am message' });
         }).not.toThrow();
