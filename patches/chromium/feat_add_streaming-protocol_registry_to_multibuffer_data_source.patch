@@ -17,21 +17,22 @@ which removed range-requests-supported on non-http protocols. See https://issues
 for more information.
 
 diff --git a/third_party/blink/renderer/platform/media/multi_buffer_data_source.cc b/third_party/blink/renderer/platform/media/multi_buffer_data_source.cc
-index ddc36ee0a1b35b3dfef6bc9d64510d9bfd883a41..859af3ccf13f01316b39fe66b013c8c45ff4c6f6 100644
+index e2cd1be72f7ea01b00690e6631a7ed55c44cef44..dd494f4083b0858870e7ba4698e034d3a600bb85 100644
 --- a/third_party/blink/renderer/platform/media/multi_buffer_data_source.cc
 +++ b/third_party/blink/renderer/platform/media/multi_buffer_data_source.cc
-@@ -14,8 +14,10 @@
- #include "base/functional/callback_helpers.h"
+@@ -15,9 +15,11 @@
  #include "base/location.h"
  #include "base/memory/raw_span.h"
+ #include "base/metrics/histogram_functions.h"
 +#include "base/no_destructor.h"
+ #include "base/notreached.h"
  #include "base/numerics/safe_conversions.h"
  #include "base/task/single_thread_task_runner.h"
 +#include "base/strings/string_util.h"
  #include "media/base/media_log.h"
  #include "media/base/media_switches.h"
  #include "net/base/net_errors.h"
-@@ -73,6 +75,10 @@ constexpr base::TimeDelta kSeekDelay = base::Milliseconds(20);
+@@ -162,6 +164,10 @@ MultiBufferDataSource::SharingOutcome OutcomeForCategory(
  
  }  // namespace
  
@@ -42,8 +43,8 @@ index ddc36ee0a1b35b3dfef6bc9d64510d9bfd883a41..859af3ccf13f01316b39fe66b013c8c4
  class MultiBufferDataSource::ReadOperation {
   public:
    ReadOperation() = delete;
-@@ -140,14 +146,26 @@ MultiBufferDataSource::~MultiBufferDataSource() {
-   DCHECK(render_task_runner_->BelongsToCurrentThread());
+@@ -243,14 +249,26 @@ MultiBufferDataSource::~MultiBufferDataSource() {
+   url_data_->DetachConsumer();
  }
  
 +// static
@@ -72,7 +73,7 @@ index ddc36ee0a1b35b3dfef6bc9d64510d9bfd883a41..859af3ccf13f01316b39fe66b013c8c4
    // A non-HTTP(S) `url()` does not guarantee a local resource: a Service Worker
    // can redirect an HTTP(S) load onto a non-HTTP(S) scheme (e.g. `wss:`), or an
 diff --git a/third_party/blink/renderer/platform/media/multi_buffer_data_source.h b/third_party/blink/renderer/platform/media/multi_buffer_data_source.h
-index 925edd649dc4a5b3cc2a4d472060ab221e448f7f..a3ecedf1042ef4c603e77214d57c3276a51fdeb4 100644
+index 86066f31eacdb4b8d6553d31053c930e6dc1cc83..720797118f7556d92dc53e8d3fecd290dfc0c29e 100644
 --- a/third_party/blink/renderer/platform/media/multi_buffer_data_source.h
 +++ b/third_party/blink/renderer/platform/media/multi_buffer_data_source.h
 @@ -21,6 +21,7 @@
@@ -92,7 +93,7 @@ index 925edd649dc4a5b3cc2a4d472060ab221e448f7f..a3ecedf1042ef4c603e77214d57c3276
  // A data source capable of loading URLs and buffering the data using an
  // in-memory sliding window.
  //
-@@ -114,6 +117,8 @@ class PLATFORM_EXPORT MultiBufferDataSource
+@@ -149,6 +152,8 @@ class PLATFORM_EXPORT MultiBufferDataSource
    const std::string& GetMimeType() const override;
    bool HasNoSniff() const override;
  
@@ -102,7 +103,7 @@ index 925edd649dc4a5b3cc2a4d472060ab221e448f7f..a3ecedf1042ef4c603e77214d57c3276
    using InitializeCB = base::OnceCallback<void(bool)>;
    void Initialize(InitializeCB init_cb) override;
 diff --git a/third_party/blink/renderer/platform/media/resource_multi_buffer_data_provider.cc b/third_party/blink/renderer/platform/media/resource_multi_buffer_data_provider.cc
-index ced73f5327aca4bba16f099af96bcbbafd2bd512..86c9a80d1ad3f7b6ad1ef530fe11ee5dda98fd2f 100644
+index 4f691231658256fc94d0a057811e5c5fcc7f6124..7cbb2e43ef987faf22a28adc9fbe92b81e9ee0f4 100644
 --- a/third_party/blink/renderer/platform/media/resource_multi_buffer_data_provider.cc
 +++ b/third_party/blink/renderer/platform/media/resource_multi_buffer_data_provider.cc
 @@ -8,6 +8,7 @@
@@ -113,15 +114,15 @@ index ced73f5327aca4bba16f099af96bcbbafd2bd512..86c9a80d1ad3f7b6ad1ef530fe11ee5d
  
  #include "base/feature_list.h"
  #include "base/location.h"
-@@ -34,6 +35,7 @@
- #include "third_party/blink/public/platform/web_url_response.h"
+@@ -35,6 +36,7 @@
  #include "third_party/blink/public/web/web_associated_url_loader.h"
+ #include "third_party/blink/renderer/platform/loader/fetch/resource_response.h"
  #include "third_party/blink/renderer/platform/media/cache_util.h"
 +#include "third_party/blink/renderer/platform/media/multi_buffer_data_source.h"
  #include "third_party/blink/renderer/platform/media/resource_fetch_context.h"
  #include "third_party/blink/renderer/platform/media/url_index.h"
  #include "third_party/blink/renderer/platform/network/http_names.h"
-@@ -667,6 +669,15 @@ void ResourceMultiBufferDataProvider::DidReceiveResponse(
+@@ -849,6 +851,15 @@ void ResourceMultiBufferDataProvider::DidReceiveResponse(
          return;  // "this" may be deleted now.
      }
    } else {

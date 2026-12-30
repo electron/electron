@@ -47,7 +47,7 @@ index 10cb6f1c0cd6c4f0d91f64c619daed194fabd80c..063ac4e295ae627ab5dd3e9648ac3d19
    // origin of |common_params.url| and/or |common_params.initiator_origin|.
    url::Origin resolved_origin = url::Origin::Resolve(
 diff --git a/third_party/blink/renderer/core/loader/document_loader.cc b/third_party/blink/renderer/core/loader/document_loader.cc
-index b21392b8b28bf0ea5ab393f8fbed925848852e8f..254946e33637bd3b612c885e98ae35917ebd63e8 100644
+index c0a1e917ad15c989b0732cd2c8f0ba4aca468abc..0686edb2d38a6a71295aa52d5c01a68319cb150f 100644
 --- a/third_party/blink/renderer/core/loader/document_loader.cc
 +++ b/third_party/blink/renderer/core/loader/document_loader.cc
 @@ -2517,6 +2517,7 @@ Frame* DocumentLoader::CalculateOwnerFrame() {

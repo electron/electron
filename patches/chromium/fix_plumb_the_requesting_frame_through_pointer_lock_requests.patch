@@ -306,7 +306,7 @@ index ea404c111af535a60ee9dd4fc9c50375fc12f98e..893ff8452340f7018ddd4d4941b01533
            pending_remote<blink.mojom.PointerLockContext>? context);
  };
 diff --git a/third_party/blink/renderer/core/frame/web_frame_widget_impl.cc b/third_party/blink/renderer/core/frame/web_frame_widget_impl.cc
-index 324fb2fa416e720fe9ceb5804b7ee87a5c6a3806..d8e1f0d179e4d513fc8023205b7bf2aa392a6a61 100644
+index d122b69cd3a227e74065eeaf1f3436afbd45243b..934cbda43c891244f97fde847dbfd854f342e231 100644
 --- a/third_party/blink/renderer/core/frame/web_frame_widget_impl.cc
 +++ b/third_party/blink/renderer/core/frame/web_frame_widget_impl.cc
 @@ -4038,6 +4038,7 @@ void WebFrameWidgetImpl::CancelComposition() {
@@ -327,7 +327,7 @@ index 324fb2fa416e720fe9ceb5804b7ee87a5c6a3806..d8e1f0d179e4d513fc8023205b7bf2aa
    }
  }
 diff --git a/third_party/blink/renderer/core/frame/web_frame_widget_impl.h b/third_party/blink/renderer/core/frame/web_frame_widget_impl.h
-index e9817885055de03351ea60751c2f4b8f40022dce..8d3521c959b90901ac36e570af4fde68c488ea23 100644
+index 60d3fce43d147b103981b1c4eafeaa97f525cc8f..6d9626e5d1e7f0ac0b936873f25b416ac1f9348c 100644
 --- a/third_party/blink/renderer/core/frame/web_frame_widget_impl.h
 +++ b/third_party/blink/renderer/core/frame/web_frame_widget_impl.h
 @@ -345,6 +345,7 @@ class CORE_EXPORT WebFrameWidgetImpl

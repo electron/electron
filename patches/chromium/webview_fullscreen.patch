@@ -15,7 +15,7 @@ Note that we also need to manually update embedder's
 `api::WebContents::IsFullscreenForTabOrPending` value.
 
 diff --git a/content/browser/renderer_host/render_frame_host_impl.cc b/content/browser/renderer_host/render_frame_host_impl.cc
-index d1004e696907746310aed83b8eebdeb93e167358..6d13f3adf6ad74690a77633536c2b58e880b4954 100644
+index e9159b1c8d869e5a7b98964e9b4b7f0e8dbc71af..3f05e2999d45175c52a862db765734a008995e71 100644
 --- a/content/browser/renderer_host/render_frame_host_impl.cc
 +++ b/content/browser/renderer_host/render_frame_host_impl.cc
 @@ -10146,6 +10146,17 @@ void RenderFrameHostImpl::EnterFullscreen(

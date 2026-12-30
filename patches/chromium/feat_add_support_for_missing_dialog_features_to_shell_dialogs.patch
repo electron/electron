@@ -246,7 +246,7 @@ index b8e18bc604847b54ecc07648921eb2f7199bad23..5999328b1bef502df87204842005f0e5
  
  }  // namespace ui
 diff --git a/ui/shell_dialogs/select_file_dialog_linux_portal.cc b/ui/shell_dialogs/select_file_dialog_linux_portal.cc
-index 2e0a947301ebc6633984364d15d390a0d99b150d..57a46bd95d9a389c15fc7c5aeb7d34d42ad51696 100644
+index ca59cd19b6b26bdb97ed23283b87c876574b48c4..7171188ea0b8d4a8dd4e25e113827f01faf391e7 100644
 --- a/ui/shell_dialogs/select_file_dialog_linux_portal.cc
 +++ b/ui/shell_dialogs/select_file_dialog_linux_portal.cc
 @@ -4,6 +4,7 @@
@@ -257,7 +257,7 @@ index 2e0a947301ebc6633984364d15d390a0d99b150d..57a46bd95d9a389c15fc7c5aeb7d34d4
  #include <string_view>
  
  #include "base/check.h"
-@@ -45,7 +46,8 @@ namespace {
+@@ -46,7 +47,8 @@ namespace {
  constexpr char kXdgPortalService[] = "org.freedesktop.portal.Desktop";
  constexpr char kXdgPortalObject[] = "/org/freedesktop/portal/desktop";
  
@@ -267,7 +267,7 @@ index 2e0a947301ebc6633984364d15d390a0d99b150d..57a46bd95d9a389c15fc7c5aeb7d34d4
  
  constexpr char kFileChooserMethodOpenFile[] = "OpenFile";
  constexpr char kFileChooserMethodSaveFile[] = "SaveFile";
-@@ -192,6 +194,11 @@ void SelectFileDialogLinuxPortal::RequestPortal(
+@@ -199,6 +201,11 @@ void SelectFileDialogLinuxPortal::RequestPortal(
                       std::move(caller)));
  }
  
@@ -279,7 +279,7 @@ index 2e0a947301ebc6633984364d15d390a0d99b150d..57a46bd95d9a389c15fc7c5aeb7d34d4
  void SelectFileDialogLinuxPortal::OnPortalAvailable(
      std::u16string title,
      base::FilePath default_path,
-@@ -207,7 +214,7 @@ void SelectFileDialogLinuxPortal::OnPortalAvailable(
+@@ -214,7 +221,7 @@ void SelectFileDialogLinuxPortal::OnPortalAvailable(
    // The portal shows its dialog on the session's DISPLAY, which is screen 0
    // on a multi-screen ("Zaphod") X server, so use the in-process dialog when
    // Chrome runs on another screen.
@@ -288,7 +288,7 @@ index 2e0a947301ebc6633984364d15d390a0d99b150d..57a46bd95d9a389c15fc7c5aeb7d34d4
        (delegate && delegate->GetX11ScreenNumber() != 0)) {
      ShowFallbackDialog();
      return;
-@@ -364,11 +371,14 @@ dbus_xdg::Dictionary SelectFileDialogLinuxPortal::BuildOptionsDictionary(
+@@ -371,11 +378,14 @@ dbus_xdg::Dictionary SelectFileDialogLinuxPortal::BuildOptionsDictionary(
      const PortalFilterSet& filter_set) {
    dbus_xdg::Dictionary dict;
  
@@ -306,7 +306,7 @@ index 2e0a947301ebc6633984364d15d390a0d99b150d..57a46bd95d9a389c15fc7c5aeb7d34d4
        [[fallthrough]];
      case SelectFileDialog::SELECT_FOLDER:
      case SelectFileDialog::Type::SELECT_EXISTING_FOLDER:
-@@ -381,6 +391,11 @@ dbus_xdg::Dictionary SelectFileDialogLinuxPortal::BuildOptionsDictionary(
+@@ -388,6 +398,11 @@ dbus_xdg::Dictionary SelectFileDialogLinuxPortal::BuildOptionsDictionary(
        break;
    }
  
@@ -319,7 +319,7 @@ index 2e0a947301ebc6633984364d15d390a0d99b150d..57a46bd95d9a389c15fc7c5aeb7d34d4
      if (default_path_exists) {
        // If this is an existing directory, navigate to that directory, with no
 diff --git a/ui/shell_dialogs/select_file_dialog_linux_portal.h b/ui/shell_dialogs/select_file_dialog_linux_portal.h
-index dbc67afffa252e7f8de660cf14f55ee7771870fc..b5a0727cb1edf9a383ffb2b6f9cc6f808492cd54 100644
+index 6466fdd329eeeafd8d3809fb663710ba8090f3bd..98d175eba729a624792deff9ec897877f1aa3d86 100644
 --- a/ui/shell_dialogs/select_file_dialog_linux_portal.h
 +++ b/ui/shell_dialogs/select_file_dialog_linux_portal.h
 @@ -46,6 +46,11 @@ class SHELL_DIALOGS_EXPORT SelectFileDialogLinuxPortal
