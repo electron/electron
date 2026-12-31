@@ -786,6 +786,17 @@ describe('webContents module', { retry: 0 }, () => {
       await p;
     });
 
+    it('does not reject a load that replaces an in-progress load', async () => {
+      // Regression test for #56463: the superseded load's later ERR_ABORTED
+      // failure must not reject the replacement load's promise.
+      for (const delay of [0, 10, 30]) {
+        const superseded = w.loadFile(path.join(fixturesPath, 'pages', 'base-page.html'));
+        superseded.catch(() => {});
+        await new Promise((resolve) => setTimeout(resolve, delay));
+        await w.loadFile(path.join(fixturesPath, 'pages', 'blank.html'));
+      }
+    });
+
     it("doesn't reject when a subframe fails to load", async () => {
       let resp = null as unknown as http.ServerResponse;
       s = http.createServer((req, res) => {
