@@ -391,7 +391,7 @@ void OpenFolder(const base::FilePath& full_path) {
   if (!base::DirectoryExists(full_path))
     return;
 
-  XDGOpen(full_path.DirName(), ".", false, platform_util::OpenCallback());
+  XDGOpen(full_path, ".", false, platform_util::OpenCallback());
 }
 
 void OpenExternal(const GURL& url,
