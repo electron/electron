@@ -12,6 +12,7 @@
 #include "base/strings/utf_string_conversions.h"
 #include "gin/converter.h"
 #include "gin/dictionary.h"
+#include "url/gurl.h"
 #include "v8/include/v8-exception.h"
 #include "v8/include/v8-promise.h"
 
@@ -58,6 +59,15 @@ void LoadURLPromises::DidFailLoad(int error_code,
   PendingList settle;
   for (auto it = pending_.begin(); it != pending_.end();) {
     Pending& p = **it;
+    // Ignore failures of other navigations. A superseded navigation can fail
+    // (e.g. ERR_ABORTED) after its replacement has started; recording that
+    // error here would reject the replacement's promise when it finishes
+    // loading. Compare canonicalized URLs so equivalent URLs written
+    // differently still match.
+    if (GURL(p.url) != GURL(validated_url)) {
+      ++it;
+      continue;
+    }
     if (!p.error) {
       p.error = LoadError{error_code, std::string(error_description),
                           std::string(validated_url)};
