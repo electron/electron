@@ -112,7 +112,7 @@ index 2577f66df1a33ea3951bba1367e1126edfbaf167..3c0b92498e8d357c57cb4b659f99c9c4
    string mime_type;
  
 diff --git a/services/network/url_loader.cc b/services/network/url_loader.cc
-index 672d7be00ec1d732557ab72b40b57e6986ed5a66..5dbffc21e8dd604837e574d3215a099bed2e066b 100644
+index 96ab9dff53302e4ff0a363d23a7299f78775c89a..673d30ae827f088c07aff54c6370070bc30800ed 100644
 --- a/services/network/url_loader.cc
 +++ b/services/network/url_loader.cc
 @@ -382,6 +382,9 @@ URLLoader::URLLoader(

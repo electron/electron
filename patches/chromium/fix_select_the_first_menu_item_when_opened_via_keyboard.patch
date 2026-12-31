@@ -11,7 +11,7 @@ PlatformStyle::kAutoSelectFirstMenuItemFromKeyboard
 covers the other views platforms.
 
 diff --git a/ui/views/controls/menu/menu_controller.cc b/ui/views/controls/menu/menu_controller.cc
-index bb5a0f524af4554268ff8780f155ad5acbb21591..742d698ece33071b778bca45709b8faa3ad61810 100644
+index e4561df6b47ef4fd40300bf643979df2ae0a5581..5ec8aaab73e11f5119bc7a2c30f3e5b21e5b6192 100644
 --- a/ui/views/controls/menu/menu_controller.cc
 +++ b/ui/views/controls/menu/menu_controller.cc
 @@ -1019,6 +1019,22 @@ void MenuController::Run(Widget* parent,
@@ -37,7 +37,7 @@ index bb5a0f524af4554268ff8780f155ad5acbb21591..742d698ece33071b778bca45709b8faa
    if (for_drop_) {
      if (!is_nested_drag) {
        // Start the timer to hide the menu. This is needed as we get no
-@@ -3430,18 +3446,15 @@ void MenuController::OpenMenuImpl(MenuItemView* item, bool show) {
+@@ -3428,18 +3444,15 @@ void MenuController::OpenMenuImpl(MenuItemView* item, bool show) {
        submenu_focus_manager_observations_.AddObservation(focus_manager);
      }
  

@@ -37,7 +37,7 @@ index e9159b1c8d869e5a7b98964e9b4b7f0e8dbc71af..3f05e2999d45175c52a862db765734a0
    // that can destroy this object. For example, focusing the window
    // synchronously notifies window activation observers, which can end up
 diff --git a/content/browser/web_contents/web_contents_impl.cc b/content/browser/web_contents/web_contents_impl.cc
-index 7a62e0bf008d5f2239f93f060a1062770bd0c5a8..850f9a3e83cd85e53f08dd665a42d2d1fa2dd6a9 100644
+index d5ef598fca18070158d190c78f915a819d88f684..f8cb43683875816e1e19b8bf1db044e79a83d3ec 100644
 --- a/content/browser/web_contents/web_contents_impl.cc
 +++ b/content/browser/web_contents/web_contents_impl.cc
 @@ -5027,21 +5027,28 @@ KeyboardEventProcessingResult WebContentsImpl::PreHandleKeyboardEvent(

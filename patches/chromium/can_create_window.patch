@@ -40,7 +40,7 @@ index c34cda47a63e6646a7b091242c8cbfa9dbfca98c..e9159b1c8d869e5a7b98964e9b4b7f0e
    // important to do this before we return from the |opener_suppressed| case
    // below.
 diff --git a/content/browser/web_contents/web_contents_impl.cc b/content/browser/web_contents/web_contents_impl.cc
-index 2a9032fc179d5f453e5cdd07ca86d0e3104c93d8..4a0f5105602ff324d87c3128074db04a81495cb0 100644
+index 493acf685ac4b881eea09bd31a58d700d89771a9..2902ccc086a980e4d73d856fd38ab3360e3e8815 100644
 --- a/content/browser/web_contents/web_contents_impl.cc
 +++ b/content/browser/web_contents/web_contents_impl.cc
 @@ -6032,6 +6032,10 @@ FrameTree* WebContentsImpl::CreateNewWindow(
@@ -98,10 +98,10 @@ index a1e3357e9f319bbec778651f6b2b80e43599737b..1c383222e1d1d1dde6f02c6b6e494ac5
  
  // Operation result when the renderer asks the browser to create a new window.
 diff --git a/content/public/browser/content_browser_client.cc b/content/public/browser/content_browser_client.cc
-index 141afb144cf433615aa610d0db0da114da9ba2ac..2af11f0fd44c80d493d6bf73b670765c60f92605 100644
+index e98b555fccb5eb6c9f020a0f35f4f09d5dbe034d..cbe1204bfdb7e33349395e83fb99c50bf15e64ed 100644
 --- a/content/public/browser/content_browser_client.cc
 +++ b/content/public/browser/content_browser_client.cc
-@@ -842,6 +842,8 @@ bool ContentBrowserClient::CanCreateWindow(
+@@ -836,6 +836,8 @@ bool ContentBrowserClient::CanCreateWindow(
      const std::string& frame_name,
      ui::mojom::WindowOpenDisposition disposition,
      const blink::mojom::WindowFeatures& features,
@@ -111,7 +111,7 @@ index 141afb144cf433615aa610d0db0da114da9ba2ac..2af11f0fd44c80d493d6bf73b670765c
      bool opener_suppressed,
      bool* no_javascript_access) {
 diff --git a/content/public/browser/content_browser_client.h b/content/public/browser/content_browser_client.h
-index 2830ac146d5d9315828c72c760fbe48e8b5a44db..ca77e78bb58a3eb3c308e7a7573fe563a621d99f 100644
+index c28066248e629def861fdf62e30edd25c846f9d1..25338d7a039422a9ac5a382625c53bed5576f064 100644
 --- a/content/public/browser/content_browser_client.h
 +++ b/content/public/browser/content_browser_client.h
 @@ -218,6 +218,7 @@ class TrustedURLLoaderHeaderClient;
@@ -122,7 +122,7 @@ index 2830ac146d5d9315828c72c760fbe48e8b5a44db..ca77e78bb58a3eb3c308e7a7573fe563
  }  // namespace network
  
  namespace sandbox {
-@@ -1323,6 +1324,8 @@ class CONTENT_EXPORT ContentBrowserClient {
+@@ -1316,6 +1317,8 @@ class CONTENT_EXPORT ContentBrowserClient {
        const std::string& frame_name,
        ui::mojom::WindowOpenDisposition disposition,
        const blink::mojom::WindowFeatures& features,
@@ -207,7 +207,7 @@ index eda6b574a7168f42c4978c7fdd503532dd496947..516aee44935386763192e999f548baa4
    // moved on send.
    bool is_background_tab = params->disposition ==
 diff --git a/content/web_test/browser/web_test_content_browser_client.cc b/content/web_test/browser/web_test_content_browser_client.cc
-index 7bcc5ab65abfbf44432e2ee5857baf9bc5c2008a..e1a88be86e7fe5fc03f31477c1816c2cb3609b86 100644
+index 7996f8c541545c15ca0d7204d7b369020de1a9c7..42cab9e8ee3f3610539465c02fb57f3834bb9d2d 100644
 --- a/content/web_test/browser/web_test_content_browser_client.cc
 +++ b/content/web_test/browser/web_test_content_browser_client.cc
 @@ -566,6 +566,8 @@ bool WebTestContentBrowserClient::CanCreateWindow(
@@ -220,7 +220,7 @@ index 7bcc5ab65abfbf44432e2ee5857baf9bc5c2008a..e1a88be86e7fe5fc03f31477c1816c2c
      bool opener_suppressed,
      bool* no_javascript_access) {
 diff --git a/content/web_test/browser/web_test_content_browser_client.h b/content/web_test/browser/web_test_content_browser_client.h
-index 7b1fc316cad5f84f2c1bbd5e26e9c2d4b705d15e..f069ba4074e19615775289c6dcaac6dc4e869c78 100644
+index 17162cbb3d9d93c76f280dcd81dcc66a63cb9e14..d7156c39e0f0f68adb01030581f14b3db30d3cf1 100644
 --- a/content/web_test/browser/web_test_content_browser_client.h
 +++ b/content/web_test/browser/web_test_content_browser_client.h
 @@ -103,6 +103,8 @@ class WebTestContentBrowserClient : public ShellContentBrowserClient {

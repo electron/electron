@@ -103,7 +103,7 @@ index b9e52054298b80982449beff08ff276827683c75..ed661f03db51681c9ab1ae7b94b75c8d
      "display_embedder/software_output_surface.h",
      "display_embedder/vsync_parameter_listener.cc",
 diff --git a/components/viz/service/display_embedder/output_surface_provider.h b/components/viz/service/display_embedder/output_surface_provider.h
-index 7fbb05e606fc26364c674c6330b8a5eb9c016fb3..a190a42c2127011ab54aae937a3cab36880ce229 100644
+index d5f78e4e47026c597ae86c5784eb01698e3a7507..34a769c0e7e7ade46a26ccfd05afdb142a6880a8 100644
 --- a/components/viz/service/display_embedder/output_surface_provider.h
 +++ b/components/viz/service/display_embedder/output_surface_provider.h
 @@ -42,7 +42,8 @@ class OutputSurfaceProvider {
@@ -115,9 +115,9 @@ index 7fbb05e606fc26364c674c6330b8a5eb9c016fb3..a190a42c2127011ab54aae937a3cab36
 +      bool offscreen) = 0;
  
    virtual gpu::SharedImageManager* GetSharedImageManager() = 0;
-   virtual gpu::SyncPointManager* GetSyncPointManager() = 0;
+   virtual gpu::Scheduler* GetGpuScheduler() = 0;
 diff --git a/components/viz/service/display_embedder/output_surface_provider_impl.cc b/components/viz/service/display_embedder/output_surface_provider_impl.cc
-index c15bbfb0938d65b1f5482fbb936f23d86c26682b..14abff34fd2f7ba727e635e4673590c4880d4b50 100644
+index ae7eab92d54facdc1e2987246b1cfb646a596a7b..fae54ea3e76625d4c3f19d20077e438276d7565f 100644
 --- a/components/viz/service/display_embedder/output_surface_provider_impl.cc
 +++ b/components/viz/service/display_embedder/output_surface_provider_impl.cc
 @@ -24,6 +24,7 @@
@@ -180,7 +180,7 @@ index c15bbfb0938d65b1f5482fbb936f23d86c26682b..14abff34fd2f7ba727e635e4673590c4
    HWND child_hwnd;
    auto device = CreateSoftwareOutputDeviceWin(
 diff --git a/components/viz/service/display_embedder/output_surface_provider_impl.h b/components/viz/service/display_embedder/output_surface_provider_impl.h
-index f49bbc5d568f0cb323a22997a949e2cae8f35d59..c0154ee828e67b197eb2ddb1abf04c0aede0d264 100644
+index b35e41707d0190f740ca8aac71b549ca6f35bcf0..9c6742d4875ea612a7c7327a75c559c6bdf1e50f 100644
 --- a/components/viz/service/display_embedder/output_surface_provider_impl.h
 +++ b/components/viz/service/display_embedder/output_surface_provider_impl.h
 @@ -54,7 +54,8 @@ class VIZ_SERVICE_EXPORT OutputSurfaceProviderImpl
@@ -192,8 +192,8 @@ index f49bbc5d568f0cb323a22997a949e2cae8f35d59..c0154ee828e67b197eb2ddb1abf04c0a
 +      bool offscreen) override;
  
    gpu::SharedImageManager* GetSharedImageManager() override;
-   gpu::SyncPointManager* GetSyncPointManager() override;
-@@ -63,7 +64,8 @@ class VIZ_SERVICE_EXPORT OutputSurfaceProviderImpl
+   gpu::Scheduler* GetGpuScheduler() override;
+@@ -62,7 +63,8 @@ class VIZ_SERVICE_EXPORT OutputSurfaceProviderImpl
   private:
    std::unique_ptr<SoftwareOutputDevice> CreateSoftwareOutputDeviceForPlatform(
        gpu::SurfaceHandle surface_handle,
@@ -534,7 +534,7 @@ index 886a75f4dd00eeacbd1c779beafea0f290bbabd2..86872d5efc1d63d0160db26917b39b87
    // Creating output surface failed. The host can send a new request, possibly
    // with a different compositing mode.
 diff --git a/components/viz/test/test_output_surface_provider.cc b/components/viz/test/test_output_surface_provider.cc
-index 47db87ff98bf8b3e76a1780e6a3c243be589eb03..8cfe341ff017868d549882f467e095f639ea9292 100644
+index 0f9998c65e3cfb9966b385d20b60642236458b9c..d039fa4b6c46c7f583a0dd0105210334e3c66b87 100644
 --- a/components/viz/test/test_output_surface_provider.cc
 +++ b/components/viz/test/test_output_surface_provider.cc
 @@ -30,7 +30,8 @@ std::unique_ptr<OutputSurface> TestOutputSurfaceProvider::CreateOutputSurface(
@@ -548,7 +548,7 @@ index 47db87ff98bf8b3e76a1780e6a3c243be589eb03..8cfe341ff017868d549882f467e095f6
      return FakeSkiaOutputSurface::Create3d();
    } else {
 diff --git a/components/viz/test/test_output_surface_provider.h b/components/viz/test/test_output_surface_provider.h
-index 399fba1a3d4e601dc2cdd5f1f4def8b7fd7a3011..8bcbe0d26c80323155d536c0d3a177a1f58e7aef 100644
+index 3cbf809762eeb2a71a7586d87daa4fa76eb5385c..e3a70af6234e506a0ec78b0a6c6a07dbf3ab9eb6 100644
 --- a/components/viz/test/test_output_surface_provider.h
 +++ b/components/viz/test/test_output_surface_provider.h
 @@ -32,7 +32,8 @@ class TestOutputSurfaceProvider : public OutputSurfaceProvider {
@@ -559,8 +559,8 @@ index 399fba1a3d4e601dc2cdd5f1f4def8b7fd7a3011..8bcbe0d26c80323155d536c0d3a177a1
 +      const DebugRendererSettings* debug_settings,
 +      bool offscreen) override;
    gpu::SharedImageManager* GetSharedImageManager() override;
-   gpu::SyncPointManager* GetSyncPointManager() override;
    gpu::Scheduler* GetGpuScheduler() override;
+ };
 diff --git a/content/browser/compositor/viz_process_transport_factory.cc b/content/browser/compositor/viz_process_transport_factory.cc
 index 2c651ac0f33051b5a4818a85a934a695d44a5d4c..a22205cfe21ef7bb2afe3720d93f5482c5355a0f 100644
 --- a/content/browser/compositor/viz_process_transport_factory.cc

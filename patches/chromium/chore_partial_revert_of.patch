@@ -14,7 +14,7 @@ track down the source of this problem & figure out if we can fix it
 by changing something in Electron.
 
 diff --git a/content/browser/web_contents/web_contents_impl.cc b/content/browser/web_contents/web_contents_impl.cc
-index d5ed9b909ef8040a97084c97083777286a409bf7..685ae789239098eaf9e61e2fb57557c9521cee30 100644
+index 10921848bdc71bea1c6fbd3bcd7c603ce4adee98..3d29504db888abdd7961a82f701314c9cdf9cc90 100644
 --- a/content/browser/web_contents/web_contents_impl.cc
 +++ b/content/browser/web_contents/web_contents_impl.cc
 @@ -6007,7 +6007,7 @@ FrameTree* WebContentsImpl::CreateNewWindow(

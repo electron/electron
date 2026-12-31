@@ -7,10 +7,10 @@ Pass RenderFrameHost through to PlatformNotificationService
 so Electron can identify which renderer a notification came from.
 
 diff --git a/chrome/browser/notifications/platform_notification_service_impl.cc b/chrome/browser/notifications/platform_notification_service_impl.cc
-index 22b4f188f263b1f64156b529b8a0dc670cb57eb4..b43034e9489455cb084a71f30c4200414b48cf1c 100644
+index 2807183a7471e28ada80f194ee6da7bb1fef7d34..3214213b387d352ec74f60ac3e42af16f2f4ff91 100644
 --- a/chrome/browser/notifications/platform_notification_service_impl.cc
 +++ b/chrome/browser/notifications/platform_notification_service_impl.cc
-@@ -257,6 +257,7 @@ bool PlatformNotificationServiceImpl::WasClosedProgrammatically(
+@@ -256,6 +256,7 @@ bool PlatformNotificationServiceImpl::WasClosedProgrammatically(
  
  // TODO(awdf): Rename to DisplayNonPersistentNotification (Similar for Close)
  void PlatformNotificationServiceImpl::DisplayNotification(
@@ -19,7 +19,7 @@ index 22b4f188f263b1f64156b529b8a0dc670cb57eb4..b43034e9489455cb084a71f30c420041
      const GURL& origin,
      const GURL& document_url,
 diff --git a/chrome/browser/notifications/platform_notification_service_impl.h b/chrome/browser/notifications/platform_notification_service_impl.h
-index b16268e2f727749fdc95f63c5c9fb2f75d30214f..989eadee623e240cc61ac98bbe940897f0fc28db 100644
+index a3154be7e6fbe33e60f568f27b18c39b97d4220c..46818bce12c89c2a3771503c7fea9211d845511c 100644
 --- a/chrome/browser/notifications/platform_notification_service_impl.h
 +++ b/chrome/browser/notifications/platform_notification_service_impl.h
 @@ -56,6 +56,7 @@ class PlatformNotificationServiceImpl

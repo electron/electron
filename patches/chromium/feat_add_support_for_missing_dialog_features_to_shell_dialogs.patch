@@ -17,10 +17,10 @@ It also:
 This may be partially upstreamed to Chromium in the future.
 
 diff --git a/ui/gtk/select_file_dialog_linux_gtk.cc b/ui/gtk/select_file_dialog_linux_gtk.cc
-index b0483199d0a239b760dc50932c8a1ab3e7f06f7f..3a68a699df8be96a46f9fbdad1a98216eabd1170 100644
+index 72e2bf27e4120b00889937798ff9cc7b29986d5f..5c0a8efeb4069a114bd477b676bedd6726dbd008 100644
 --- a/ui/gtk/select_file_dialog_linux_gtk.cc
 +++ b/ui/gtk/select_file_dialog_linux_gtk.cc
-@@ -406,8 +406,12 @@ void SelectFileDialogLinuxGtk::SelectFileImpl(
+@@ -521,8 +521,12 @@ void SelectFileDialogLinuxGtk::SelectFileImpl(
      case SELECT_EXISTING_FOLDER:
        dialog = CreateSelectFolderDialog(type, title_string, default_path,
                                          owning_window);
@@ -35,7 +35,7 @@ index b0483199d0a239b760dc50932c8a1ab3e7f06f7f..3a68a699df8be96a46f9fbdad1a98216
        break;
      case SELECT_OPEN_FILE:
        dialog = CreateFileOpenDialog(title_string, default_path, owning_window);
-@@ -552,9 +556,11 @@ GtkWidget* SelectFileDialogLinuxGtk::CreateFileOpenHelper(
+@@ -668,9 +672,11 @@ GtkWidget* SelectFileDialogLinuxGtk::CreateFileOpenHelper(
      const std::string& title,
      const base::FilePath& default_path,
      gfx::NativeWindow parent) {
@@ -48,7 +48,7 @@ index b0483199d0a239b760dc50932c8a1ab3e7f06f7f..3a68a699df8be96a46f9fbdad1a98216
    SetGtkTransientForAura(dialog, parent, platform_);
    AddFilters(GTK_FILE_CHOOSER(dialog));
  
-@@ -585,11 +591,15 @@ GtkWidget* SelectFileDialogLinuxGtk::CreateSelectFolderDialog(
+@@ -701,11 +707,15 @@ GtkWidget* SelectFileDialogLinuxGtk::CreateSelectFolderDialog(
              ? l10n_util::GetStringUTF8(IDS_SELECT_UPLOAD_FOLDER_DIALOG_TITLE)
              : l10n_util::GetStringUTF8(IDS_SELECT_FOLDER_DIALOG_TITLE);
    }
@@ -69,7 +69,7 @@ index b0483199d0a239b760dc50932c8a1ab3e7f06f7f..3a68a699df8be96a46f9fbdad1a98216
  
    GtkWidget* dialog = GtkFileChooserDialogNew(
        title_string.c_str(), nullptr, GTK_FILE_CHOOSER_ACTION_SELECT_FOLDER,
-@@ -611,7 +621,7 @@ GtkWidget* SelectFileDialogLinuxGtk::CreateSelectFolderDialog(
+@@ -727,7 +737,7 @@ GtkWidget* SelectFileDialogLinuxGtk::CreateSelectFolderDialog(
    gtk_file_filter_add_mime_type(only_folders, "inode/directory");
    gtk_file_filter_add_mime_type(only_folders, "text/directory");
    gtk_file_chooser_set_filter(chooser, only_folders);
@@ -78,7 +78,7 @@ index b0483199d0a239b760dc50932c8a1ab3e7f06f7f..3a68a699df8be96a46f9fbdad1a98216
    return dialog;
  }
  
-@@ -648,10 +658,11 @@ GtkWidget* SelectFileDialogLinuxGtk::CreateSaveAsDialog(
+@@ -764,10 +774,11 @@ GtkWidget* SelectFileDialogLinuxGtk::CreateSaveAsDialog(
    std::string title_string =
        !title.empty() ? title
                       : l10n_util::GetStringUTF8(IDS_SAVE_AS_DIALOG_TITLE);
@@ -92,7 +92,7 @@ index b0483199d0a239b760dc50932c8a1ab3e7f06f7f..3a68a699df8be96a46f9fbdad1a98216
        GTK_RESPONSE_ACCEPT);
    SetGtkTransientForAura(dialog, parent, platform_);
  
-@@ -677,8 +688,8 @@ GtkWidget* SelectFileDialogLinuxGtk::CreateSaveAsDialog(
+@@ -793,8 +804,8 @@ GtkWidget* SelectFileDialogLinuxGtk::CreateSaveAsDialog(
    gtk_file_chooser_set_select_multiple(GTK_FILE_CHOOSER(dialog), FALSE);
    // Overwrite confirmation is always enabled in GTK4.
    if (!GtkCheckVersion(4)) {
@@ -103,7 +103,7 @@ index b0483199d0a239b760dc50932c8a1ab3e7f06f7f..3a68a699df8be96a46f9fbdad1a98216
    }
    return dialog;
  }
-@@ -754,6 +765,18 @@ void SelectFileDialogLinuxGtk::OnSelectSingleFolderDialogResponse(
+@@ -870,6 +881,18 @@ void SelectFileDialogLinuxGtk::OnSelectSingleFolderDialogResponse(
  void SelectFileDialogLinuxGtk::OnSelectMultiFileDialogResponse(
      GtkWidget* dialog,
      int response_id) {
@@ -122,7 +122,7 @@ index b0483199d0a239b760dc50932c8a1ab3e7f06f7f..3a68a699df8be96a46f9fbdad1a98216
    if (IsCancelResponse(response_id)) {
      FileNotSelected(dialog);
      return;
-@@ -764,9 +787,11 @@ void SelectFileDialogLinuxGtk::OnSelectMultiFileDialogResponse(
+@@ -880,9 +903,11 @@ void SelectFileDialogLinuxGtk::OnSelectMultiFileDialogResponse(
    }
  
    auto filenames = GtkFileChooserGetFilenames(dialog);

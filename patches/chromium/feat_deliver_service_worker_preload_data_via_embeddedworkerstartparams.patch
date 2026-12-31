@@ -33,10 +33,10 @@ index cb162776118614f74480676322af8116390e5ab5..e32b9659ad8b417a84c80d3583c6b77a
    if (policy_container_host_) {
      params->policy_container =
 diff --git a/content/public/browser/content_browser_client.cc b/content/public/browser/content_browser_client.cc
-index bb5bcebb5b4bf0e57dfe122652cd09bee616d4f2..fa54035ded417ad2a2e6b0527c34b33ce03436f6 100644
+index a9230c1a2b9a92b51716e0c848d14aa5f9fd3f7a..77fe3f2694e9aaa5a8797ec500f34e74507c546f 100644
 --- a/content/public/browser/content_browser_client.cc
 +++ b/content/public/browser/content_browser_client.cc
-@@ -858,6 +858,13 @@ ContentBrowserClient::GetExtraCreateNewWindowReplyData(
+@@ -852,6 +852,13 @@ ContentBrowserClient::GetExtraCreateNewWindowReplyData(
    return std::nullopt;
  }
  
@@ -51,10 +51,10 @@ index bb5bcebb5b4bf0e57dfe122652cd09bee616d4f2..fa54035ded417ad2a2e6b0527c34b33c
  ContentBrowserClient::CreateSpeechRecognitionManagerDelegate() {
    return nullptr;
 diff --git a/content/public/browser/content_browser_client.h b/content/public/browser/content_browser_client.h
-index 0990aa849f9d4d5ebf52a2b667da795413022509..6563f460cb1f01dccc833515719933ef4801ce2a 100644
+index 637143c49740b6d7c184d6b5910bbad0ab72ce9f..f2c85b6ed34fa7ce84604b7cafcfe7e828597c20 100644
 --- a/content/public/browser/content_browser_client.h
 +++ b/content/public/browser/content_browser_client.h
-@@ -1347,6 +1347,17 @@ class CONTENT_EXPORT ContentBrowserClient {
+@@ -1340,6 +1340,17 @@ class CONTENT_EXPORT ContentBrowserClient {
        RenderFrameHost* new_window_main_frame,
        const GURL& target_url);
  
