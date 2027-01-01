@@ -185,7 +185,7 @@ index 3b9bd64a5a7d503a0c1dce2669e5bb8a83577c60..02898d44576ae3b5dd05825e48b8a88b
        bool unadjusted_movement,
        input::InputRouterImpl::RequestMouseLockCallback response) override;
 diff --git a/content/browser/web_contents/web_contents_impl.cc b/content/browser/web_contents/web_contents_impl.cc
-index 026d7faa143448946fbf9c6dcf84db7dbffe8085..cff0eb90333583b7e9dbad0f0f8113a20b0a327a 100644
+index 1cffa9f2c4ae77864652ba308a0db6ea5a4250d7..5039b4c9dbaccd2b0c732f4235d1037065b98d51 100644
 --- a/content/browser/web_contents/web_contents_impl.cc
 +++ b/content/browser/web_contents/web_contents_impl.cc
 @@ -5726,6 +5726,7 @@ blink::mojom::ApplicationContext WebContentsImpl::GetApplicationContext()
@@ -216,7 +216,7 @@ index 026d7faa143448946fbf9c6dcf84db7dbffe8085..cff0eb90333583b7e9dbad0f0f8113a2
      observers_.NotifyObservers(&WebContentsObserver::PointerLockRequested);
      delegate->RequestPointerLock(this, user_gesture, last_unlocked_by_target);
    } else {
-@@ -10780,9 +10791,22 @@ bool WebContentsImpl::HasPointerLockWidgetInParentChain() {
+@@ -10794,9 +10805,22 @@ bool WebContentsImpl::HasPointerLockWidgetInParentChain() {
    return false;
  }
  

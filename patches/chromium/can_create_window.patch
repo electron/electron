@@ -40,7 +40,7 @@ index c34cda47a63e6646a7b091242c8cbfa9dbfca98c..e9159b1c8d869e5a7b98964e9b4b7f0e
    // important to do this before we return from the |opener_suppressed| case
    // below.
 diff --git a/content/browser/web_contents/web_contents_impl.cc b/content/browser/web_contents/web_contents_impl.cc
-index 493acf685ac4b881eea09bd31a58d700d89771a9..2902ccc086a980e4d73d856fd38ab3360e3e8815 100644
+index 139afa9096db1dd6b1d56268eb2dd62ef5059f7b..0085a2784a4347989590c4b6f2e2bc12b54a008c 100644
 --- a/content/browser/web_contents/web_contents_impl.cc
 +++ b/content/browser/web_contents/web_contents_impl.cc
 @@ -6032,6 +6032,10 @@ FrameTree* WebContentsImpl::CreateNewWindow(

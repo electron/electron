@@ -420,10 +420,10 @@ index 212b93095214422112afd346e36cd2838891725b..80b417c1a022c287acae948b51d6f7c8
  
  using crypto::apple::KeychainV2;
 diff --git a/components/remote_cocoa/app_shim/BUILD.gn b/components/remote_cocoa/app_shim/BUILD.gn
-index 4e4b1de1d1994651ce91409be9aca774a9b0d972..1bd8ac283a7c7c62c5a23fd191e1a3570915fd34 100644
+index 55010a5a2dd670454b6e0ab94187f0ed7d353336..791e7715ed8f04a220a1284edf4022658da89a97 100644
 --- a/components/remote_cocoa/app_shim/BUILD.gn
 +++ b/components/remote_cocoa/app_shim/BUILD.gn
-@@ -87,6 +87,7 @@ component("app_shim") {
+@@ -79,6 +79,7 @@ component("app_shim") {
      "//components/remote_cocoa/common:file_path_with_access_grant",
      "//components/remote_cocoa/common:mojo",
      "//components/system_media_controls",

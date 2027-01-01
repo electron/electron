@@ -44,10 +44,10 @@ index 83b5b7e3921a7c92aaedb645b51e9c7f7a4029d5..43949b3283212232a0a5f579907fd86e
      return;
    }
 diff --git a/content/browser/web_contents/web_contents_impl.cc b/content/browser/web_contents/web_contents_impl.cc
-index 2902ccc086a980e4d73d856fd38ab3360e3e8815..2e5a78d35e8d0411d59a5732d885e0b6a617d334 100644
+index 0085a2784a4347989590c4b6f2e2bc12b54a008c..bf591c01bcd1946ffb8279130e6b7ecc25a39a4c 100644
 --- a/content/browser/web_contents/web_contents_impl.cc
 +++ b/content/browser/web_contents/web_contents_impl.cc
-@@ -7161,6 +7161,11 @@ TextInputManager* WebContentsImpl::GetTextInputManager() {
+@@ -7175,6 +7175,11 @@ TextInputManager* WebContentsImpl::GetTextInputManager() {
    return text_input_manager_.get();
  }
  
