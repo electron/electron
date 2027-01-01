@@ -6,7 +6,7 @@ Subject: feat: add support for embedder snapshot validation
 IsValid is not exposed despite being commented as for embedders, this exposes something that works for us.
 
 diff --git a/gin/v8_initializer.cc b/gin/v8_initializer.cc
-index f1be5a82b9364bb9579c34437a44c0e8d7e79261..2b11a53bf13c3c42db104cdf336e4f7710cddac4 100644
+index ab9dd854ecc8f1d639760e17414af1f290692a04..d6dffa2901824a96e4edd85a447663fc678bd6f1 100644
 --- a/gin/v8_initializer.cc
 +++ b/gin/v8_initializer.cc
 @@ -107,11 +107,23 @@ bool GenerateEntropy(unsigned char* buffer, size_t amount) {

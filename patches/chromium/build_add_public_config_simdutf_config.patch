@@ -11,11 +11,11 @@ To accomplish this, we need to make simdutf's config public here
 for use by third_party/electron_node.
 
 diff --git a/third_party/simdutf/BUILD.gn b/third_party/simdutf/BUILD.gn
-index 05215d2610d5c4bed1381b6d3af39441bc1eb8c5..bbb3495511da95d56728eb092979bb1e5dd650c2 100644
+index 105b8f2d67db69f6bd4279b6a8d78eeec3e45a58..cac6c77c214e2952a2b37153a9858aa45b7a6df9 100644
 --- a/third_party/simdutf/BUILD.gn
 +++ b/third_party/simdutf/BUILD.gn
-@@ -8,9 +8,14 @@ source_set("header") {
-   sources = [ "simdutf.h" ]
+@@ -18,9 +18,14 @@ source_set("header") {
+   public_configs = [ ":simdutf_include" ]
  }
  
 +config("simdutf_config") {
@@ -23,7 +23,7 @@ index 05215d2610d5c4bed1381b6d3af39441bc1eb8c5..bbb3495511da95d56728eb092979bb1e
 +}
 +
  source_set("simdutf") {
-   sources = [ "simdutf.cpp" ]
+   sources = [ "src/simdutf.cpp" ]
    public_deps = [ ":header" ]
 +  public_configs = [ ":simdutf_config" ]
    cflags_cc = [

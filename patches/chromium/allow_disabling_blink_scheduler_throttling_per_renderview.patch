@@ -6,10 +6,10 @@ Subject: allow disabling blink scheduler throttling per RenderView
 This allows us to disable throttling for hidden windows.
 
 diff --git a/content/browser/renderer_host/navigation_controller_impl_unittest.cc b/content/browser/renderer_host/navigation_controller_impl_unittest.cc
-index e6ec5c30e672875e83f17aa38935310c31b4aeeb..f7c235cc0a0ebe79b7c8794e99dfd871e113356e 100644
+index a63ceac4c338a412a9c67563c03a12417bc51489..407003317bdfcc2f5d9b6dcb35f139f037ad7e9a 100644
 --- a/content/browser/renderer_host/navigation_controller_impl_unittest.cc
 +++ b/content/browser/renderer_host/navigation_controller_impl_unittest.cc
-@@ -165,6 +165,12 @@ class MockPageBroadcast : public blink::mojom::PageBroadcast {
+@@ -171,6 +171,12 @@ class MockPageBroadcast : public blink::mojom::PageBroadcast {
  
    MOCK_METHOD(void, UpgradePrerenderUntilScriptToFullPrerender, (), (override));
  
@@ -23,10 +23,10 @@ index e6ec5c30e672875e83f17aa38935310c31b4aeeb..f7c235cc0a0ebe79b7c8794e99dfd871
      return receiver_.BindNewEndpointAndPassDedicatedRemote();
    }
 diff --git a/content/browser/renderer_host/render_view_host_impl.cc b/content/browser/renderer_host/render_view_host_impl.cc
-index 9875134a42d77b8f3af72a8c33cf6e84a511c773..7c9fa3135099b62e52595cb1166a85beb03713bb 100644
+index 9f7f0ae6b886b7494809d87c8a2fe464fa2743a2..480d7cf26ae9e28554bd9562788936dfb94d8aad 100644
 --- a/content/browser/renderer_host/render_view_host_impl.cc
 +++ b/content/browser/renderer_host/render_view_host_impl.cc
-@@ -784,6 +784,11 @@ void RenderViewHostImpl::SetBackgroundOpaque(bool opaque) {
+@@ -780,6 +780,11 @@ void RenderViewHostImpl::SetBackgroundOpaque(bool opaque) {
    GetWidget()->GetAssociatedFrameWidget()->SetBackgroundOpaque(opaque);
  }
  
@@ -51,7 +51,7 @@ index fa5a166fa3aa92dff9170b628350598c87641a15..c2c970e53c80358a1f167d7bad93eea8
    void SendRendererPreferencesToRenderer(
        const blink::RendererPreferences& preferences);
 diff --git a/content/browser/renderer_host/render_widget_host_view_aura.cc b/content/browser/renderer_host/render_widget_host_view_aura.cc
-index 794d19c558a6aa5bb4c0fe9c739f7fb2b92df34e..34f786381aa2e41a931e81f51dbeaacddba23020 100644
+index db6d01f2a5c5a12284f05d2cf1f26671161cb79c..20faf4ca3f6f282a53741ac9f114c96e368155af 100644
 --- a/content/browser/renderer_host/render_widget_host_view_aura.cc
 +++ b/content/browser/renderer_host/render_widget_host_view_aura.cc
 @@ -822,8 +822,8 @@ void RenderWidgetHostViewAura::ShowImpl(PageVisibilityState page_visibility) {
@@ -104,10 +104,10 @@ index ff782741a0b1939f770352e45c091cb79beaea5c..7993ed9ddc1468a38fe9ab326f012e6c
 +  SetSchedulerThrottling(bool allowed);
  };
 diff --git a/third_party/blink/public/web/web_view.h b/third_party/blink/public/web/web_view.h
-index a64f3ff6e46e7709527678638c7c2b488da03edb..4922113234419474626dac0a1347c9a884c13267 100644
+index d9e25e375e1437e8bb53e2ffbea090929b86ae36..c19eac2e75967d626fc47892ff0b664ecb1943f0 100644
 --- a/third_party/blink/public/web/web_view.h
 +++ b/third_party/blink/public/web/web_view.h
-@@ -360,6 +360,7 @@ class BLINK_EXPORT WebView {
+@@ -358,6 +358,7 @@ class BLINK_EXPORT WebView {
    // Scheduling -----------------------------------------------------------
  
    virtual PageScheduler* Scheduler() const = 0;
@@ -116,10 +116,10 @@ index a64f3ff6e46e7709527678638c7c2b488da03edb..4922113234419474626dac0a1347c9a8
    // Visibility -----------------------------------------------------------
  
 diff --git a/third_party/blink/renderer/core/exported/web_view_impl.cc b/third_party/blink/renderer/core/exported/web_view_impl.cc
-index e8e7ff7b89e7cb8a30f11ab2af298ccad1e68020..63fce7b9cebcc14eaf10904224d6f5ed5b51ce2f 100644
+index 592dfc51e0429c14e5eaec71468d58d69522a294..91e8a2f376e58437e0de4c1bb2c308b426f491b9 100644
 --- a/third_party/blink/renderer/core/exported/web_view_impl.cc
 +++ b/third_party/blink/renderer/core/exported/web_view_impl.cc
-@@ -579,6 +579,7 @@ WebViewImpl::WebViewImpl(
+@@ -576,6 +576,7 @@ WebViewImpl::WebViewImpl(
    CoreInitializer::GetInstance().ProvideModulesToPage(
        *page_, session_storage_namespace_id_);
  
@@ -127,7 +127,7 @@ index e8e7ff7b89e7cb8a30f11ab2af298ccad1e68020..63fce7b9cebcc14eaf10904224d6f5ed
    SetVisibilityState(visibility, /*is_initial_state=*/true);
    if (prerender_param) {
      page_->SetIsPrerendering(true);
-@@ -2660,6 +2661,13 @@ void WebViewImpl::SetPageLifecycleStateInternal(
+@@ -2652,6 +2653,13 @@ void WebViewImpl::SetPageLifecycleStateInternal(
    TRACE_EVENT2("navigation", "WebViewImpl::SetPageLifecycleStateInternal",
                 "old_state", old_state, "new_state", new_state);
  
@@ -141,7 +141,7 @@ index e8e7ff7b89e7cb8a30f11ab2af298ccad1e68020..63fce7b9cebcc14eaf10904224d6f5ed
    bool storing_in_bfcache = new_state->is_in_back_forward_cache &&
                              !old_state->is_in_back_forward_cache;
    bool restoring_from_bfcache = !new_state->is_in_back_forward_cache &&
-@@ -4418,10 +4426,26 @@ PageScheduler* WebViewImpl::Scheduler() const {
+@@ -4413,10 +4421,26 @@ PageScheduler* WebViewImpl::Scheduler() const {
    return GetPage()->GetPageScheduler();
  }
  
@@ -169,7 +169,7 @@ index e8e7ff7b89e7cb8a30f11ab2af298ccad1e68020..63fce7b9cebcc14eaf10904224d6f5ed
    // Do not throttle if the page should be painting.
    bool is_visible =
 diff --git a/third_party/blink/renderer/core/exported/web_view_impl.h b/third_party/blink/renderer/core/exported/web_view_impl.h
-index 47ace9d468a43c072919a870e148eb60b2dc5451..a46643975b9d20a2338feffea49c016a0f6f4c27 100644
+index d5b59120fcc1b4df7e0289d5ab900aebadcc2587..b76101f778905b068b81876f83fde2d38194d3fb 100644
 --- a/third_party/blink/renderer/core/exported/web_view_impl.h
 +++ b/third_party/blink/renderer/core/exported/web_view_impl.h
 @@ -444,6 +444,7 @@ class CORE_EXPORT WebViewImpl final : public WebView,
@@ -180,7 +180,7 @@ index 47ace9d468a43c072919a870e148eb60b2dc5451..a46643975b9d20a2338feffea49c016a
    void SetVisibilityState(mojom::blink::PageVisibilityState visibility_state,
                            bool is_initial_state) override;
    mojom::blink::PageVisibilityState GetVisibilityState() override;
-@@ -954,6 +955,12 @@ class CORE_EXPORT WebViewImpl final : public WebView,
+@@ -952,6 +953,12 @@ class CORE_EXPORT WebViewImpl final : public WebView,
    // If true, we send IPC messages when |preferred_size_| changes.
    bool send_preferred_size_changes_ = false;
  

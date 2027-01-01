@@ -6,10 +6,10 @@ Subject: scroll_bounce_flag.patch
 Patch to make scrollBounce option work.
 
 diff --git a/content/renderer/render_thread_impl.cc b/content/renderer/render_thread_impl.cc
-index 3221db8239fce8f751c94ae28a5cdbad52c43987..e4565feb34078136204ad006b687b7c8a23f6789 100644
+index 8dc0db39c9293015b484069edbce1fd0845d5634..e24c57381792626d508cd94a0fbb3044c0f31d3d 100644
 --- a/content/renderer/render_thread_impl.cc
 +++ b/content/renderer/render_thread_impl.cc
-@@ -1355,11 +1355,11 @@ bool RenderThreadImpl::IsLcdTextEnabled() {
+@@ -1369,11 +1369,11 @@ bool RenderThreadImpl::IsLcdTextEnabled() {
  }
  
  bool RenderThreadImpl::IsElasticOverscrollEnabledOnRoot() {

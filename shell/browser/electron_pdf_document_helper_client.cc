@@ -11,7 +11,6 @@
 #include "extensions/browser/guest_view/mime_handler_view/mime_handler_view_guest.h"
 #include "extensions/browser/mime_handler/mime_handler_stream_manager.h"
 #include "pdf/content_restriction.h"
-#include "pdf/pdf_features.h"
 #include "shell/browser/api/electron_api_web_contents.h"
 
 ElectronPDFDocumentHelperClient::ElectronPDFDocumentHelperClient() = default;
@@ -50,27 +49,18 @@ void ElectronPDFDocumentHelperClient::UpdateContentRestrictions(
 void ElectronPDFDocumentHelperClient::SetPluginCanSave(
     content::RenderFrameHost& render_frame_host,
     bool can_save) {
-  if (chrome_pdf::features::IsOopifPdfEnabled()) {
-    auto* mime_handler_stream_manager =
-        extensions::mime_handler::MimeHandlerStreamManager::FromWebContents(
-            content::WebContents::FromRenderFrameHost(&render_frame_host));
-    if (!mime_handler_stream_manager) {
-      return;
-    }
-
-    content::RenderFrameHost* embedder_host =
-        pdf_frame_util::GetEmbedderHost(&render_frame_host);
-    CHECK(embedder_host);
-
-    mime_handler_stream_manager->SetPluginCanSave(embedder_host, can_save);
+  auto* mime_handler_stream_manager =
+      extensions::mime_handler::MimeHandlerStreamManager::FromWebContents(
+          content::WebContents::FromRenderFrameHost(&render_frame_host));
+  if (!mime_handler_stream_manager) {
     return;
   }
 
-  auto* guest_view =
-      extensions::MimeHandlerViewGuest::FromRenderFrameHost(&render_frame_host);
-  if (guest_view) {
-    guest_view->SetPluginCanSave(can_save);
-  }
+  content::RenderFrameHost* embedder_host =
+      pdf_frame_util::GetEmbedderHost(&render_frame_host);
+  CHECK(embedder_host);
+
+  mime_handler_stream_manager->SetPluginCanSave(embedder_host, can_save);
 }
 
 #if BUILDFLAG(ENABLE_SCREEN_AI_SERVICE)

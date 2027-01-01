@@ -764,7 +764,7 @@ index 6acf5b006b7e2eafeda1c37dad21c989f9adc534..c6dab044543c5eb0b90aa9230d7bf29b
    // runs a nested run loop in the renderer until print preview for
    // window.print() finishes.
 diff --git a/components/printing/renderer/print_render_frame_helper.cc b/components/printing/renderer/print_render_frame_helper.cc
-index ea158484cf4562cbea8f2cf774e04de286643f25..146ccd3267761fea60d72bfca0c543fcc190a84b 100644
+index e1216fbdd3b200e0dc0945f1b94b93b4620c0c96..8b025db3119d359553e73620a4d454e136288b43 100644
 --- a/components/printing/renderer/print_render_frame_helper.cc
 +++ b/components/printing/renderer/print_render_frame_helper.cc
 @@ -58,6 +58,7 @@

@@ -15,10 +15,10 @@ include the out dir, and the linker won't be able to find ffmpeg.dylib
 because of so.
 
 diff --git a/BUILD.gn b/BUILD.gn
-index b63cb8c7e6dffcc93cdf4ed10d0ad6661bab8910..bc7f307171af571045f707db194bec0c89348248 100644
+index 95b1d2aceaf8351a9c8d8563e27699a4083d46b4..638785c4478499883ebefb31c4fe3f5222d975c3 100644
 --- a/BUILD.gn
 +++ b/BUILD.gn
-@@ -486,7 +486,7 @@ if (is_component_ffmpeg) {
+@@ -524,7 +524,7 @@ if (use_system_ffmpeg) {
  
      if (!is_component_build) {
        if (is_mac) {

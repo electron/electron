@@ -11,10 +11,10 @@ For resolving complex conflict please pin @reitowo
 For more reason please see: https://crrev.com/c/5465148
 
 diff --git a/gpu/command_buffer/service/shared_image/d3d_image_backing_factory.cc b/gpu/command_buffer/service/shared_image/d3d_image_backing_factory.cc
-index 297e9495a0e68fe46439067c2127412f1f192b4c..c3f45671bbe5f8577980e2e6ca3060a11c8e4273 100644
+index eb416bae650cc0adcffc88c8c15c223225e7e611..7f975935a35e7e42f56093bbac97ddb37479869b 100644
 --- a/gpu/command_buffer/service/shared_image/d3d_image_backing_factory.cc
 +++ b/gpu/command_buffer/service/shared_image/d3d_image_backing_factory.cc
-@@ -459,7 +459,8 @@ gfx::GpuMemoryBufferHandle D3DImageBackingFactory::CreateGpuMemoryBufferHandle(
+@@ -465,7 +465,8 @@ gfx::GpuMemoryBufferHandle D3DImageBackingFactory::CreateGpuMemoryBufferHandle(
    // so make sure that the usage is one that we support.
    DCHECK(usage == gfx::BufferUsage::GPU_READ ||
           usage == gfx::BufferUsage::SCANOUT ||
@@ -24,7 +24,7 @@ index 297e9495a0e68fe46439067c2127412f1f192b4c..c3f45671bbe5f8577980e2e6ca3060a1
        << "Incorrect usage, usage=" << gfx::BufferUsageToString(usage);
  
    // Packed YUV formats can only be rendered to through an aliased RTV, which
-@@ -480,7 +481,10 @@ gfx::GpuMemoryBufferHandle D3DImageBackingFactory::CreateGpuMemoryBufferHandle(
+@@ -487,7 +488,10 @@ gfx::GpuMemoryBufferHandle D3DImageBackingFactory::CreateGpuMemoryBufferHandle(
                                 bind_flags,
                                 0,
                                 D3D11_RESOURCE_MISC_SHARED_NTHANDLE |

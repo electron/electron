@@ -96,10 +96,10 @@ index 2e671459229a00418da53e17a9cbb45359976207..b106705d887420b8cd67df0d5adaef01
      "file_system_access_permission_context_factory.cc",
 diff --git a/chrome/browser/file_system_access/chrome_file_system_access_blocklist.cc b/chrome/browser/file_system_access/chrome_file_system_access_blocklist.cc
 new file mode 100644
-index 0000000000000000000000000000000000000000..f6e4de09d56f8a772d9df3178de7986e026e7ea7
+index 0000000000000000000000000000000000000000..c58d242f422de6fc3ad060a024eb71d754ae10c0
 --- /dev/null
 +++ b/chrome/browser/file_system_access/chrome_file_system_access_blocklist.cc
-@@ -0,0 +1,1129 @@
+@@ -0,0 +1,1135 @@
 +// Copyright 2026 The Chromium Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -562,6 +562,12 @@ index 0000000000000000000000000000000000000000..f6e4de09d56f8a772d9df3178de7986e
 +      // crbug.com/571913154, crbug.com/572269631, and crbug.com/577352729.
 +      BlockPath::CreateSuffix(FILE_PATH_LITERAL(".git"),
 +                              BlockType::kBlockWrite),
++      // Block write access to */.hg (Mercurial) and */.jj (Jujutsu), whose
++      // repository metadata (such as .hg/hgrc, legacy .jj/repo/config.toml,
++      // and non-colocated .jj/repo/store/git) can execute commands during
++      // routine VCS inspection. See crbug.com/589978078.
++      BlockPath::CreateSuffix(FILE_PATH_LITERAL(".hg"), BlockType::kBlockWrite),
++      BlockPath::CreateSuffix(FILE_PATH_LITERAL(".jj"), BlockType::kBlockWrite),
 +#if BUILDFLAG(IS_WIN)
 +      // Some Windows specific directories to block, basically all apps, the
 +      // operating system itself, as well as configuration data for apps.
@@ -1230,10 +1236,10 @@ index 0000000000000000000000000000000000000000..f6e4de09d56f8a772d9df3178de7986e
 +  return true;
 +}
 diff --git a/chrome/browser/file_system_access/chrome_file_system_access_permission_context.cc b/chrome/browser/file_system_access/chrome_file_system_access_permission_context.cc
-index 78051b5eb652783a82b6d1b8c6b0126023b93b77..ad8fc13dbe2265d3c7e99d2afe46789f6af69962 100644
+index 2675f3df7b10bc7741d719b49701f6aeec72a9a8..ad8fc13dbe2265d3c7e99d2afe46789f6af69962 100644
 --- a/chrome/browser/file_system_access/chrome_file_system_access_permission_context.cc
 +++ b/chrome/browser/file_system_access/chrome_file_system_access_permission_context.cc
-@@ -280,613 +280,9 @@ void ShowFileSystemAccessDangerousFileDialogOnUIThread(
+@@ -280,619 +280,9 @@ void ShowFileSystemAccessDangerousFileDialogOnUIThread(
  }
  #endif
  
@@ -1655,6 +1661,12 @@ index 78051b5eb652783a82b6d1b8c6b0126023b93b77..ad8fc13dbe2265d3c7e99d2afe46789f
 -      // crbug.com/571913154, crbug.com/572269631, and crbug.com/577352729.
 -      BlockPath::CreateSuffix(FILE_PATH_LITERAL(".git"),
 -                              BlockType::kBlockWrite),
+-      // Block write access to */.hg (Mercurial) and */.jj (Jujutsu), whose
+-      // repository metadata (such as .hg/hgrc, legacy .jj/repo/config.toml,
+-      // and non-colocated .jj/repo/store/git) can execute commands during
+-      // routine VCS inspection. See crbug.com/589978078.
+-      BlockPath::CreateSuffix(FILE_PATH_LITERAL(".hg"), BlockType::kBlockWrite),
+-      BlockPath::CreateSuffix(FILE_PATH_LITERAL(".jj"), BlockType::kBlockWrite),
 -#if BUILDFLAG(IS_WIN)
 -      // Some Windows specific directories to block, basically all apps, the
 -      // operating system itself, as well as configuration data for apps.
@@ -1847,7 +1859,7 @@ index 78051b5eb652783a82b6d1b8c6b0126023b93b77..ad8fc13dbe2265d3c7e99d2afe46789f
  // Match case aliases conservatively when revoking grants, as for removals.
  // This may also revoke a distinct case-variant path on a case-sensitive volume.
  bool IsSamePathIgnoreCase(const base::FilePath& first,
-@@ -895,21 +291,6 @@ bool IsSamePathIgnoreCase(const base::FilePath& first,
+@@ -901,21 +291,6 @@ bool IsSamePathIgnoreCase(const base::FilePath& first,
                              base::FilePath::CompareEqualIgnoreCase);
  }
  
@@ -1869,7 +1881,7 @@ index 78051b5eb652783a82b6d1b8c6b0126023b93b77..ad8fc13dbe2265d3c7e99d2afe46789f
  // Returns true if `child_path` is the same as or a descendant of
  // `parent_path`, ignoring case differences. Unlike
  // `base::FilePath::IsParent()`, this handles case-variant paths returned by
-@@ -922,464 +303,16 @@ bool IsPathOrDescendantIgnoreCase(
+@@ -928,464 +303,16 @@ bool IsPathOrDescendantIgnoreCase(
    if (child_path == parent_path || parent_path.IsParent(child_path)) {
      return true;
    }

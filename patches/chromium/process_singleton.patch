@@ -51,7 +51,7 @@ index 32eb066954d490f99f158ec9d45c6753764168e4..f11356af503ffe8b42a7a4241dd4ca21
    bool is_virtualized_;  // Stuck inside Microsoft Softricity VM environment.
  
 diff --git a/chrome/browser/process_singleton_posix.cc b/chrome/browser/process_singleton_posix.cc
-index aa9f7fefbedf947397145c184a2ee60c6d43f9b1..df6a4f34406bb89f95de42db34248303629de7c7 100644
+index 7a74366ecdff3eb312d14f4783818e5a2fe51ba0..44bcafe7884b3f76ea9072f4f3b2936cb005735a 100644
 --- a/chrome/browser/process_singleton_posix.cc
 +++ b/chrome/browser/process_singleton_posix.cc
 @@ -56,6 +56,7 @@
@@ -79,7 +79,7 @@ index aa9f7fefbedf947397145c184a2ee60c6d43f9b1..df6a4f34406bb89f95de42db34248303
  #include "chrome/browser/ui/dialogs/process_singleton_dialog_linux.h"
  #endif
  
-@@ -359,6 +361,8 @@ bool SymlinkPath(const base::FilePath& target, const base::FilePath& path) {
+@@ -348,6 +350,8 @@ bool SymlinkPath(const base::FilePath& target, const base::FilePath& path) {
  bool DisplayProfileInUseError(const base::FilePath& lock_path,
                                const std::string& hostname,
                                int pid) {
@@ -88,7 +88,7 @@ index aa9f7fefbedf947397145c184a2ee60c6d43f9b1..df6a4f34406bb89f95de42db34248303
    // Ensure there is an instance of ResourceBundle that is initialized for
    // localized string resource accesses.
    ui::ScopedStartupResourceBundle ensure_startup_resource_bundle;
-@@ -381,6 +385,7 @@ bool DisplayProfileInUseError(const base::FilePath& lock_path,
+@@ -370,6 +374,7 @@ bool DisplayProfileInUseError(const base::FilePath& lock_path,
  #else
    NOTREACHED();
  #endif
@@ -96,7 +96,7 @@ index aa9f7fefbedf947397145c184a2ee60c6d43f9b1..df6a4f34406bb89f95de42db34248303
  }
  
  bool IsChromeExecutablePath(const base::FilePath& exe_path) {
-@@ -405,6 +410,21 @@ bool IsChromeProcess(pid_t pid) {
+@@ -394,6 +399,21 @@ bool IsChromeProcess(pid_t pid) {
    return IsChromeExecutablePath(base::GetProcessExecutablePath(pid));
  }
  
@@ -118,7 +118,7 @@ index aa9f7fefbedf947397145c184a2ee60c6d43f9b1..df6a4f34406bb89f95de42db34248303
  // A helper class to hold onto a socket.
  class ScopedSocket {
   public:
-@@ -868,6 +888,10 @@ ProcessSingleton::~ProcessSingleton() {
+@@ -857,6 +877,10 @@ ProcessSingleton::~ProcessSingleton() {
    if (watcher_) {
      watcher_->OnEminentProcessSingletonDestruction();
    }
@@ -129,7 +129,7 @@ index aa9f7fefbedf947397145c184a2ee60c6d43f9b1..df6a4f34406bb89f95de42db34248303
  }
  
  ProcessSingleton::NotifyResult ProcessSingleton::NotifyOtherProcess() {
-@@ -1138,11 +1162,32 @@ bool ProcessSingleton::Create() {
+@@ -1127,11 +1151,32 @@ bool ProcessSingleton::Create() {
    // Create the socket file somewhere in /tmp which is usually mounted as a
    // normal filesystem. Some network filesystems (notably AFS) are screwy and
    // do not support Unix domain sockets.
@@ -161,9 +161,9 @@ index aa9f7fefbedf947397145c184a2ee60c6d43f9b1..df6a4f34406bb89f95de42db34248303
 +    }
 +  }
 +
-   // Check that the directory was created with the correct permissions.
-   int dir_mode = 0;
-   CHECK(base::GetPosixFilePermissions(socket_dir_.GetPath(), &dir_mode) &&
+   base::FilePath socket_target_path =
+       socket_dir_.GetPath().Append(chrome::kSingletonSocketFilename);
+   SockaddrUn addr;
 diff --git a/chrome/browser/process_singleton_win.cc b/chrome/browser/process_singleton_win.cc
 index 1a1c86974a2946b43b9762cd001fd7032c5ad6ed..fa4ddf1146eb8ae044c9411a3b3156a476521349 100644
 --- a/chrome/browser/process_singleton_win.cc

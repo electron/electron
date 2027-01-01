@@ -79,10 +79,6 @@ class ElectronMimeHandlerViewGuestDelegate
       api_web_contents->HandleContextMenu(render_frame_host, params);
     return true;
   }
-
-  void RecordLoadMetric(bool in_main_frame,
-                        const std::string& mime_type,
-                        content::BrowserContext* browser_context) override {}
 };
 
 class ElectronCookiesApiDelegate : public CookiesApiDelegate {
