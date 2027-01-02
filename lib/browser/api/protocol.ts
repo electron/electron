@@ -156,6 +156,7 @@ Protocol.prototype.handle = function (
   scheme: string,
   handler: (req: Request) => Response | Promise<Response>
 ) {
+  scheme = scheme.toLowerCase();
   const register = isBuiltInScheme(scheme) ? this.interceptProtocol : this.registerProtocol;
   const success = register.call(this, scheme, async (preq: ProtocolRequest, cb: any) => {
     try {
@@ -224,6 +225,7 @@ Protocol.prototype.handle = function (
 };
 
 Protocol.prototype.unhandle = function (this: Electron.Protocol, scheme: string) {
+  scheme = scheme.toLowerCase();
   const unregister = isBuiltInScheme(scheme) ? this.uninterceptProtocol : this.unregisterProtocol;
   if (!unregister.call(this, scheme) && !(this as any).unregisterSource(scheme)) {
     throw new Error(`Failed to unhandle protocol: ${scheme}`);
@@ -252,6 +254,7 @@ Protocol.prototype.registerSource = function (
 };
 
 Protocol.prototype.isProtocolHandled = function (this: Electron.Protocol, scheme: string) {
+  scheme = scheme.toLowerCase();
   const isRegistered = isBuiltInScheme(scheme) ? this.isProtocolIntercepted : this.isProtocolRegistered;
   return isRegistered.call(this, scheme) || this.getSource(scheme) !== null;
 };
