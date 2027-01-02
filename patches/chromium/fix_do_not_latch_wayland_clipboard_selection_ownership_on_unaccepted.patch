@@ -1,0 +1,407 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Peter Majchrak <petoknm@gmail.com>
+Date: Sat, 2 Jan 2027 11:21:52 +0100
+Subject: fix: do not latch Wayland clipboard selection ownership on unaccepted
+ writes
+
+In ui/ozone/platform/wayland/host/wayland_clipboard.cc, ClipboardImpl::Write()
+unconditionally created a WaylandDataSource (source_) before checking whether
+a valid input serial was available, and assumed local selection ownership
+(IsSelectionOwner() == !!source_) immediately after calling set_selection.
+
+This caused two ways for Chromium/Electron on Wayland to permanently latch
+onto its own local clipboard cache (offered_data_) and ignore all subsequent
+copies from external applications:
+
+1. No input serial available (e.g. programmatic clipboard write before any
+   key/mouse/touch press): FinishWrite() created source_ and called Offer()
+   without ever calling wl_data_device.set_selection. Because the compositor
+   never received the source, it never sent wl_data_source.cancelled, leaving
+   IsSelectionOwner() permanently true.
+2. Stale input serial or unfocused window: set_selection was sent with an
+   outdated serial (or while unfocused), and Wayland compositors (Mutter,
+   KWin, wlroots) silently ignore invalid set_selection requests without
+   sending wl_data_source.cancelled or a new selection offer. IsSelectionOwner()
+   again stayed permanently true, causing HandleNewSelectionOffer() to drop
+   all future external offers and ClipboardOzone to serve stale cached data.
+
+Fix both cases:
+- Return early (no-op, matching the existing doc comment) in Write() when no
+  input serial is available, without mutating offered_data_, creating source_,
+  or firing NotifyClipboardChanged().
+- Issue an async wl_display.sync callback after SetSelectionSource(). Per the
+  Wayland protocol, a compositor that accepts set_selection sends a matching
+  selection offer before completing the sync callback. If a matching offer
+  arrives, cancel sync_callback_; if OnSyncDone fires first, the compositor
+  ignored set_selection, so call Write(nullptr) to clear source_ and
+  offered_data_ and notify observers. Also call Write(nullptr) if a null
+  selection offer arrives while owning the selection.
+
+Fixes https://github.com/electron/electron/issues/54645.
+
+This patch should be upstreamed to Chromium.
+
+diff --git a/ui/ozone/platform/wayland/host/wayland_clipboard.cc b/ui/ozone/platform/wayland/host/wayland_clipboard.cc
+index e17557618667b0f2ee6b3b246c971f986e56d028..6f2e878909597e6495a385b567422a1d4d9fa440 100644
+--- a/ui/ozone/platform/wayland/host/wayland_clipboard.cc
++++ b/ui/ozone/platform/wayland/host/wayland_clipboard.cc
+@@ -160,9 +160,15 @@ class ClipboardImpl final : public Clipboard, public DataSource::Delegate {
+     if (!data || data->empty()) {
+       offered_data_.clear();
+       source_.reset();
++      sync_callback_.reset();
+     } else {
++      auto serial = GetSerial();
++      if (!serial.has_value()) {
++        LOG(WARNING) << "No serial found for selection.";
++        return;
++      }
+       offered_data_ = *data;
+-      FinishWrite(GetSerial());
++      FinishWrite(*serial);
+     }
+ 
+     NotifyClipboardChanged();
+@@ -227,9 +233,30 @@ class ClipboardImpl final : public Clipboard, public DataSource::Delegate {
+     return mime_type;
+   }
+ 
+-  void HandleNewSelectionOffer(ui::WaylandDataOfferBase* offer) const {
+-    if (IsSelectionOwner())
++  bool OfferMatchesOfferedData(const ui::WaylandDataOfferBase* offer) const {
++    if (!offer) {
++      return false;
++    }
++    const auto& offer_mimes = offer->mime_types();
++    return std::ranges::all_of(offered_data_, [&offer_mimes](const auto& kv) {
++      return std::ranges::contains(offer_mimes, kv.first);
++    });
++  }
++
++  void HandleNewSelectionOffer(ui::WaylandDataOfferBase* offer) {
++    if (sync_callback_) {
++      if (OfferMatchesOfferedData(offer)) {
++        sync_callback_.reset();
++      }
++      return;
++    }
++
++    if (IsSelectionOwner()) {
++      if (!offer) {
++        Write(nullptr);
++      }
+       return;
++    }
+ 
+     NotifyClipboardChanged();
+   }
+@@ -260,17 +287,35 @@ class ClipboardImpl final : public Clipboard, public DataSource::Delegate {
+   }
+ #endif
+ 
+-  void FinishWrite(std::optional<wl::Serial> serial) {
++  void FinishWrite(wl::Serial serial) {
++    sync_callback_.reset();
+     source_ = manager_->CreateSource(this);
+     source_->Offer(GetOfferedMimeTypes());
+-
+-    if (serial.has_value()) {
+-      GetDevice()->SetSelectionSource(source_.get(), serial->value);
+-    } else {
+-      LOG(WARNING) << "No serial found for selection.";
++    GetDevice()->SetSelectionSource(source_.get(), serial.value);
++
++    static constexpr wl_callback_listener kSyncCallbackListener = {
++        .done = &OnSyncDone,
++    };
++    sync_callback_.reset(connection_->GetSyncCallback());
++    if (sync_callback_) {
++      wl_callback_add_listener(sync_callback_.get(), &kSyncCallbackListener,
++                               this);
++      connection_->Flush();
+     }
+   }
+ 
++  static void OnSyncDone(void* data,
++                         wl_callback* callback,
++                         uint32_t callback_data) {
++    auto* self = static_cast<ClipboardImpl*>(data);
++    self->HandleSyncDone();
++  }
++
++  void HandleSyncDone() {
++    sync_callback_.reset();
++    Write(nullptr);
++  }
++
+   void NotifyClipboardChanged() const {
+     if (!clipboard_changed_callback_.is_null()) {
+       clipboard_changed_callback_.Run(buffer_);
+@@ -331,6 +376,10 @@ class ClipboardImpl final : public Clipboard, public DataSource::Delegate {
+   // The current data source used to offer clipboard data.
+   std::unique_ptr<DataSource> source_;
+ 
++  // Sync callback used to detect when the compositor silently ignores a
++  // set_selection request (e.g. stale serial or unfocused window).
++  wl::Object<wl_callback> sync_callback_;
++
+   // The data currently stored in a given clipboard buffer.
+   ui::PlatformClipboard::DataMap offered_data_;
+ 
+diff --git a/ui/ozone/platform/wayland/host/wayland_clipboard_unittest.cc b/ui/ozone/platform/wayland/host/wayland_clipboard_unittest.cc
+index d4d117a562f674816c601985cb9a993da0e6a32f..4c4d763ee8a209265fb146fe3f49883efdfc260f 100644
+--- a/ui/ozone/platform/wayland/host/wayland_clipboard_unittest.cc
++++ b/ui/ozone/platform/wayland/host/wayland_clipboard_unittest.cc
+@@ -661,6 +661,202 @@ TEST_P(WaylandClipboardTest, OffersAndServesPasswordManagerHint) {
+   connection_->serial_tracker().ResetSerial(wl::SerialType::kMousePress);
+ }
+ 
++// Verifies that writing to the clipboard without a valid input serial no-ops
++// and does not falsely claim selection ownership or block subsequent external
++// clipboard updates.
++TEST_P(WaylandClipboardTest, WriteWithoutSerialDoesNotClaimOwnership) {
++  const auto buffer = WhichBufferToUse();
++  base::MockCallback<PlatformClipboard::ClipboardDataChangedCallback>
++      clipboard_changed_callback;
++  clipboard_->SetClipboardDataChangedCallback(clipboard_changed_callback.Get());
++
++  // 1. External application sets the clipboard.
++  EXPECT_CALL(clipboard_changed_callback, Run(buffer)).Times(1);
++  PostToServerAndWait([buffer](wl::TestWaylandServerThread* server) {
++    auto* device = GetSelectionDevice(server, buffer);
++    auto* data_offer = device->OnDataOffer();
++    data_offer->OnOffer(kMimeTypeUtf8PlainText,
++                        ToClipboardData("external_before"));
++    device->OnSelection(data_offer);
++  });
++  WaitForClipboardTasks();
++  Mock::VerifyAndClearExpectations(&clipboard_changed_callback);
++
++  // 2. Attempt to write without any recorded input serial.
++  EXPECT_CALL(clipboard_changed_callback, Run(_)).Times(0);
++  OfferData(buffer, "programmatic_copy", kMimeTypeUtf8PlainText);
++  WaitForClipboardTasks();
++
++  PostToServerAndWait([buffer](wl::TestWaylandServerThread* server) {
++    EXPECT_EQ(nullptr, GetSelectionSource(server, buffer));
++  });
++
++  bool is_owner = true;
++  clipboard_->IsSelectionOwner(
++      buffer, base::BindLambdaForTesting(
++                  [&is_owner](bool result) { is_owner = result; }));
++  EXPECT_FALSE(is_owner);
++  Mock::VerifyAndClearExpectations(&clipboard_changed_callback);
++
++  // Reading immediately still returns the external clipboard, not the
++  // dropped write.
++  std::string before_text;
++  base::MockCallback<PlatformClipboard::RequestDataClosure> before_callback;
++  EXPECT_CALL(before_callback, Run(_))
++      .WillOnce([&before_text](PlatformClipboard::Data data) {
++        ASSERT_TRUE(data);
++        before_text = std::string(base::as_string_view(*data));
++      });
++  clipboard_->RequestClipboardData(buffer, kMimeTypeUtf8PlainText,
++                                   before_callback.Get());
++  WaitForClipboardTasks();
++  EXPECT_EQ("external_before", before_text);
++
++  // 3. External application updates the clipboard again; we must observe it.
++  EXPECT_CALL(clipboard_changed_callback, Run(buffer)).Times(1);
++  PostToServerAndWait([buffer](wl::TestWaylandServerThread* server) {
++    auto* device = GetSelectionDevice(server, buffer);
++    auto* data_offer = device->OnDataOffer();
++    data_offer->OnOffer(kMimeTypeUtf8PlainText,
++                        ToClipboardData("external_after"));
++    device->OnSelection(data_offer);
++  });
++  WaitForClipboardTasks();
++
++  std::string text;
++  base::MockCallback<PlatformClipboard::RequestDataClosure> callback;
++  EXPECT_CALL(callback, Run(_)).WillOnce([&text](PlatformClipboard::Data data) {
++    ASSERT_TRUE(data);
++    text = std::string(base::as_string_view(*data));
++  });
++  clipboard_->RequestClipboardData(buffer, kMimeTypeUtf8PlainText,
++                                   callback.Get());
++  WaitForClipboardTasks();
++  EXPECT_EQ("external_after", text);
++}
++
++// Verifies that when the compositor silently ignores set_selection (e.g. due to
++// a stale input serial or unfocused window), WaylandClipboard relinquishes
++// local ownership after the roundtrip instead of remaining stuck on its own
++// cached data.
++TEST_P(WaylandClipboardTest, RejectedSetSelectionRelinquishesOwnership) {
++  const auto buffer = WhichBufferToUse();
++  base::MockCallback<PlatformClipboard::ClipboardDataChangedCallback>
++      clipboard_changed_callback;
++  clipboard_->SetClipboardDataChangedCallback(clipboard_changed_callback.Get());
++
++  // 1. External application sets the clipboard.
++  EXPECT_CALL(clipboard_changed_callback, Run(buffer)).Times(1);
++  PostToServerAndWait([buffer](wl::TestWaylandServerThread* server) {
++    auto* device = GetSelectionDevice(server, buffer);
++    auto* data_offer = device->OnDataOffer();
++    data_offer->OnOffer(kMimeTypeUtf8PlainText,
++                        ToClipboardData("external_before"));
++    device->OnSelection(data_offer);
++  });
++  WaitForClipboardTasks();
++  Mock::VerifyAndClearExpectations(&clipboard_changed_callback);
++
++  // 2. Write with a serial while the compositor rejects set_selection without
++  // sending wl_data_source.cancelled or a new selection offer.
++  connection_->serial_tracker().UpdateSerial(wl::SerialType::kMousePress, 1);
++  PostToServerAndWait([buffer](wl::TestWaylandServerThread* server) {
++    GetSelectionDevice(server, buffer)->set_reject_selection(true);
++  });
++
++  // NotifyClipboardChanged fires once on Write() and once when the sync
++  // callback detects the rejection and relinquishes local ownership.
++  EXPECT_CALL(clipboard_changed_callback, Run(buffer)).Times(2);
++  OfferData(buffer, "stale_serial_copy", kMimeTypeUtf8PlainText);
++  WaitForClipboardTasks();
++
++  bool is_owner = true;
++  clipboard_->IsSelectionOwner(
++      buffer, base::BindLambdaForTesting(
++                  [&is_owner](bool result) { is_owner = result; }));
++  EXPECT_FALSE(is_owner);
++  Mock::VerifyAndClearExpectations(&clipboard_changed_callback);
++
++  // Reading immediately still returns the compositor's real clipboard.
++  std::string before_text;
++  base::MockCallback<PlatformClipboard::RequestDataClosure> before_callback;
++  EXPECT_CALL(before_callback, Run(_))
++      .WillOnce([&before_text](PlatformClipboard::Data data) {
++        ASSERT_TRUE(data);
++        before_text = std::string(base::as_string_view(*data));
++      });
++  clipboard_->RequestClipboardData(buffer, kMimeTypeUtf8PlainText,
++                                   before_callback.Get());
++  WaitForClipboardTasks();
++  EXPECT_EQ("external_before", before_text);
++
++  // 3. Reads still return the compositor's real clipboard, and later external
++  // copies continue to notify and update cleanly.
++  EXPECT_CALL(clipboard_changed_callback, Run(buffer)).Times(1);
++  PostToServerAndWait([buffer](wl::TestWaylandServerThread* server) {
++    auto* device = GetSelectionDevice(server, buffer);
++    device->set_reject_selection(false);
++    auto* data_offer = device->OnDataOffer();
++    data_offer->OnOffer(kMimeTypeUtf8PlainText,
++                        ToClipboardData("external_after"));
++    device->OnSelection(data_offer);
++  });
++  WaitForClipboardTasks();
++
++  std::string text;
++  base::MockCallback<PlatformClipboard::RequestDataClosure> callback;
++  EXPECT_CALL(callback, Run(_)).WillOnce([&text](PlatformClipboard::Data data) {
++    ASSERT_TRUE(data);
++    text = std::string(base::as_string_view(*data));
++  });
++  clipboard_->RequestClipboardData(buffer, kMimeTypeUtf8PlainText,
++                                   callback.Get());
++  WaitForClipboardTasks();
++  EXPECT_EQ("external_after", text);
++
++  connection_->serial_tracker().ResetSerial(wl::SerialType::kMousePress);
++}
++
++// Verifies that once selection ownership is confirmed, a subsequent selection
++// offer re-sent by the compositor (e.g. on keyboard focus regain) does not drop
++// ownership or fire a duplicate change notification.
++TEST_P(WaylandClipboardTest, ConfirmedSelectionSurvivesFocusRegainOffer) {
++  const auto buffer = WhichBufferToUse();
++  base::MockCallback<PlatformClipboard::ClipboardDataChangedCallback>
++      clipboard_changed_callback;
++  clipboard_->SetClipboardDataChangedCallback(clipboard_changed_callback.Get());
++
++  connection_->serial_tracker().UpdateSerial(wl::SerialType::kMousePress, 1);
++  EXPECT_CALL(clipboard_changed_callback, Run(buffer)).Times(1);
++  OfferData(buffer, kSampleClipboardText, kMimeTypeUtf8PlainText);
++  WaitForClipboardTasks();
++  Mock::VerifyAndClearExpectations(&clipboard_changed_callback);
++
++  bool is_owner = false;
++  clipboard_->IsSelectionOwner(
++      buffer, base::BindLambdaForTesting(
++                  [&is_owner](bool result) { is_owner = result; }));
++  EXPECT_TRUE(is_owner);
++
++  // Emulate the compositor re-sending the selection offer on focus regain.
++  EXPECT_CALL(clipboard_changed_callback, Run(_)).Times(0);
++  PostToServerAndWait([buffer](wl::TestWaylandServerThread* server) {
++    auto* device = GetSelectionDevice(server, buffer);
++    auto* data_offer = device->OnDataOffer();
++    data_offer->OnOffer(kMimeTypeUtf8PlainText,
++                        ToClipboardData(kSampleClipboardText));
++    device->OnSelection(data_offer);
++  });
++  WaitForClipboardTasks();
++
++  clipboard_->IsSelectionOwner(
++      buffer, base::BindLambdaForTesting(
++                  [&is_owner](bool result) { is_owner = result; }));
++  EXPECT_TRUE(is_owner);
++
++  connection_->serial_tracker().ResetSerial(wl::SerialType::kMousePress);
++}
++
+ // Verifies clipboard calls targeting primary selection buffer no-op and run
+ // gracefully when no primary selection protocol is available.
+ TEST_P(CopyPasteOnlyClipboardTest, PrimarySelectionRequestsNoop) {
+diff --git a/ui/ozone/platform/wayland/test/test_selection_device_manager.cc b/ui/ozone/platform/wayland/test/test_selection_device_manager.cc
+index 8ec46211572be11e3ed5523c1cbc287fb152f176..e49f3d492f72dab48905f18b8f1f67abaa3f11a6 100644
+--- a/ui/ozone/platform/wayland/test/test_selection_device_manager.cc
++++ b/ui/ozone/platform/wayland/test/test_selection_device_manager.cc
+@@ -168,12 +168,24 @@ void TestSelectionDevice::SetSelection(struct wl_client* client,
+                                        uint32_t serial) {
+   CHECK(GetUserDataAs<TestSelectionDevice>(resource));
+   auto* self = GetUserDataAs<TestSelectionDevice>(resource);
++  if (self->reject_selection_) {
++    return;
++  }
+   auto* src = source ? GetUserDataAs<TestSelectionSource>(source) : nullptr;
+   self->selection_serial_ = serial;
+   self->delegate_->HandleSetSelection(src, serial);
+   if (self->manager_) {
+     self->manager_->set_source(src);
+-    src->set_manager(self->manager_);
++    if (src) {
++      src->set_manager(self->manager_);
++    }
++  }
++  if (src) {
++    auto* offer = self->OnDataOffer();
++    for (const auto& mime_type : src->mime_types()) {
++      offer->OnOffer(mime_type, {});
++    }
++    self->OnSelection(offer);
+   }
+ }
+ 
+diff --git a/ui/ozone/platform/wayland/test/test_selection_device_manager.h b/ui/ozone/platform/wayland/test/test_selection_device_manager.h
+index 9d03641073cc72401b4716044e1d468035205414..d2b34d36bb554a118626a72a5dddbd6e4b3e4ba3 100644
+--- a/ui/ozone/platform/wayland/test/test_selection_device_manager.h
++++ b/ui/ozone/platform/wayland/test/test_selection_device_manager.h
+@@ -181,6 +181,7 @@ class TestSelectionDevice : public ServerObject {
+   void OnSelection(TestSelectionOffer* offer);
+ 
+   void set_manager(TestSelectionDeviceManager* manager) { manager_ = manager; }
++  void set_reject_selection(bool reject) { reject_selection_ = reject; }
+ 
+   // Protocol object requests:
+   static void SetSelection(struct wl_client* client,
+@@ -193,6 +194,7 @@ class TestSelectionDevice : public ServerObject {
+  private:
+   const std::unique_ptr<Delegate> delegate_;
+   uint32_t selection_serial_ = 0;
++  bool reject_selection_ = false;
+   raw_ptr<TestSelectionDeviceManager> manager_ = nullptr;
+ };
+ 
